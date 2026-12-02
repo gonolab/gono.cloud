@@ -1012,6 +1012,11 @@ mod tests {
                 iroh::Watcher::get(&mut cold.endpoint().home_relay_status()).is_empty(),
                 "no home relay yet"
             );
+            assert!(
+                !endpoint::relay_failed(cold.endpoint())
+                    && !endpoint::relay_connected(cold.endpoint()),
+                "neither failed nor connected while the first relay connection is set up"
+            );
 
             // What `connect` answered: the relay, and a direct address that leads nowhere.
             let target = DeviceId::from(device.id());

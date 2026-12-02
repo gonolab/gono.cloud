@@ -366,7 +366,14 @@ pub fn relay_connected(endpoint: &Endpoint) -> bool {
 
 /// Whether the last attempt to connect to the home relay failed, as in an outage of
 /// gono-cloud, whose relay stops with it.
-fn relay_failed(endpoint: &Endpoint) -> bool {
+///
+/// This is the rule of relay first: while it is `false`, [`dial`] runs the handshake over the
+/// relay alone and [`crate::ControlLookup`] keeps the peer's direct addresses back; once it is
+/// `true`, both use the direct addresses. An endpoint that has not picked its home relay yet
+/// (right after it was bound) has not failed, and neither has one that is connected. So
+/// `relay_failed` and [`relay_connected`] are both `false` while the first relay connection is
+/// being set up.
+pub fn relay_failed(endpoint: &Endpoint) -> bool {
     home_relay_failed(&endpoint.home_relay_status().get())
 }
 
