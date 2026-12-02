@@ -241,6 +241,22 @@ async fn json_body<T: serde::de::DeserializeOwned>(response: reqwest::Response) 
     Err(Error::Server { status, code })
 }
 
+/// The error of a `404` on the registration poll (protocol 4.3).
+///
+/// [`Error::RegistrationGone`] for `{"error":"not_found"}`, and for an empty body or one that is
+/// no error document, as servers before 3.0.0 and reverse proxies send. Any other code is the
+/// server's refusal, [`Error::Server`] with status `404`: `service_not_enabled` when the account
+/// may not use direct connections. A body that cannot be read is `RegistrationGone` as well: the
+/// flow is over either way, and [`PendingRegistration::wait`] would poll it again for nothing.
+async fn poll_not_found(response: reqwest::Response) -> Error {
+    match json_body::<serde::de::IgnoredAny>(response).await {
+        Err(Error::Server { status, code }) if !code.is_empty() && code != "not_found" => {
+            Error::Server { status, code }
+        }
+        _ => Error::RegistrationGone,
+    }
+}
+
 /// A registration waiting for the user to grant it in the browser.
 #[derive(Debug, Clone)]
 pub struct PendingRegistration {
@@ -312,6 +328,13 @@ impl PendingRegistration {
     ///
     /// The credential's `server` is the origin given to [`Server::new`]; an answer naming
     /// another is refused with [`Error::WrongServer`].
+    ///
+    /// A registration that is unknown, expired, used or denied is [`Error::RegistrationGone`].
+    /// One the server refused because of the account that was to grant it is
+    /// [`Error::Server`] with status `404` and the protocol's code: `service_not_enabled` when
+    /// the account may not use direct connections, which the device shows as remote access not
+    /// being enabled for the account, for an administrator to turn on. Both end the
+    /// registration.
     pub async fn poll(&self) -> Result<Option<Credentials>> {
         let proof = Signed::sign(
             &Statement::Login(Login {
@@ -335,7 +358,7 @@ impl PendingRegistration {
             .map_err(|err| Error::Http(err.to_string()))?;
         match response.status().as_u16() {
             202 => Ok(None),
-            404 => Err(Error::RegistrationGone),
+            404 => Err(poll_not_found(response).await),
             _ => {
                 let registered: Registered = json_body(response).await?;
                 self.origin.check_server(&registered.server)?;
@@ -353,6 +376,11 @@ impl PendingRegistration {
     /// Polls until the user granted or denied the registration, or it expired: after
     /// `expires_at` it stops with [`Error::RegistrationGone`], even while the server cannot be
     /// reached.
+    ///
+    /// It stops at once with what [`Self::poll`] returns for a registration that ended:
+    /// [`Error::RegistrationGone`], or [`Error::Server`] with status `404` for one the server
+    /// refused because of the account (`service_not_enabled`). Only network errors, `429` and
+    /// `5xx` are polled again.
     pub async fn wait(&self) -> Result<Credentials> {
         loop {
             match self.poll().await {
@@ -408,6 +436,46 @@ mod tests {
         assert!(matches!(
             json_body::<serde_json::Value>(reqwest::Response::from(refused)).await,
             Err(Error::Server { status: 409, code }) if code == "endpoint_taken"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_poll_refused_for_the_account_keeps_its_code() {
+        let not_found = |body: &[u8]| {
+            reqwest::Response::from(
+                http::Response::builder()
+                    .status(404)
+                    .body(body.to_vec())
+                    .unwrap(),
+            )
+        };
+        assert!(matches!(
+            poll_not_found(not_found(b"{\"error\":\"service_not_enabled\"}")).await,
+            Error::Server { status: 404, code } if code == "service_not_enabled"
+        ));
+        // Unknown, expired, used or denied; and what servers before 3.0.0 and reverse proxies
+        // send.
+        for body in [
+            &b"{\"error\":\"not_found\"}"[..],
+            b"",
+            b"<html>Not Found</html>",
+            b"{\"error\":7}",
+            b"[]",
+        ] {
+            assert!(
+                matches!(
+                    poll_not_found(not_found(body)).await,
+                    Error::RegistrationGone
+                ),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        // A body too large to read.
+        let large = format!("\"{}\"", "x".repeat(MAX_BODY_BYTES));
+        assert!(matches!(
+            poll_not_found(not_found(large.as_bytes())).await,
+            Error::RegistrationGone
         ));
     }
 

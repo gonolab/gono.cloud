@@ -433,3 +433,70 @@ async fn a_phone_app_learns_whether_it_may_sign_in_with_wechat() {
     assert!(pending.poll().await.unwrap().is_none(), "still pending");
     terminate(child);
 }
+
+/// A device whose registration the consent page refused because the account may not use direct
+/// connections hears so from its poll, instead of an expired sign-in (protocol 4.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_hears_that_its_account_may_not_use_direct_connections() {
+    let instance = Instance::new();
+    let mut init = instance
+        .command(&["init", "--password-stdin"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write as _;
+    init.stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{PASSWORD}\n").as_bytes())
+        .unwrap();
+    assert!(init.wait().unwrap().success());
+    let child = instance
+        .command(&["serve"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_port(instance.addr);
+
+    let server = Server::new(&format!("http://{}", instance.addr)).unwrap();
+    let discovery = server.discover().await.unwrap();
+    let key = SecretKey::from_bytes(&[31; 32]);
+    let pending = server
+        .start_registration(
+            &discovery,
+            &key,
+            &DeviceInfo {
+                product: "input-show".to_owned(),
+                platform: "linux".to_owned(),
+                name: "Home PC".to_owned(),
+                version: "1.0.0".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(pending.poll().await.unwrap().is_none(), "pending");
+    // The consent page refuses it, as for an account without direct connections.
+    instance
+        .sql(
+            "UPDATE login_flows SET refusal = 'service_not_enabled' WHERE device_endpoint_id = ?",
+            Some(key.public().as_bytes().to_vec()),
+        )
+        .await;
+    // `wait` stops at the refusal instead of polling on.
+    let refused = tokio::time::timeout(TIMEOUT, pending.wait())
+        .await
+        .expect("refused in time")
+        .unwrap_err();
+    assert!(
+        matches!(&refused, gono_connect::Error::Server { status: 404, code } if code == "service_not_enabled"),
+        "{refused:?}"
+    );
+    // Told once: the flow is gone.
+    let gone = pending.poll().await.unwrap_err();
+    assert!(
+        matches!(gone, gono_connect::Error::RegistrationGone),
+        "{gone:?}"
+    );
+    terminate(child);
+}

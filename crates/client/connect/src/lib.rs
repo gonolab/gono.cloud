@@ -83,7 +83,9 @@ pub enum Error {
         /// The `error` code of the body.
         code: String,
     },
-    /// The registration ended without a credential: denied, expired or used.
+    /// The registration ended without a credential: denied, expired or used. A registration
+    /// the server refused because of the account is [`Error::Server`] with status `404` and
+    /// its code instead (`service_not_enabled`, protocol 4.3).
     #[error("the sign-in was cancelled or has expired")]
     RegistrationGone,
     /// The control channel is not connected, or the connection broke during the request.
