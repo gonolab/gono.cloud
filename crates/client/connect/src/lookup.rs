@@ -10,13 +10,14 @@
 //!   answer is remembered here. iroh's later resolves are answered from that for up to
 //!   [`CACHE_TTL`], then with `lookup`, which the server allows only after a recent `connect`
 //!   or during a reported session.
-//! - **Relay first.** While the endpoint holds its relay connection
+//! - **Relay first.** Unless the endpoint's last attempt to connect to its relay failed
 //!   ([`ControlLookup::watch_relay`]), resolves name the relay alone, and the direct path is
 //!   left to iroh's NAT traversal inside the connection: a direct address handed to iroh
 //!   before the handshake makes it send the Initial there too, and a direct path that works one
-//!   way only then holds the handshake (see [`crate::endpoint::dial`]). Without the relay
-//!   (an outage of gono-cloud stops the embedded relay too), resolves name the cached direct
-//!   addresses, so that new connections can still use them (protocol 7.4).
+//!   way only then holds the handshake (see [`crate::endpoint::dial`]). That includes an
+//!   endpoint that has no home relay yet, which dials over the relay all the same. Once the
+//!   relay failed (an outage of gono-cloud stops the embedded relay too), resolves name the
+//!   cached direct addresses, so that new connections can still use them (protocol 7.4).
 //! - **Checks.** An answer for another key than the one asked for is refused. A relay URL
 //!   other than the discovery document's is dropped, because iroh dials whatever relay it is
 //!   given and the endpoint must contact no relay but ours (plan 3.5, threat model C15).
@@ -99,13 +100,16 @@ impl ControlLookup {
     }
 
     /// Lets resolves follow the relay status of `endpoint`, the endpoint this lookup serves:
-    /// the relay alone while it is connected, the cached direct addresses besides while it is
-    /// not. Until this is called, resolves name both. [`crate::Remote::start`] calls it.
+    /// the relay alone unless the last attempt to connect to the home relay failed, the cached
+    /// direct addresses besides once it did. An endpoint still waiting for its first home
+    /// relay gets the relay alone too, because [`crate::endpoint::dial`] dials over the relay
+    /// at once, and a direct address here would make iroh send the Initial there as well.
+    /// Until this is called, resolves name both. [`crate::Remote::start`] calls it.
     pub fn watch_relay(&self, endpoint: &Endpoint) {
         // A watcher of the status only: holding the endpoint here would keep it alive.
         let mut status = endpoint.home_relay_status();
         let check: Box<dyn FnMut() -> bool + Send> =
-            Box::new(move || status.get().iter().any(|relay| relay.is_connected()));
+            Box::new(move || !crate::endpoint::home_relay_failed(&status.get()));
         let _ = self.relay.set(RelayCheck(Mutex::new(check)));
     }
 

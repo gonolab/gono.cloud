@@ -954,6 +954,160 @@ mod tests {
             })
         }
 
+        /// A port nothing listens on.
+        fn closed_port() -> u16 {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        }
+
+        /// A device that was just started dials over the relay at once, which iroh opens on
+        /// demand, instead of waiting for its first network report to name the home relay
+        /// (seconds where the QUIC address discovery probe gets no answer). Meanwhile the
+        /// direct address the control plane gave for the peer stays out of the handshake: the
+        /// lookup holds it back, so iroh never learns it.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cold_device_dials_over_the_relay_at_once() {
+            let (_relay, url) = relay().await;
+            let device = remote(1, &url).await;
+            let cold_key = SecretKey::from_bytes(&[2; 32]);
+            let (asked, known) = recording({
+                let cold = cold_key.public();
+                move |key| *key == cold
+            });
+            let mut accepted = accept_trusted(
+                device.clone(),
+                Some(known),
+                admit_only(vec![cold_key.public()]),
+            );
+
+            // Bound as products bind it, with a control channel whose server is not there.
+            let origin = format!("http://127.0.0.1:{}", closed_port());
+            let (cold, _events) = Remote::start(RemoteOptions {
+                discovery: Discovery {
+                    version: VERSION,
+                    server: origin.clone(),
+                    login: format!("{origin}/gono/v1/login"),
+                    websocket: format!("{}/gono/v1/ws", origin.replacen("http", "ws", 1)),
+                    relay_url: url.to_string(),
+                    two_factor_required: true,
+                },
+                credentials: credentials(&origin, 2),
+                key: cold_key.clone(),
+                alpns: vec![ALPN.to_vec()],
+                port: 0,
+                bind: BindAddresses {
+                    ipv4: Ipv4Addr::LOCALHOST,
+                    ipv6: None,
+                },
+                dns: Dns::System,
+                transport: TransportOptions::default(),
+                channel: None,
+            })
+            .await
+            .unwrap();
+            assert!(
+                iroh::Watcher::get(&mut cold.endpoint().home_relay_status()).is_empty(),
+                "no home relay yet"
+            );
+
+            // What `connect` answered: the relay, and a direct address that leads nowhere.
+            let target = DeviceId::from(device.id());
+            let direct = SocketAddr::from(([192, 0, 2, 1], 1000));
+            let addr = cold
+                .lookup
+                .remember(
+                    target,
+                    &gono_protocol::connect::message::AddressResult {
+                        target,
+                        relay_url: Some(url.to_string()),
+                        direct: vec![direct],
+                        published_at: Some(1),
+                    },
+                )
+                .unwrap();
+            let started = Instant::now();
+            let _connection = endpoint::dial(cold.endpoint(), addr, ALPN).await.unwrap();
+            let took = started.elapsed();
+            let incoming = tokio::time::timeout(Duration::from_secs(10), accepted.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(incoming.remote_id(), cold_key.public());
+            assert!(
+                asked.lock().unwrap().contains(&cold_key.public()),
+                "the handshake came over the relay"
+            );
+            assert!(took < Duration::from_secs(2), "the dial took {took:?}");
+            let info = cold.endpoint().remote_info(device.id()).await.unwrap();
+            assert!(
+                !info
+                    .addrs()
+                    .any(|known| *known.addr() == iroh::TransportAddr::Ip(direct)),
+                "iroh learned the direct address: {info:?}"
+            );
+
+            cold.endpoint().close().await;
+            device.close().await;
+        }
+
+        /// A device that was just started and cannot reach its relay still dials the direct
+        /// addresses, once the handshake over the relay timed out.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cold_device_without_its_relay_dials_directly() {
+            let (_relay, url) = relay().await;
+            let device = remote(1, &url).await;
+            let cold_key = SecretKey::from_bytes(&[2; 32]);
+            let mut accepted =
+                accept_trusted(device.clone(), None, admit_only(vec![cold_key.public()]));
+
+            let dead: RelayUrl = format!("http://127.0.0.1:{}", closed_port())
+                .parse()
+                .unwrap();
+            let cold = endpoint::bind(
+                EndpointOptions {
+                    secret_key: cold_key.clone(),
+                    relay_url: Some(dead.clone()),
+                    alpns: vec![ALPN.to_vec()],
+                    port: 0,
+                    bind: BindAddresses {
+                        ipv4: Ipv4Addr::LOCALHOST,
+                        ipv6: None,
+                    },
+                    dns: Dns::System,
+                    transport: TransportOptions::default(),
+                },
+                MemoryLookup::new(),
+            )
+            .await
+            .unwrap();
+            let addr = EndpointAddr::new(device.id())
+                .with_relay_url(dead)
+                .with_addrs(
+                    device
+                        .bound_sockets()
+                        .into_iter()
+                        .map(iroh::TransportAddr::Ip),
+                );
+            let _connection = tokio::time::timeout(
+                endpoint::RELAY_HANDSHAKE_TIMEOUT + Duration::from_secs(5),
+                endpoint::dial(&cold, addr, ALPN),
+            )
+            .await
+            .expect("dialed directly in time")
+            .unwrap();
+            let incoming = tokio::time::timeout(Duration::from_secs(10), accepted.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(incoming.remote_id(), cold_key.public());
+
+            cold.close().await;
+            device.close().await;
+        }
+
         #[tokio::test(flavor = "multi_thread")]
         async fn relayed_strangers_get_no_answer_at_all() {
             let (_relay, url) = relay().await;

@@ -837,11 +837,13 @@ addresses that 7.1 refuses, and uses at most 16 direct addresses.
 
 **Relay first.** `gono-connect` runs the handshake over the relay and leaves the direct path to
 iroh's NAT traversal inside the connection; it dials the direct addresses of the result only
-when the relay fails (no relay connection, or no handshake over it within 5 seconds). A direct
-path that works one way only, such as a host firewall that refuses outbound UDP, would
-otherwise hold the handshake until it times out, because iroh sends the first packet on every
-path it knows and the peer answers on the first copy it received. The addresses therefore
-matter mostly when the relay is down (7.4).
+when the relay fails (the last attempt to connect to it failed, or no handshake over it within
+5 seconds). It does not wait for its own relay connection first: a device that has just
+started opens the connection to the relay with the dial, and keeps the direct addresses out of
+the handshake meanwhile. A direct path that works one way only, such as a host firewall that
+refuses outbound UDP, would otherwise hold the handshake until it times out, because iroh
+sends the first packet on every path it knows and the peer answers on the first copy it
+received. The addresses therefore matter mostly when the relay is down (7.4).
 
 **Recorded.** Every `connect` is recorded in the audit log as `connect.requested`, refused
 ones included.

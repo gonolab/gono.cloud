@@ -344,12 +344,15 @@ async fn bind_families(
         .map_err(|err| Error::Bind(err.to_string()))
 }
 
-/// How long [`dial`] waits for the endpoint's first relay connection, right after the endpoint
-/// was bound, before it dials the direct addresses instead. Once a relay connection failed,
-/// [`dial`] does not wait.
+/// How long [`dial`] used to wait for the endpoint's first relay connection.
+#[deprecated(
+    note = "`dial` no longer waits for the home relay: it dials over the relay at once, \
+            and iroh opens the relay connection for it"
+)]
 pub const RELAY_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the handshake over the relay may take before [`dial`] tries the direct addresses.
+/// It includes opening the relay connection when the endpoint has none yet.
 pub const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Whether `endpoint` holds a connection to its home relay.
@@ -364,37 +367,45 @@ pub fn relay_connected(endpoint: &Endpoint) -> bool {
 /// Whether the last attempt to connect to the home relay failed, as in an outage of
 /// gono-cloud, whose relay stops with it.
 fn relay_failed(endpoint: &Endpoint) -> bool {
-    endpoint
-        .home_relay_status()
-        .get()
+    home_relay_failed(&endpoint.home_relay_status().get())
+}
+
+/// Whether `statuses`, the endpoint's home relay status, show a failed attempt to connect.
+///
+/// An endpoint that has not picked its home relay yet has no status at all: iroh 1.4.1 picks
+/// it from its first network report, which can take 3 s where the QUIC address discovery
+/// probe gets no answer (UDP dropped silently). That is not a failure: a dial opens the relay
+/// connection meanwhile.
+pub(crate) fn home_relay_failed(statuses: &[iroh::endpoint::RelayStatus]) -> bool {
+    statuses
         .iter()
         .any(|status| !status.is_connected() && status.last_error().is_some())
 }
 
 /// Connects to `addr` for `alpn`, relay first.
 ///
-/// When `addr` names a relay and the endpoint holds its relay connection (waiting up to
-/// [`RELAY_WAIT`] for the first one), the handshake goes over the relay alone, and iroh's NAT traversal
-/// inside the connection adds a direct path once one works in both directions. The direct
-/// addresses of `addr` are dialed only when the relay fails: no relay connection, no relay
-/// in `addr`, or no handshake over it within [`RELAY_HANDSHAKE_TIMEOUT`]. A refusal by the peer
-/// over a working relay is returned as it is.
+/// When `addr` names a relay, the handshake goes over the relay alone, and iroh's NAT
+/// traversal inside the connection adds a direct path once one works in both directions. The
+/// dial does not wait for the home relay: iroh opens a connection to the relay of `addr` on
+/// demand, so an endpoint that was just bound (whose first network report may take seconds)
+/// dials at once. The direct addresses of `addr` are dialed only when the relay fails: the
+/// last attempt to connect to the home relay failed, `addr` names no relay, or there was no
+/// handshake over it within [`RELAY_HANDSHAKE_TIMEOUT`]. A refusal by the peer over a
+/// connected home relay is returned as it is.
 ///
 /// Why not direct first: iroh sends the Initial on every path it knows, and the peer answers
 /// on the first copy it receives. If that direct path works one way only, the handshake hangs
 /// until it times out, and a relay-only retry fails the same way, because iroh keeps the
-/// peer's direct addresses for a minute after the last connection.
+/// peer's direct addresses for a minute after the last connection. iroh also adds what the
+/// address lookup answers for the peer, so [`crate::ControlLookup`] keeps the direct addresses
+/// back as long as the relay has not failed ([`crate::ControlLookup::watch_relay`]).
 pub async fn dial(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     alpn: &[u8],
 ) -> Result<Connection, Error> {
     if let Some(relay) = addr.relay_urls().next().cloned()
-        && (relay_connected(endpoint)
-            || (!relay_failed(endpoint)
-                && tokio::time::timeout(RELAY_WAIT, endpoint.online())
-                    .await
-                    .is_ok()))
+        && !relay_failed(endpoint)
     {
         let relay_only = EndpointAddr::new(addr.id).with_relay_url(relay);
         match tokio::time::timeout(RELAY_HANDSHAKE_TIMEOUT, endpoint.connect(relay_only, alpn))
