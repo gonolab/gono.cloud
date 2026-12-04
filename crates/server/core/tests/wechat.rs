@@ -10,8 +10,9 @@ use gono_server_core::{
     services::Services,
     users::{self, NewUser},
     wechat::{
-        self, Bind, Lookup, MAX_SESSIONS, NewSession, NewTicket, Preview, SEEN_GRANULARITY_SECS,
-        SESSION_TTL_SECS, SIGNUP_TTL_SECS, SignIn, TICKET_TTL_SECS, TicketAccount,
+        self, Bind, Lookup, MAX_SESSIONS, MAX_SUBSCRIPTIONS, MESSAGE_TTL_SECS, Message, NewSession,
+        NewTicket, Preview, SEEN_GRANULARITY_SECS, SESSION_TTL_SECS, SIGNUP_TTL_SECS, SignIn,
+        Subscription, TICKET_TTL_SECS, TicketAccount,
     },
 };
 use secrecy::{ExposeSecret as _, SecretString};
@@ -856,6 +857,277 @@ async fn purging_removes_what_expired() {
     assert_eq!(session_count(&pool, alice).await, 0);
     // The identity stays: only its sessions end.
     assert_eq!(identities::list(&pool, alice).await.unwrap().len(), 1);
+}
+
+/// The id of `user`'s identity of the mini program.
+async fn identity_id(pool: &Pool, user: i64) -> i64 {
+    identity(pool, user, APP).await.unwrap().id
+}
+
+fn subscription(message: Message, template_id: &str, remaining: i64) -> Subscription {
+    Subscription {
+        message,
+        template_id: template_id.to_owned(),
+        remaining,
+    }
+}
+
+#[tokio::test]
+async fn acceptances_count_one_send_each_per_message_and_template() {
+    let (_dir, pool, alice, bob) = fixture().await;
+    bind(&pool, alice, ALICE_OPENID, NOW).await;
+    bind(&pool, bob, BOB_OPENID, NOW).await;
+    let (identity, other) = (
+        identity_id(&pool, alice).await,
+        identity_id(&pool, bob).await,
+    );
+    assert!(
+        wechat::subscriptions(&pool, identity)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let accepted = wechat::subscribe(
+        &pool,
+        identity,
+        &[
+            (Message::ServicesEnabled, "tS"),
+            (Message::DeviceAdded, "tA"),
+        ],
+        NOW,
+    )
+    .await
+    .unwrap();
+    // In the order of `Message::ALL`.
+    assert_eq!(
+        accepted,
+        [
+            subscription(Message::DeviceAdded, "tA", 1),
+            subscription(Message::ServicesEnabled, "tS", 1),
+        ]
+    );
+    wechat::subscribe(&pool, identity, &[(Message::DeviceAdded, "tA")], NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        wechat::subscriptions(&pool, identity).await.unwrap()[0],
+        subscription(Message::DeviceAdded, "tA", 2)
+    );
+    // Counts stop at MAX_SUBSCRIPTIONS.
+    for _ in 0..MAX_SUBSCRIPTIONS {
+        wechat::subscribe(&pool, identity, &[(Message::DeviceAdded, "tA")], NOW)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        wechat::subscriptions(&pool, identity).await.unwrap()[0].remaining,
+        MAX_SUBSCRIPTIONS
+    );
+    // Another template for the message starts over: the earlier sends were of another template.
+    wechat::subscribe(&pool, identity, &[(Message::DeviceAdded, "tB")], NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        wechat::subscriptions(&pool, identity).await.unwrap()[0],
+        subscription(Message::DeviceAdded, "tB", 1)
+    );
+    // Each identity counts its own.
+    assert!(
+        wechat::subscriptions(&pool, other)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // WeChat's 43101 forgets the count of one message.
+    wechat::unsubscribe(&pool, identity, Message::DeviceAdded)
+        .await
+        .unwrap();
+    assert_eq!(
+        wechat::subscriptions(&pool, identity).await.unwrap(),
+        [subscription(Message::ServicesEnabled, "tS", 1)]
+    );
+
+    // Unbinding the WeChat forgets everything it accepted.
+    identities::unbind(
+        &pool,
+        alice,
+        Which::Realm(Provider::WeChat, APP),
+        How::AccountPage,
+        Actor::User,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mp_subscriptions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn services_turned_on_queue_a_message_for_the_wechat_that_subscribed() {
+    let (_dir, pool, alice, _) = fixture().await;
+    bind(&pool, alice, ALICE_OPENID, NOW).await;
+    let identity = identity_id(&pool, alice).await;
+    let alice_name = Username::new("alice").unwrap();
+    let bob_name = Username::new("bob").unwrap();
+    use gono_server_core::services::Service;
+
+    // Nothing is queued without a subscription, nor for an account without a WeChat.
+    users::set_services(
+        &pool,
+        &alice_name,
+        Services::NONE.with(Service::Files, true),
+    )
+    .await
+    .unwrap();
+    users::set_services(&pool, &bob_name, Services::ALL)
+        .await
+        .unwrap();
+    assert!(wechat::queued(&pool, 10).await.unwrap().is_empty());
+
+    wechat::subscribe(
+        &pool,
+        identity,
+        &[
+            (Message::ServicesEnabled, "tS"),
+            (Message::DeviceAdded, "tA"),
+        ],
+        NOW,
+    )
+    .await
+    .unwrap();
+    wechat::subscribe(&pool, identity, &[(Message::ServicesEnabled, "tS")], NOW)
+        .await
+        .unwrap();
+    // Turning services off, or leaving them as they are, says nothing.
+    users::set_services(&pool, &alice_name, Services::NONE)
+        .await
+        .unwrap();
+    assert!(wechat::queued(&pool, 10).await.unwrap().is_empty());
+    // The services turned on are named; the relay brings direct connections along.
+    users::set_services(
+        &pool,
+        &alice_name,
+        Services::NONE
+            .with(Service::Files, true)
+            .with(Service::Relay, true),
+    )
+    .await
+    .unwrap();
+    users::set_services(
+        &pool,
+        &alice_name,
+        Services::NONE
+            .with(Service::Files, true)
+            .with(Service::Relay, true),
+    )
+    .await
+    .unwrap();
+    let queued = wechat::queued(&pool, 10).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    let message = &queued[0];
+    assert_eq!(message.identity_id, identity);
+    assert_eq!(message.realm, APP);
+    assert_eq!(message.openid, ALICE_OPENID);
+    assert_eq!(message.message, Message::ServicesEnabled);
+    assert_eq!(message.template_id, "tS");
+    let body = json(&message.body);
+    assert_eq!(
+        body["services"],
+        serde_json::json!(["files", "direct", "relay"])
+    );
+    assert!(body["at"].as_i64().unwrap() > 0);
+    // It took one of the two sends.
+    assert_eq!(
+        wechat::subscriptions(&pool, identity).await.unwrap(),
+        [
+            subscription(Message::DeviceAdded, "tA", 1),
+            subscription(Message::ServicesEnabled, "tS", 1),
+        ]
+    );
+    // The second takes the last send, and the count is gone with it.
+    users::set_services(&pool, &alice_name, Services::ALL)
+        .await
+        .unwrap();
+    users::set_services(&pool, &alice_name, Services::NONE)
+        .await
+        .unwrap();
+    users::set_services(&pool, &alice_name, Services::ALL)
+        .await
+        .unwrap();
+    let queued = wechat::queued(&pool, 10).await.unwrap();
+    assert_eq!(queued.len(), 2);
+    assert_eq!(
+        json(&queued[1].body)["services"],
+        serde_json::json!(["webdav", "s3"])
+    );
+    assert_eq!(
+        wechat::subscriptions(&pool, identity).await.unwrap(),
+        [subscription(Message::DeviceAdded, "tA", 1)]
+    );
+
+    // Sent (or dropped) messages leave the queue; the oldest come first.
+    wechat::dequeue(&pool, queued[0].id).await.unwrap();
+    let left = wechat::queued(&pool, 10).await.unwrap();
+    assert_eq!(left, queued[1..]);
+    assert_eq!(wechat::queued(&pool, 0).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn queued_messages_go_with_their_wechat_and_expire_after_an_hour() {
+    let (_dir, pool, alice, _) = fixture().await;
+    bind(&pool, alice, ALICE_OPENID, NOW).await;
+    let identity = identity_id(&pool, alice).await;
+    let alice_name = Username::new("alice").unwrap();
+    for _ in 0..2 {
+        wechat::subscribe(&pool, identity, &[(Message::ServicesEnabled, "tS")], NOW)
+            .await
+            .unwrap();
+    }
+    users::set_services(&pool, &alice_name, Services::ALL)
+        .await
+        .unwrap();
+    let queued = wechat::queued(&pool, 10).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    // Purging keeps a message for an hour after it was queued.
+    let at = queued[0].created_at;
+    wechat::purge_expired(&pool, at + MESSAGE_TTL_SECS - 1)
+        .await
+        .unwrap();
+    assert_eq!(wechat::queued(&pool, 10).await.unwrap().len(), 1);
+    assert_eq!(
+        wechat::purge_expired(&pool, at + MESSAGE_TTL_SECS)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(wechat::queued(&pool, 10).await.unwrap().is_empty());
+
+    // Unbinding the WeChat takes its queued messages along.
+    users::set_services(&pool, &alice_name, Services::NONE)
+        .await
+        .unwrap();
+    users::set_services(&pool, &alice_name, Services::ALL)
+        .await
+        .unwrap();
+    assert_eq!(wechat::queued(&pool, 10).await.unwrap().len(), 1);
+    identities::unbind(
+        &pool,
+        alice,
+        Which::Realm(Provider::WeChat, APP),
+        How::AccountPage,
+        Actor::User,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert!(wechat::queued(&pool, 10).await.unwrap().is_empty());
 }
 
 #[tokio::test]

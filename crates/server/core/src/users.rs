@@ -16,8 +16,9 @@ use crate::{
     audit::{self, Actor, Record},
     db::{self, Flag, Pool, Text},
     error::{Error, Result},
-    services::Services,
+    services::{Service, Services},
     types::Username,
+    wechat,
 };
 
 /// Maximum length of a display name, in characters.
@@ -529,8 +530,18 @@ pub async fn by_id(pool: &Pool, user_id: i64) -> Result<Option<User>> {
         .await?)
 }
 
+/// An account's id with its services, as [`set_services`] finds it.
+#[derive(FromRow)]
+struct ServicesRow {
+    id: i64,
+    #[sqlx(flatten)]
+    services: Services,
+}
+
 /// Sets the services account `username` may use, and returns them as stored: the relay needs
-/// direct connections, so [`Services::normalized`] turns those on with it.
+/// direct connections, so [`Services::normalized`] turns those on with it. Services that were
+/// off and are now on queue the mini program's message `services_enabled` for the WeChat that
+/// subscribed to it ([`wechat::queue_in`]).
 ///
 /// `updated_at` stays as it is: the services are not credentials, so a sign-in waiting for its
 /// second step (which ends when `updated_at` changes) is not affected.
@@ -541,20 +552,44 @@ pub async fn set_services(
 ) -> Result<Services> {
     let services = services.normalized();
     let mut tx = db::begin_immediate(pool).await?;
-    let result = sqlx::query(
+    let sql = format!(
+        "SELECT id, {} FROM users WHERE username = ?",
+        crate::services::COLUMNS
+    );
+    let Some(before) = sqlx::query_as::<_, ServicesRow>(sqlx::AssertSqlSafe(sql))
+        .bind(username.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Err(Error::UserNotFound(username.clone()));
+    };
+    sqlx::query(
         "UPDATE users SET service_files = ?, service_webdav = ?, service_s3 = ?, \
-         service_direct = ?, service_relay = ? WHERE username = ?",
+         service_direct = ?, service_relay = ? WHERE id = ?",
     )
     .bind(services.files)
     .bind(services.webdav)
     .bind(services.s3)
     .bind(services.direct)
     .bind(services.relay)
-    .bind(username.as_str())
+    .bind(before.id)
     .execute(&mut *tx)
     .await?;
-    if result.rows_affected() == 0 {
-        return Err(Error::UserNotFound(username.clone()));
+    let turned_on: Vec<&str> = services
+        .enabled()
+        .filter(|service| !before.services.has(*service))
+        .map(Service::as_str)
+        .collect();
+    if !turned_on.is_empty() {
+        let now = db::unix_now();
+        wechat::queue_in(
+            &mut tx,
+            before.id,
+            wechat::Message::ServicesEnabled,
+            &serde_json::json!({ "services": turned_on, "at": now }),
+            now,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(services)

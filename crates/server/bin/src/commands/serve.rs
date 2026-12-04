@@ -129,11 +129,17 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         for app in &config.wechat.mobile_apps {
             warn_if_readable_by_others(&app.secret_file, "wechat.mobile_apps secret_file");
         }
+        let messages: Vec<&str> = wechat
+            .message_templates()
+            .into_iter()
+            .map(|(message, _)| message.as_str())
+            .collect();
         tracing::info!(
             app_id = wechat.app_id(),
             qr_url_prefix = %wechat.qr_url_prefix(),
             verify_file = wechat.verify_file_name(),
             mobile_apps = ?wechat.mobile_app_ids(),
+            ?messages,
             "WeChat mini program enabled"
         );
         Some(Arc::new(wechat))
@@ -398,6 +404,15 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         restores: Default::default(),
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));
+    // The mini program's subscription messages, while a template is configured.
+    let messages_task = state.wechat.as_ref().and_then(|wechat| {
+        let api = wechat.message_api()?;
+        Some(tokio::spawn(crate::wechat::messages::run(
+            pool.clone(),
+            Arc::clone(wechat),
+            api,
+        )))
+    });
     let on_signal = {
         let push = push.clone();
         let connect = connect.clone();
@@ -441,6 +456,9 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         connect.shut_down();
     }
     if let Some(task) = connect_task {
+        task.abort();
+    }
+    if let Some(task) = messages_task {
         task.abort();
     }
     janitor.abort();

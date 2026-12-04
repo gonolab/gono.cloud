@@ -778,6 +778,78 @@ pub struct WeChatConfig {
     /// apps of one Open Platform account. Empty by default; read only while the mini program is
     /// enabled.
     pub mobile_apps: Vec<WeChatMobileApp>,
+    /// `[wechat.templates]`: the templates of the subscription messages the server sends to the
+    /// WeChat bound to an account (`docs/wechat-miniprogram.md`, "Subscription messages"). A
+    /// message without a template is not sent, and the mini program does not offer it. None by
+    /// default.
+    pub templates: WeChatTemplates,
+    /// Which version of the mini program a subscription message opens when tapped: `formal`
+    /// (the released one, the default), `trial` or `developer`.
+    pub message_state: MessageState,
+}
+
+/// `[wechat.templates]`: one table per subscription message
+/// ([`crate::wechat::Message`]), each optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WeChatTemplates {
+    /// A device was added to the account.
+    pub device_added: Option<WeChatTemplate>,
+    /// Devices of the account were revoked.
+    pub device_revoked: Option<WeChatTemplate>,
+    /// Services of the account were turned on.
+    pub services_enabled: Option<WeChatTemplate>,
+}
+
+impl WeChatTemplates {
+    /// The template of `message`, if one is configured.
+    pub fn get(&self, message: crate::wechat::Message) -> Option<&WeChatTemplate> {
+        use crate::wechat::Message;
+        match message {
+            Message::DeviceAdded => self.device_added.as_ref(),
+            Message::DeviceRevoked => self.device_revoked.as_ref(),
+            Message::ServicesEnabled => self.services_enabled.as_ref(),
+        }
+    }
+}
+
+/// One `[wechat.templates.<message>]` table: a template of subscription messages chosen in the
+/// mini program's admin console (订阅消息), and which of its keywords carries each value of the
+/// message.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeChatTemplate {
+    /// The template's id, as the console shows it.
+    pub id: String,
+    /// The keyword of each value, for example `{ device = "thing1", time = "time2" }`: the
+    /// values of [`crate::wechat::Message::values`], each to a keyword of a type that can carry
+    /// it. A value without a keyword is not sent. The template's every keyword must have one,
+    /// or WeChat refuses the message.
+    pub keywords: std::collections::BTreeMap<String, String>,
+}
+
+/// `wechat.message_state`: the version of the mini program a message opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageState {
+    /// The released version.
+    #[default]
+    Formal,
+    /// The trial version.
+    Trial,
+    /// The develop version.
+    Developer,
+}
+
+impl MessageState {
+    /// WeChat's name of it (`miniprogram_state`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Formal => "formal",
+            Self::Trial => "trial",
+            Self::Developer => "developer",
+        }
+    }
 }
 
 /// One `[[wechat.mobile_apps]]` table: a phone app registered on WeChat's Open Platform. Its
@@ -870,6 +942,55 @@ fn check_qr_url_prefix(url: &Url) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// What is wrong with the template `template` of `message`: its id, and keywords that are not
+/// values of the message, not keywords of a type that carries their value, or named twice.
+fn check_template(message: crate::wechat::Message, template: &WeChatTemplate) -> Vec<String> {
+    let table = format!("[wechat.templates.{}]", message.as_str());
+    let mut problems = Vec::new();
+    if !crate::wechat::is_template_id(&template.id) {
+        problems.push(format!(
+            "{table}: id {:?} is not the id of a template: 1 to {} letters, digits, '-' and \
+             '_', as the admin console shows it",
+            template.id,
+            crate::wechat::MAX_TEMPLATE_ID_BYTES
+        ));
+    }
+    if template.keywords.is_empty() {
+        problems.push(format!(
+            "{table}: keywords is empty; give the template's keyword of each value, for example \
+             keywords = {{ time = \"time2\" }}"
+        ));
+    }
+    let values = message.values();
+    let mut used: Vec<&str> = Vec::new();
+    for (value, keyword) in &template.keywords {
+        let Some((_, types)) = values.iter().find(|(name, _)| name == value) else {
+            let known: Vec<&str> = values.iter().map(|(name, _)| *name).collect();
+            problems.push(format!(
+                "{table}: the message has no value {value:?}; its values are {}",
+                known.join(", ")
+            ));
+            continue;
+        };
+        match crate::wechat::keyword_type(keyword) {
+            Some(kind) if types.contains(&kind) => {}
+            Some(kind) => problems.push(format!(
+                "{table}: {value} = {keyword:?} is a keyword of type {kind}, which cannot carry \
+                 the {value}; use one of type {}",
+                types.join(", ")
+            )),
+            None => problems.push(format!(
+                "{table}: {value} = {keyword:?} is not the name of a keyword, such as \"thing1\""
+            )),
+        }
+        if used.contains(&keyword.as_str()) {
+            problems.push(format!("{table}: the keyword {keyword:?} is named twice"));
+        }
+        used.push(keyword);
+    }
+    problems
 }
 
 /// The name under which `wechat.verify_file` is served, `/<name>`: the file name, if it is
@@ -1619,6 +1740,13 @@ impl Config {
                 );
             }
         }
+        for message in crate::wechat::Message::ALL {
+            if let Some(template) = wechat.templates.get(message) {
+                for problem in check_template(message, template) {
+                    reject("wechat.templates", problem);
+                }
+            }
+        }
     }
 
     /// Checks `s3.website_domain`: a DNS name of its own, below which no other host of this
@@ -1857,6 +1985,13 @@ impl Config {
         }
 
         let wechat = &self.wechat;
+        if !wechat.enabled && wechat.templates != WeChatTemplates::default() {
+            warnings.push(
+                "wechat.templates is set, but wechat.enabled is false: the mini program's \
+                 subscription messages are sent with its AppID, so none is sent"
+                    .to_owned(),
+            );
+        }
         if !wechat.mobile_apps.is_empty() {
             if !wechat.enabled {
                 warnings.push(
@@ -3206,6 +3341,118 @@ mod tests {
                 "{apps:?}"
             );
         }
+    }
+
+    #[test]
+    fn templates_name_a_keyword_of_a_fitting_type_for_each_value() {
+        let config = with_wechat(&format!(
+            "{WECHAT}\nmessage_state = \"trial\"\n\
+             [wechat.templates.device_added]\n\
+             id = \"bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80\"\n\
+             keywords = {{ device = \"thing1\", system = \"letter2\", time = \"time3\" }}\n\
+             [wechat.templates.services_enabled]\n\
+             id = \"t_2\"\nkeywords = {{ services = \"thing12\", time = \"date3\" }}\n"
+        ));
+        assert!(issue_keys(&config).is_empty());
+        let wechat = &config.wechat;
+        assert_eq!(wechat.message_state, MessageState::Trial);
+        let added = wechat
+            .templates
+            .get(crate::wechat::Message::DeviceAdded)
+            .unwrap();
+        assert_eq!(added.id, "bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80");
+        assert_eq!(added.keywords["system"], "letter2");
+        assert!(
+            wechat
+                .templates
+                .get(crate::wechat::Message::DeviceRevoked)
+                .is_none()
+        );
+        assert_eq!(parse(MINIMAL).wechat.message_state, MessageState::Formal);
+        assert_eq!(parse(MINIMAL).wechat.templates, WeChatTemplates::default());
+
+        let template = |message: &str, body: &str| {
+            with_wechat(&format!("{WECHAT}\n[wechat.templates.{message}]\n{body}\n"))
+        };
+        for (message, body) in [
+            // Not a template id.
+            (
+                "device_added",
+                "id = \"a b\"\nkeywords = { time = \"time1\" }",
+            ),
+            ("device_added", "id = \"\"\nkeywords = { time = \"time1\" }"),
+            // No keyword.
+            ("device_added", "id = \"t\"\nkeywords = {}"),
+            // Not a value of the message.
+            (
+                "services_enabled",
+                "id = \"t\"\nkeywords = { device = \"thing1\" }",
+            ),
+            // Not a keyword, or one of a type that cannot carry the value.
+            ("device_added", "id = \"t\"\nkeywords = { time = \"time\" }"),
+            (
+                "device_added",
+                "id = \"t\"\nkeywords = { time = \"Time1\" }",
+            ),
+            (
+                "device_added",
+                "id = \"t\"\nkeywords = { time = \"time1234\" }",
+            ),
+            (
+                "device_added",
+                "id = \"t\"\nkeywords = { time = \"thing1\" }",
+            ),
+            (
+                "device_revoked",
+                "id = \"t\"\nkeywords = { by = \"character_string1\" }",
+            ),
+            (
+                "device_added",
+                "id = \"t\"\nkeywords = { system = \"phrase1\" }",
+            ),
+            // One keyword for two values.
+            (
+                "device_added",
+                "id = \"t\"\nkeywords = { device = \"thing1\", system = \"thing1\" }",
+            ),
+        ] {
+            assert_eq!(
+                issue_keys(&template(message, body)),
+                ["wechat.templates"],
+                "{message}: {body}"
+            );
+        }
+        // Unknown messages and keys are refused when parsing.
+        let raw = |body: &str| Config::from_toml(&format!("{MINIMAL}\n[wechat]\n{WECHAT}\n{body}"));
+        assert!(raw("[wechat.templates.device_lost]\nid = \"t\"\nkeywords = {}").is_err());
+        assert!(raw("[wechat.templates.device_added]\nid = \"t\"").is_err());
+        assert!(
+            raw("[wechat.templates.device_added]\nid = \"t\"\nkeywords = {}\npage = \"x\"")
+                .is_err()
+        );
+        assert!(raw("message_state = \"release\"").is_err());
+    }
+
+    #[test]
+    fn templates_warn_without_the_mini_program() {
+        let off = parse(&format!(
+            "{MINIMAL}\n[wechat.templates.device_added]\nid = \"t\"\n\
+             keywords = {{ time = \"time1\" }}\n"
+        ));
+        assert!(issue_keys(&off).is_empty());
+        let warnings = off.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.starts_with("wechat.templates is set")),
+            "{warnings:?}"
+        );
+        assert!(
+            !with_wechat(WECHAT)
+                .warnings()
+                .iter()
+                .any(|warning| warning.starts_with("wechat.templates"))
+        );
     }
 
     #[test]

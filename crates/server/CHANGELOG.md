@@ -10,6 +10,23 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+### Added
+
+- **Subscription messages of the WeChat mini program** (`[wechat.templates]`, none by default).
+  The server tells the WeChat bound to an account that a device was added (`device_added`), that
+  devices were revoked, with by whom (`device_revoked`, one message for those revoked together),
+  and that services were turned on (`services_enabled`), as one-time subscription messages. Each
+  message has a template of the mini program's console and a mapping of its values to the
+  template's keywords, which `config check` checks against the keyword types;
+  `wechat.message_state` picks the version of the mini program a message opens. The mini program
+  reads the templates and the sends left with `GET /gono/v1/wechat/subscriptions` and reports
+  what the user accepted with `POST /gono/v1/wechat/subscriptions {accepted}`; the server counts
+  one send per acceptance, up to 50 per message. The changes queue the messages in their own
+  transactions, also from the CLI, taking a send; the server sends them with the mini program's
+  access token (`getStableAccessToken`), forgets the count when WeChat says none is left (43101),
+  and drops what it could not send within an hour. Times are China Standard Time. The database
+  gains `mp_subscriptions` and `mp_messages` (migration 2, applied when the server starts).
+
 ## [3.0.0] - 2026-11-26
 
 Ways to sign in besides the web login password: a WeChat mini program, Google, GitHub and

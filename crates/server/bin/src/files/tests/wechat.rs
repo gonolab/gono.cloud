@@ -27,6 +27,7 @@ use crate::{
     wechat::{
         MAX_BODY_BYTES, VerifyFile, WeChat,
         api::{ApiError, FakeApi, Login},
+        messages::{self, FakeMessages, Pass, SendError},
     },
 };
 
@@ -2881,4 +2882,259 @@ async fn identities_of(f: &Fixture, user_id: i64) -> usize {
         .await
         .unwrap()
         .len()
+}
+
+/// `[wechat.templates]` with templates for a device added and for services turned on, but none
+/// for devices revoked.
+fn templates(added: &str, enabled: &str) -> gono_server_core::config::WeChatTemplates {
+    let template = |id: &str, keywords: &[(&str, &str)]| gono_server_core::config::WeChatTemplate {
+        id: id.to_owned(),
+        keywords: keywords
+            .iter()
+            .map(|(value, keyword)| ((*value).to_owned(), (*keyword).to_owned()))
+            .collect(),
+    };
+    gono_server_core::config::WeChatTemplates {
+        device_added: Some(template(added, &[("device", "thing1"), ("time", "time2")])),
+        device_revoked: None,
+        services_enabled: Some(template(
+            enabled,
+            &[("services", "thing1"), ("time", "time2")],
+        )),
+    }
+}
+
+/// The fixture with the mini program sending the messages of [`templates`] through a fake API.
+async fn with_messages() -> (Fixture, Arc<FakeApi>, Arc<WeChat>, Arc<FakeMessages>) {
+    let mut f = fixture().await;
+    let api = Arc::new(FakeApi::default());
+    let sender = Arc::new(FakeMessages::default());
+    let wechat = Arc::new(
+        WeChat::new(APP_ID, Url::parse(PREFIX).unwrap(), api.clone(), None).with_messages(
+            templates("tplAdded", "tplEnabled"),
+            gono_server_core::config::MessageState::Trial,
+            sender.clone(),
+        ),
+    );
+    f.state.wechat = Some(wechat.clone());
+    (f, api, wechat, sender)
+}
+
+#[tokio::test]
+async fn the_mini_program_counts_the_subscriptions_it_was_given() {
+    let (f, api, _, _) = with_messages().await;
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+    let subscriptions = || mini.with_bearer("GET", "/gono/v1/wechat/subscriptions", &session);
+    let accept = |accepted: Value| {
+        let mini = &mini;
+        let session = session.clone();
+        async move {
+            mini.act(
+                "POST",
+                "/gono/v1/wechat/subscriptions",
+                &session,
+                &json!({ "accepted": accepted }),
+            )
+            .await
+        }
+    };
+
+    // Only the messages with a template, with the sends left.
+    let listed = subscriptions().await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.header("cache-control"), "no-store");
+    assert_eq!(
+        listed.json(),
+        json!({ "messages": {
+            "device_added": { "template_id": "tplAdded", "remaining": 0 },
+            "services_enabled": { "template_id": "tplEnabled", "remaining": 0 },
+        }})
+    );
+    // An id of no template is ignored, one named twice counts once.
+    let counted = accept(json!(["tplAdded", "tplEnabled", "tplOld", "tplAdded"])).await;
+    assert_eq!(counted.status, StatusCode::OK, "{}", counted.json());
+    assert_eq!(
+        counted.json(),
+        json!({ "messages": {
+            "device_added": { "template_id": "tplAdded", "remaining": 1 },
+            "services_enabled": { "template_id": "tplEnabled", "remaining": 1 },
+        }})
+    );
+    accept(json!(["tplAdded"])).await;
+    assert_eq!(
+        subscriptions().await.json()["messages"]["device_added"]["remaining"],
+        2
+    );
+    // Nothing accepted changes nothing.
+    assert_eq!(accept(json!([])).await.json(), subscriptions().await.json());
+
+    for body in [
+        json!({ "accepted": ["a b"] }),
+        json!({ "accepted": [""] }),
+        json!({ "accepted": [5] }),
+        json!({ "accepted": vec!["tplAdded"; messages_limit() + 1] }),
+        json!({ "accepted": "tplAdded" }),
+        json!({}),
+    ] {
+        assert_eq!(
+            mini.act("POST", "/gono/v1/wechat/subscriptions", &session, &body)
+                .await
+                .error(),
+            (StatusCode::BAD_REQUEST, "bad_request".to_owned()),
+            "{body}"
+        );
+    }
+    // A session is needed for both.
+    assert_eq!(
+        mini.send("GET", "/gono/v1/wechat/subscriptions", &[], Body::empty())
+            .await
+            .error(),
+        (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
+    );
+    assert_eq!(
+        mini.post("/gono/v1/wechat/subscriptions", &json!({ "accepted": [] }))
+            .await
+            .error(),
+        (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
+    );
+    // Without templates there is nothing to subscribe to.
+    let (plain, plain_api, _) = with_wechat(None).await;
+    let plain_mini = Mini::new(&plain);
+    let plain_session = alice_session(&plain, &plain_mini, &plain_api).await;
+    assert_eq!(
+        plain_mini
+            .with_bearer("GET", "/gono/v1/wechat/subscriptions", &plain_session)
+            .await
+            .json(),
+        json!({ "messages": {} })
+    );
+}
+
+fn messages_limit() -> usize {
+    crate::wechat::MAX_ACCEPTED
+}
+
+#[tokio::test]
+async fn the_server_sends_what_the_wechat_subscribed_to() {
+    let (f, api, wechat, sender) = with_messages().await;
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+    let accept = |accepted: Value| {
+        let mini = &mini;
+        let session = session.clone();
+        async move {
+            let answer = mini
+                .act(
+                    "POST",
+                    "/gono/v1/wechat/subscriptions",
+                    &session,
+                    &json!({ "accepted": accepted }),
+                )
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        }
+    };
+    use gono_server_core::services::{Service, Services};
+    let alice_name = Username::new("alice").unwrap();
+    let set = |services: Services| {
+        let db = f.state.db.clone();
+        let alice_name = alice_name.clone();
+        async move {
+            users::set_services(&db, &alice_name, services)
+                .await
+                .unwrap();
+        }
+    };
+    let pass = |now: i64| messages::send_queued(&f.state.db, &wechat, sender.as_ref(), now);
+    let queued = || {
+        let db = f.state.db.clone();
+        async move { store::queued(&db, 100).await.unwrap() }
+    };
+    let now = db::unix_now();
+
+    // Nothing to send before the WeChat subscribed.
+    set(Services::NONE.with(Service::Files, true)).await;
+    assert_eq!(pass(now).await, Pass::Done);
+    assert!(sender.sent().is_empty());
+
+    // An administrator turns services on: the message goes to alice's WeChat.
+    accept(json!(["tplEnabled", "tplEnabled"])).await;
+    accept(json!(["tplEnabled"])).await;
+    set(Services::NONE
+        .with(Service::Files, true)
+        .with(Service::Webdav, true))
+    .await;
+    assert_eq!(pass(now).await, Pass::Done);
+    let sent = sender.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].openid, ALICE_OPENID);
+    assert_eq!(sent[0].template_id, "tplEnabled");
+    assert_eq!(sent[0].page, "pages/home/home");
+    assert_eq!(sent[0].state, gono_server_core::config::MessageState::Trial);
+    assert_eq!(sent[0].data["thing1"]["value"], "WebDAV");
+    assert!(
+        sent[0].data["time2"]["value"]
+            .as_str()
+            .unwrap()
+            .contains('年')
+    );
+    assert!(queued().await.is_empty());
+
+    // WeChat out of reach: the message waits for the next pass.
+    set(Services::NONE).await;
+    set(Services::NONE.with(Service::S3, true)).await;
+    sender.answer(Err(SendError::Failed("cannot reach WeChat".to_owned())));
+    assert_eq!(pass(now).await, Pass::Failed);
+    assert_eq!(queued().await.len(), 1);
+    assert_eq!(pass(now).await, Pass::Done);
+    assert_eq!(sender.sent().len(), 3);
+    assert_eq!(sender.sent()[2].data["thing1"]["value"], "S3");
+    assert!(queued().await.is_empty());
+
+    // That took both sends; two more, and WeChat says there are none: the count is forgotten.
+    accept(json!(["tplEnabled"])).await;
+    accept(json!(["tplEnabled"])).await;
+    set(Services::NONE).await;
+    set(Services::NONE.with(Service::Files, true)).await;
+    sender.answer(Err(SendError::NoSubscription));
+    assert_eq!(pass(now).await, Pass::Done);
+    assert!(queued().await.is_empty());
+    assert_eq!(
+        mini.with_bearer("GET", "/gono/v1/wechat/subscriptions", &session)
+            .await
+            .json()["messages"]["services_enabled"]["remaining"],
+        0
+    );
+
+    // A refused message is dropped as well.
+    accept(json!(["tplEnabled"])).await;
+    set(Services::NONE).await;
+    set(Services::ALL).await;
+    sender.answer(Err(SendError::Refused("47003".to_owned())));
+    assert_eq!(pass(now).await, Pass::Done);
+    assert!(queued().await.is_empty());
+    let attempts = sender.sent().len();
+
+    // Messages older than an hour, or of a template no longer configured, are dropped unsent.
+    accept(json!(["tplEnabled"])).await;
+    accept(json!(["tplEnabled"])).await;
+    set(Services::NONE).await;
+    set(Services::ALL).await;
+    let queued_at = queued().await[0].created_at;
+    assert_eq!(pass(queued_at + store::MESSAGE_TTL_SECS).await, Pass::Done);
+    set(Services::NONE).await;
+    set(Services::ALL).await;
+    let changed = WeChat::new(APP_ID, Url::parse(PREFIX).unwrap(), api.clone(), None)
+        .with_messages(
+            templates("tplAdded", "tplNew"),
+            gono_server_core::config::MessageState::Formal,
+            sender.clone(),
+        );
+    assert_eq!(
+        messages::send_queued(&f.state.db, &changed, sender.as_ref(), now).await,
+        Pass::Done
+    );
+    assert!(queued().await.is_empty());
+    assert_eq!(sender.sent().len(), attempts);
 }

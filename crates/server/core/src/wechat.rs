@@ -28,6 +28,13 @@
 //!   account's devices, change the display name, and, with a fresh sign-in code of its WeChat,
 //!   sign out or revoke the devices and unbind. It is never a credential for files, WebDAV, S3
 //!   or a page.
+//! - **Subscription messages** ([`Message`]). The mini program asks its user to accept one-time
+//!   subscriptions of the configured templates and reports the acceptances ([`subscribe`]); each
+//!   is one send ([`Subscription`]). A change that a message tells of (a device added or
+//!   revoked, services turned on) queues it in its own transaction ([`queue_in`], from
+//!   [`crate::devices`] and [`crate::users::set_services`]), taking a send, whichever process
+//!   makes the change; the server sends the queue ([`queued`], [`dequeue`]) and drops what it
+//!   could not send within [`MESSAGE_TTL_SECS`].
 //!
 //! Tickets and tokens are stored only as SHA-256 digests ([`secret::digest`]): they are random,
 //! so a fast hash is enough. Every write is one write transaction, so the unique keys, the
@@ -688,19 +695,27 @@ pub async fn logout(pool: &Pool, app_id: &str, token: &str) -> Result<bool> {
     Ok(deleted)
 }
 
-/// Removes the bind and sign-in tickets and the sessions that expired at `now`. Returns how many
-/// there were. The signup tokens are pending identities, which
+/// Removes the bind and sign-in tickets and the sessions that expired at `now`, and the queued
+/// messages older than [`MESSAGE_TTL_SECS`] (which nothing sends while the mini program is
+/// off). Returns how many there were. The signup tokens are pending identities, which
 /// [`crate::identities::purge_expired`] removes.
 pub async fn purge_expired(pool: &Pool, now: i64) -> Result<u64> {
     let mut tx = db::begin_immediate(pool).await?;
     let mut purged = 0;
-    for sql in [
-        "DELETE FROM wechat_bind_tickets WHERE expires_at <= ?",
-        "DELETE FROM wechat_sign_in_tickets WHERE expires_at <= ?",
-        "DELETE FROM mp_sessions WHERE expires_at <= ?",
+    for (sql, before) in [
+        ("DELETE FROM wechat_bind_tickets WHERE expires_at <= ?", now),
+        (
+            "DELETE FROM wechat_sign_in_tickets WHERE expires_at <= ?",
+            now,
+        ),
+        ("DELETE FROM mp_sessions WHERE expires_at <= ?", now),
+        (
+            "DELETE FROM mp_messages WHERE created_at <= ?",
+            now - MESSAGE_TTL_SECS,
+        ),
     ] {
         purged += sqlx::query(sql)
-            .bind(now)
+            .bind(before)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -1141,6 +1156,343 @@ pub async fn end_browser_sign_ins(pool: &Pool, browser: &str) -> Result<()> {
     let mut tx = db::begin_immediate(pool).await?;
     sqlx::query("DELETE FROM wechat_sign_in_tickets WHERE browser_hash = ?")
         .bind(&secret::digest(browser)[..])
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Subscription messages (`mp_subscriptions`, `mp_messages`)
+// ---------------------------------------------------------------------------------------------
+
+/// A message the server sends to the WeChat bound to an account, each with a template of its
+/// own (`[wechat.templates]`). A one-time subscription of its template lets the server send it
+/// once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Message {
+    /// A device was added to the account: registered, or registered again after it signed out
+    /// (the event `device.added`).
+    DeviceAdded,
+    /// Devices of the account were revoked, one message for those revoked together.
+    DeviceRevoked,
+    /// Services of the account were turned on, in the admin UI or with the CLI.
+    ServicesEnabled,
+}
+
+impl Message {
+    /// Every message, in the order of the configuration.
+    pub const ALL: [Self; 3] = [
+        Self::DeviceAdded,
+        Self::DeviceRevoked,
+        Self::ServicesEnabled,
+    ];
+
+    /// The stored form and the name in the configuration and the API: `device_added`,
+    /// `device_revoked`, `services_enabled`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DeviceAdded => "device_added",
+            Self::DeviceRevoked => "device_revoked",
+            Self::ServicesEnabled => "services_enabled",
+        }
+    }
+
+    /// The message named `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|message| message.as_str() == name)
+    }
+
+    /// The values the message fills into its template, each with the types of WeChat's template
+    /// keywords that can carry it (`thing` of `thing1`, see [`keyword_type`]).
+    pub const fn values(self) -> &'static [(&'static str, &'static [&'static str])] {
+        const DEVICE: &[&str] = &["thing", "character_string"];
+        // Platform names are Latin (`macOS`): no `phrase`, which takes Chinese only.
+        const SYSTEM: &[&str] = &["thing", "character_string", "letter"];
+        const BY: &[&str] = &["phrase", "thing"];
+        const SERVICES: &[&str] = &["thing"];
+        const TIME: &[&str] = &["time", "date"];
+        match self {
+            Self::DeviceAdded => &[("device", DEVICE), ("system", SYSTEM), ("time", TIME)],
+            Self::DeviceRevoked => &[("device", DEVICE), ("by", BY), ("time", TIME)],
+            Self::ServicesEnabled => &[("services", SERVICES), ("time", TIME)],
+        }
+    }
+}
+
+/// The type of the keyword `keyword` of a template: its name without its number (`thing` of
+/// `thing1`, `character_string` of `character_string12`), if the name is lower-case letters and
+/// `_` followed by 1 to 3 digits, as WeChat names keywords.
+pub fn keyword_type(keyword: &str) -> Option<&str> {
+    let name = keyword.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = keyword.len() - name.len();
+    let named = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    ((1..=3).contains(&digits) && named).then_some(name)
+}
+
+/// Sends of one message an identity is counted at most: WeChat keeps one per acceptance, but a
+/// count this high is never used up before the user taps again.
+pub const MAX_SUBSCRIPTIONS: i64 = 50;
+
+/// How long a queued message may wait to be sent, in seconds: an older one is dropped, as news
+/// that came too late.
+pub const MESSAGE_TTL_SECS: i64 = 60 * 60;
+
+/// The longest template id accepted, in bytes. WeChat's have 43 characters.
+pub const MAX_TEMPLATE_ID_BYTES: usize = 128;
+
+/// Whether `id` can be the id of a template of subscription messages: 1 to
+/// [`MAX_TEMPLATE_ID_BYTES`] letters, digits, `-` and `_`.
+pub fn is_template_id(id: &str) -> bool {
+    (1..=MAX_TEMPLATE_ID_BYTES).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The sends of one message a WeChat identity has left, as the server counts them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subscription {
+    /// The message.
+    pub message: Message,
+    /// The template the user accepted for it.
+    pub template_id: String,
+    /// The sends left, at least 1.
+    pub remaining: i64,
+}
+
+#[derive(FromRow)]
+struct SubscriptionRow {
+    #[sqlx(try_from = "Text")]
+    message: String,
+    #[sqlx(try_from = "Text")]
+    template_id: String,
+    remaining: i64,
+}
+
+impl SubscriptionRow {
+    fn into_subscription(self) -> Option<Subscription> {
+        Some(Subscription {
+            message: Message::parse(&self.message)?,
+            template_id: self.template_id,
+            remaining: self.remaining,
+        })
+    }
+}
+
+/// The subscriptions of identity `identity_id`, in the order of [`Message::ALL`].
+pub async fn subscriptions(pool: &Pool, identity_id: i64) -> Result<Vec<Subscription>> {
+    let rows: Vec<SubscriptionRow> = sqlx::query_as(
+        "SELECT message, template_id, remaining FROM mp_subscriptions WHERE identity_id = ?",
+    )
+    .bind(identity_id)
+    .fetch_all(pool)
+    .await?;
+    let mut found: Vec<Subscription> = rows
+        .into_iter()
+        .filter_map(SubscriptionRow::into_subscription)
+        .collect();
+    found.sort_by_key(|subscription| subscription.message);
+    Ok(found)
+}
+
+/// Counts what the WeChat user of identity `identity_id` accepted: one send of each
+/// `(message, template_id)`, up to [`MAX_SUBSCRIPTIONS`]. An acceptance of a template other than
+/// the one counted for its message so far replaces that count with 1: the sends of the earlier
+/// template cannot be used for the configured one. Returns the identity's subscriptions.
+pub async fn subscribe(
+    pool: &Pool,
+    identity_id: i64,
+    accepted: &[(Message, &str)],
+    now: i64,
+) -> Result<Vec<Subscription>> {
+    let mut tx = db::begin_immediate(pool).await?;
+    for (message, template_id) in accepted {
+        let counted: Option<(String, i64)> = sqlx::query_as::<_, (Text, i64)>(
+            "SELECT template_id, remaining FROM mp_subscriptions \
+             WHERE identity_id = ? AND message = ?",
+        )
+        .bind(identity_id)
+        .bind(message.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|(template_id, remaining)| (template_id.0, remaining));
+        match counted {
+            Some((counted_id, remaining)) => {
+                let remaining = if counted_id == *template_id {
+                    (remaining + 1).min(MAX_SUBSCRIPTIONS)
+                } else {
+                    1
+                };
+                sqlx::query(
+                    "UPDATE mp_subscriptions SET template_id = ?, remaining = ?, updated_at = ? \
+                     WHERE identity_id = ? AND message = ?",
+                )
+                .bind(*template_id)
+                .bind(remaining)
+                .bind(now)
+                .bind(identity_id)
+                .bind(message.as_str())
+                .execute(&mut *tx)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO mp_subscriptions (identity_id, message, template_id, remaining, \
+                     updated_at) VALUES (?, ?, ?, 1, ?)",
+                )
+                .bind(identity_id)
+                .bind(message.as_str())
+                .bind(*template_id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+    }
+    tx.commit().await?;
+    subscriptions(pool, identity_id).await
+}
+
+/// Forgets the sends of `message` counted for identity `identity_id`: WeChat refused one because
+/// the user has none left (its error 43101), so the count was wrong.
+pub async fn unsubscribe(pool: &Pool, identity_id: i64, message: Message) -> Result<()> {
+    let mut tx = db::begin_immediate(pool).await?;
+    sqlx::query("DELETE FROM mp_subscriptions WHERE identity_id = ? AND message = ?")
+        .bind(identity_id)
+        .bind(message.as_str())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Queues `message` saying `body` (a JSON object) for each WeChat identity of account `user_id`
+/// that has a send of it left, and takes that send, inside `tx`: the change the message tells of
+/// and the message are written together, whichever process makes the change. Returns how many
+/// were queued: none while no WeChat of the account subscribed.
+pub(crate) async fn queue_in(
+    tx: &mut db::Tx,
+    user_id: i64,
+    message: Message,
+    body: &serde_json::Value,
+    now: i64,
+) -> Result<u64> {
+    let subscribed: Vec<(i64, Text, i64)> = sqlx::query_as(
+        "SELECT s.identity_id, s.template_id, s.remaining FROM mp_subscriptions s \
+         JOIN external_identities i ON i.id = s.identity_id \
+         WHERE i.user_id = ? AND i.provider = 'wechat' AND s.message = ? \
+         ORDER BY s.identity_id",
+    )
+    .bind(user_id)
+    .bind(message.as_str())
+    .fetch_all(&mut **tx)
+    .await?;
+    let body = body.to_string();
+    let mut queued = 0;
+    for (identity_id, template_id, remaining) in subscribed {
+        if remaining > 1 {
+            sqlx::query(
+                "UPDATE mp_subscriptions SET remaining = remaining - 1 \
+                 WHERE identity_id = ? AND message = ?",
+            )
+        } else {
+            sqlx::query("DELETE FROM mp_subscriptions WHERE identity_id = ? AND message = ?")
+        }
+        .bind(identity_id)
+        .bind(message.as_str())
+        .execute(&mut **tx)
+        .await?;
+        let id = db::next_id(tx, "mp_messages").await?;
+        sqlx::query(
+            "INSERT INTO mp_messages (id, identity_id, message, template_id, body, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(identity_id)
+        .bind(message.as_str())
+        .bind(template_id.0)
+        .bind(&body)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+        queued += 1;
+    }
+    Ok(queued)
+}
+
+/// A queued message, with the WeChat identity it goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    /// Its id, for [`dequeue`].
+    pub id: i64,
+    /// The identity it goes to.
+    pub identity_id: i64,
+    /// The identity's AppID: a message goes out only with the API of that mini program.
+    pub realm: String,
+    /// The identity's openid, the recipient. Never shown and never logged.
+    pub openid: String,
+    /// Which message it is.
+    pub message: Message,
+    /// The template whose send it took.
+    pub template_id: String,
+    /// What it says, a JSON object.
+    pub body: String,
+    /// When it was queued, UNIX seconds.
+    pub created_at: i64,
+}
+
+#[derive(FromRow)]
+struct QueuedRow {
+    id: i64,
+    identity_id: i64,
+    #[sqlx(try_from = "Text")]
+    realm: String,
+    #[sqlx(try_from = "Text")]
+    subject: String,
+    #[sqlx(try_from = "Text")]
+    message: String,
+    #[sqlx(try_from = "Text")]
+    template_id: String,
+    body: String,
+    created_at: i64,
+}
+
+/// The `limit` oldest queued messages, with their recipients. A row of an unknown message (from
+/// a newer schema) is left out.
+pub async fn queued(pool: &Pool, limit: i64) -> Result<Vec<Queued>> {
+    let rows: Vec<QueuedRow> = sqlx::query_as(
+        "SELECT m.id, m.identity_id, i.realm, i.subject, m.message, m.template_id, m.body, \
+         m.created_at FROM mp_messages m JOIN external_identities i ON i.id = m.identity_id \
+         ORDER BY m.id LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(Queued {
+                id: row.id,
+                identity_id: row.identity_id,
+                realm: row.realm,
+                openid: row.subject,
+                message: Message::parse(&row.message)?,
+                template_id: row.template_id,
+                body: row.body,
+                created_at: row.created_at,
+            })
+        })
+        .collect())
+}
+
+/// Removes the queued message `id`, once it was sent or dropped.
+pub async fn dequeue(pool: &Pool, id: i64) -> Result<()> {
+    let mut tx = db::begin_immediate(pool).await?;
+    sqlx::query("DELETE FROM mp_messages WHERE id = ?")
+        .bind(id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

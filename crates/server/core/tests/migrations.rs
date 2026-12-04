@@ -24,14 +24,26 @@ use sqlx::Row as _;
 /// is released (merged into `main` with a release), sqlx refuses to open databases whose
 /// applied migrations changed; if this test fails because you edited a released one, revert
 /// the edit and add a new migration instead.
-const SQLITE_MIGRATIONS: &[(i64, &str)] = &[(
-    1,
-    "125b02652d4b67ff1e27ea8ea73e39c7ece5ed4777d6d83e9f12ff01bfa56a5418f6d67e2ffd96af8fa2d24e3e7696ef",
-)];
-const MYSQL_MIGRATIONS: &[(i64, &str)] = &[(
-    1,
-    "5702bb0fc02f759eba8853e31d210cd7279c53c1e6ba5df533e8968e4593af46de947a51408895c9074ced308188b4b1",
-)];
+const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        "125b02652d4b67ff1e27ea8ea73e39c7ece5ed4777d6d83e9f12ff01bfa56a5418f6d67e2ffd96af8fa2d24e3e7696ef",
+    ),
+    (
+        2,
+        "c217d39ddcbbffbab390ceea69b41fe63b84632fe9e18813586af3ab0e7bdcbe93818cac8f9dad375ec3e447ef1a1c3f",
+    ),
+];
+const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        "5702bb0fc02f759eba8853e31d210cd7279c53c1e6ba5df533e8968e4593af46de947a51408895c9074ced308188b4b1",
+    ),
+    (
+        2,
+        "5994370cbcab94af2cbdc6b132866d79a3bf60980a44ef604dc52f9711321bf8a8d61d952c29bdcf67d18de681a4e8c4",
+    ),
+];
 
 /// The tables of the schema on both backends.
 const TABLES: &[&str] = &[
@@ -50,7 +62,9 @@ const TABLES: &[&str] = &[
     "id_sequences",
     "locks",
     "login_flows",
+    "mp_messages",
     "mp_sessions",
+    "mp_subscriptions",
     "object_meta",
     "object_parts",
     "pending_identities",

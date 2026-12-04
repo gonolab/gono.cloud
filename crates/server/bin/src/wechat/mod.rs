@@ -17,6 +17,8 @@
 //! | `POST /gono/v1/wechat/account` | Changes the display name, and the username of an account made by a sign-up until a device or app signed in to it. |
 //! | `POST /gono/v1/wechat/account/delete` | An account without a web password asks for its deletion (a fresh code of its WeChat): disabled at once, deleted after 7 days. |
 //! | `POST /gono/v1/wechat/account/restore` | Undoes that within the 7 days (a fresh code names the WeChat), and opens a session. |
+//! | `GET /gono/v1/wechat/subscriptions` | The subscription messages this server sends (`[wechat.templates]`): each one's template and the sends of it the session's WeChat has left. |
+//! | `POST /gono/v1/wechat/subscriptions` | Counts the templates the user accepted in `wx.requestSubscribeMessage`: one send each ([`messages`]). |
 //! | `POST /gono/v1/wechat/scan` | With `[wechat] web_sign_in`: the WeChat that scanned the QR code of a sign-in page (`{qr_url_prefix}<ticket>`) locks the sign-in, and learns which account and browser it is for. |
 //! | `POST /gono/v1/wechat/confirm` | The same WeChat confirms: the answer holds the 6 digits to type into the browser. |
 //! | `POST /gono/v1/wechat/deny` | The same WeChat cancels the sign-in. |
@@ -77,6 +79,7 @@
 
 pub mod api;
 pub mod app_login;
+pub mod messages;
 pub mod sign_in;
 
 use std::{
@@ -98,7 +101,7 @@ use axum::{
 };
 use gono_server_core::{
     audit::Actor,
-    config::{WeChatConfig, verify_file_name},
+    config::{MessageState, WeChatConfig, WeChatTemplates, verify_file_name},
     db,
     devices::{self, Device, EndpointId},
     identities::{self, Provider},
@@ -113,7 +116,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, de::DeserializeOwned};
 use url::Url;
 
-use self::api::{ApiError, HttpApi, WeChatApi};
+use self::{
+    api::{ApiError, HttpApi, WeChatApi},
+    messages::{HttpMessages, MessageApi},
+};
 use crate::{
     app::AppState,
     client_ip::client_ip,
@@ -253,6 +259,12 @@ pub struct WeChat {
     /// `[[wechat.mobile_apps]]`: the phone apps whose WeChat login signs devices in
     /// ([`app_login`]), each with the API of its own AppID.
     mobile_apps: Vec<MobileApp>,
+    /// `[wechat.templates]`: the templates of the subscription messages ([`messages`]).
+    templates: WeChatTemplates,
+    /// `wechat.message_state`: the version of the mini program a message opens.
+    message_state: MessageState,
+    /// The API that sends the subscription messages, while a template is configured.
+    message_api: Option<Arc<dyn MessageApi>>,
 }
 
 /// A phone app of `[[wechat.mobile_apps]]`.
@@ -296,7 +308,43 @@ impl WeChat {
             sign_ins: sign_in::Shown::default(),
             actions: ActionLimiter::default(),
             mobile_apps: Vec::new(),
+            templates: WeChatTemplates::default(),
+            message_state: MessageState::default(),
+            message_api: None,
         }
+    }
+
+    /// The same, sending the subscription messages of `templates` with `api`, opening the
+    /// version `state` of the mini program.
+    #[must_use]
+    pub fn with_messages(
+        mut self,
+        templates: WeChatTemplates,
+        state: MessageState,
+        api: Arc<dyn MessageApi>,
+    ) -> Self {
+        self.templates = templates;
+        self.message_state = state;
+        self.message_api = Some(api);
+        self
+    }
+
+    /// The API that sends the subscription messages, while a template is configured: then
+    /// `serve` runs [`messages::run`] with it.
+    pub fn message_api(&self) -> Option<Arc<dyn MessageApi>> {
+        self.message_api.clone()
+    }
+
+    /// The messages with a template, each with its template id.
+    pub fn message_templates(&self) -> Vec<(store::Message, &str)> {
+        store::Message::ALL
+            .into_iter()
+            .filter_map(|message| {
+                self.templates
+                    .get(message)
+                    .map(|template| (message, template.id.as_str()))
+            })
+            .collect()
     }
 
     /// The same, with the phone app `app_id` signing in with WeChat's login, its codes
@@ -372,7 +420,7 @@ impl WeChat {
             .clone()
             .context("wechat.qr_url_prefix is not set")?;
         let secret = read_secret(secret_file, "wechat.secret_file", "the mini program's")?;
-        let api = HttpApi::new(app_id, secret)?;
+        let api = HttpApi::new(app_id, secret.clone())?;
         let verify = config
             .verify_file
             .as_deref()
@@ -381,6 +429,14 @@ impl WeChat {
         let mut wechat = Self::new(app_id, prefix, Arc::new(api), verify)
             .with_web_sign_in(config.web_sign_in)
             .with_signup(config.allow_signup);
+        if config.templates != WeChatTemplates::default() {
+            let messages = HttpMessages::new(app_id, secret)?;
+            wechat = wechat.with_messages(
+                config.templates.clone(),
+                config.message_state,
+                Arc::new(messages),
+            );
+        }
         for app in &config.mobile_apps {
             let secret = read_secret(
                 &app.secret_file,
@@ -557,6 +613,10 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
             .route(
                 &format!("{API_PATH}/unbind"),
                 post(unbind).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/subscriptions"),
+                get(subscriptions).post(subscribe).fallback(not_found),
             )
             .route(&format!("{API_PATH}/scan"), post(scan).fallback(not_found))
             .route(
@@ -1738,6 +1798,117 @@ pub async fn rename(
         Ok(Lookup::Expired | Lookup::Unknown) => not_signed_in("not_signed_in"),
         Ok(Lookup::Disabled) => error(StatusCode::FORBIDDEN, "account_disabled"),
         Err(err) => failed(&err),
+    }
+}
+
+/// Templates one `POST subscriptions` may report at most.
+pub const MAX_ACCEPTED: usize = 10;
+
+/// What `subscriptions` answers: each message with a template, the template's id and the sends
+/// of it that `subscribed` (the identity's counts) has left. A count of another template counts
+/// for nothing.
+fn subscriptions_json(wechat: &WeChat, subscribed: &[store::Subscription]) -> serde_json::Value {
+    let mut messages = serde_json::Map::new();
+    for (message, template_id) in wechat.message_templates() {
+        let remaining = subscribed
+            .iter()
+            .find(|counted| counted.message == message && counted.template_id == template_id)
+            .map_or(0, |counted| counted.remaining);
+        messages.insert(
+            message.as_str().to_owned(),
+            serde_json::json!({ "template_id": template_id, "remaining": remaining }),
+        );
+    }
+    serde_json::json!({ "messages": messages })
+}
+
+/// `GET /gono/v1/wechat/subscriptions`: the subscription messages this server sends, each with
+/// the id of the template the mini program asks the user to accept (`wx.requestSubscribeMessage`)
+/// and the sends of it the session's WeChat has left. Messages without a template are not
+/// listed; none at all without `[wechat.templates]`.
+pub async fn subscriptions(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let wechat = match wechat_of(&state) {
+        Ok(wechat) => wechat,
+        Err(response) => return *response,
+    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let account = match session_account(&state, &wechat, client, &headers).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+    match store::subscriptions(&state.db, account.identity_id).await {
+        Ok(subscribed) => json(StatusCode::OK, &subscriptions_json(&wechat, &subscribed)),
+        Err(err) => database(&err, "read the subscriptions"),
+    }
+}
+
+#[derive(Deserialize)]
+struct SubscribeRequest {
+    accepted: Vec<String>,
+}
+
+/// `POST /gono/v1/wechat/subscriptions` `{"accepted": [<template id>, ...]}`: the templates the
+/// user accepted in `wx.requestSubscribeMessage`, at most [`MAX_ACCEPTED`]. Each one of a
+/// message's configured template counts one send of that message for the session's WeChat
+/// ([`store::subscribe`]); a template id named twice counts once, an id of no configured
+/// template is ignored (the configuration changed). The session is enough, and each request
+/// counts against the account's [`MAX_ACTIONS`] a minute. The answer is `subscriptions`'s.
+pub async fn subscribe(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let wechat = match wechat_of(&state) {
+        Ok(wechat) => wechat,
+        Err(response) => return *response,
+    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let account = match session_account(&state, &wechat, client, &headers).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+    if let Some(wait) = wechat.actions.take(account.user_id, Instant::now()) {
+        return rate_limited(wait);
+    }
+    let request: SubscribeRequest = match parse(body) {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    if request.accepted.len() > MAX_ACCEPTED
+        || !request
+            .accepted
+            .iter()
+            .all(|template_id| store::is_template_id(template_id))
+    {
+        return bad_request();
+    }
+    let accepted: Vec<(store::Message, &str)> = wechat
+        .message_templates()
+        .into_iter()
+        .filter(|(_, template_id)| request.accepted.iter().any(|id| id == template_id))
+        .collect();
+    let subscribed = if accepted.is_empty() {
+        store::subscriptions(&state.db, account.identity_id).await
+    } else {
+        store::subscribe(&state.db, account.identity_id, &accepted, db::unix_now()).await
+    };
+    match subscribed {
+        Ok(subscribed) => {
+            if !accepted.is_empty() {
+                let messages: Vec<&str> = accepted
+                    .iter()
+                    .map(|(message, _)| message.as_str())
+                    .collect();
+                tracing::info!(%client, user = %account.username, ?messages, "mini program subscriptions accepted");
+            }
+            json(StatusCode::OK, &subscriptions_json(&wechat, &subscribed))
+        }
+        Err(err) => database(&err, "count the subscriptions"),
     }
 }
 

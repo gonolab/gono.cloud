@@ -8,6 +8,7 @@ use gono_server_core::{
     login_flows::{self, DevicePoll},
     two_factor,
     users::{self, NewUser},
+    wechat::{self, Message},
 };
 use secrecy::ExposeSecret as _;
 
@@ -737,5 +738,132 @@ async fn the_event_log_tells_a_device_when_it_fell_behind() {
     assert_eq!(
         devices::events_after(&pool, first, 10).await.unwrap().len(),
         1
+    );
+}
+
+/// Binds the mini program's WeChat `openid` to `user_id` directly and returns the identity's id.
+async fn wechat_identity(pool: &Pool, user_id: i64, openid: &str) -> i64 {
+    let mut tx = db::begin_immediate(pool).await.unwrap();
+    let id = db::next_id(&mut tx, "external_identities").await.unwrap();
+    sqlx::query(
+        "INSERT INTO external_identities (id, user_id, provider, realm, subject, label, \
+         created_at, last_seen_at) VALUES (?, ?, 'wechat', 'wxd930ea5d5a258f4f', ?, '', 0, 0)",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(openid)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+/// The queued mini program messages as `(message, body)`, oldest first.
+async fn queued(pool: &Pool) -> Vec<(Message, serde_json::Value)> {
+    wechat::queued(pool, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|queued| (queued.message, serde_json::from_str(&queued.body).unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn devices_added_and_revoked_queue_the_mini_programs_messages() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let identity = wechat_identity(&pool, alice, "oAlice").await;
+    wechat_identity(&pool, bob, "oBob").await;
+
+    // Without a subscription a registration queues nothing.
+    let Registration::Registered { device: phone, .. } =
+        register(&pool, alice, &new_device(1, "Phone"), 100).await
+    else {
+        panic!()
+    };
+    assert!(queued(&pool).await.is_empty());
+
+    wechat::subscribe(
+        &pool,
+        identity,
+        &[(Message::DeviceAdded, "tA"), (Message::DeviceRevoked, "tR")],
+        100,
+    )
+    .await
+    .unwrap();
+    wechat::subscribe(&pool, identity, &[(Message::DeviceAdded, "tA")], 100)
+        .await
+        .unwrap();
+    // A new device.
+    register(&pool, alice, &new_device(2, "Home PC"), 110).await;
+    // Registering again with the same key adds nothing.
+    register(&pool, alice, &new_device(2, "Home PC"), 111).await;
+    // Bob's WeChat subscribed to nothing.
+    register(&pool, bob, &new_device(9, "Bob's PC"), 112).await;
+    // A device that signed out and registers again is added again: that takes the last send.
+    devices::leave(&pool, phone.id, audit::Actor::Device, 120)
+        .await
+        .unwrap()
+        .unwrap();
+    register(&pool, alice, &new_device(1, "Phone"), 130).await;
+    register(&pool, alice, &new_device(3, "Laptop"), 140).await;
+    let added = queued(&pool).await;
+    assert_eq!(added.len(), 2, "{added:?}");
+    assert_eq!(
+        added[0],
+        (
+            Message::DeviceAdded,
+            serde_json::json!({
+                "endpoint_id": key(2).to_hex(),
+                "name": "Home PC",
+                "product": "input-show",
+                "platform": "windows",
+                "at": 110,
+            })
+        )
+    );
+    assert_eq!(added[1].1["name"], "Phone");
+    assert_eq!(added[1].1["at"], 130);
+
+    // Devices revoked together are one message.
+    let revoked = devices::revoke(
+        &pool,
+        alice,
+        &[key(2), key(3), key(9)],
+        RevokedBy::Admin,
+        None,
+        150,
+    )
+    .await
+    .unwrap();
+    assert_eq!(revoked.len(), 2);
+    // Nothing revoked, nothing said.
+    devices::revoke(&pool, alice, &[key(2)], RevokedBy::Cli, None, 160)
+        .await
+        .unwrap();
+    let all = queued(&pool).await;
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert_eq!(
+        all[2],
+        (
+            Message::DeviceRevoked,
+            serde_json::json!({
+                "devices": [
+                    { "endpoint_id": key(2).to_hex(), "name": "Home PC" },
+                    { "endpoint_id": key(3).to_hex(), "name": "Laptop" },
+                ],
+                "by": "admin",
+                "at": 150,
+            })
+        )
+    );
+    // Every send was taken.
+    assert!(
+        wechat::subscriptions(&pool, identity)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

@@ -41,6 +41,8 @@ serde.workspace = true
 serde_json.workspace = true
 md-5.workspace = true
 sha2.workspace = true
+# The times of the mini program's subscription messages.
+time.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tungstenite.workspace = true
 tower-http.workspace = true

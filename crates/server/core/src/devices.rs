@@ -11,7 +11,8 @@
 //!   [`leave`]; [`crate::app_passwords`] neither lists nor deletes it on its own.
 //! - **Event log** (5.6). `device.added`, `device.revoked` and `pair.approved` are appended in
 //!   the same transaction as the change. Their bodies are the event's fields as the protocol
-//!   sends them, without `type` and `seq`.
+//!   sends them, without `type` and `seq`. A device added and devices revoked also queue the
+//!   mini program's subscription messages there ([`crate::wechat::queue_in`]).
 //! - **Remote access** is available for an account that is enabled, may use direct
 //!   connections ([`crate::services::Service::Direct`]) and, when the server requires it
 //!   (`connect.require_two_factor`), has two-step verification enrolled ([`remote_access`]);
@@ -29,6 +30,7 @@ use crate::{
     audit::{self, Actor, Record},
     db::{self, Flag, Pool, Tx},
     error::{Error, Result},
+    wechat::{self, Message},
 };
 
 /// Most unrevoked devices of one account (protocol 15).
@@ -479,6 +481,7 @@ pub(crate) async fn register(
         now,
     )
     .await?;
+    queue_added(tx, &device, now).await?;
     audit::record_in(
         tx,
         &Record::new(user_id, "device.registered", Actor::User)
@@ -497,6 +500,26 @@ pub(crate) async fn register(
         app_password,
         new: true,
     })
+}
+
+/// Queues the mini program's message that `device` was added to its account (for the WeChat
+/// that subscribed to it), inside the transaction that added it.
+async fn queue_added(tx: &mut Tx, device: &Device, now: i64) -> Result<()> {
+    wechat::queue_in(
+        tx,
+        device.user_id,
+        Message::DeviceAdded,
+        &json!({
+            "endpoint_id": device.endpoint_id.to_hex(),
+            "name": device.name,
+            "product": device.product,
+            "platform": device.platform,
+            "at": now,
+        }),
+        now,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Registers the signed-out entry `id` of `user_id` again (protocol 9.4): it gets a new app
@@ -537,6 +560,7 @@ async fn come_back(
         now,
     )
     .await?;
+    queue_added(tx, &device, now).await?;
     audit::record_in(
         tx,
         &Record::new(user_id, "device.reregistered", Actor::User)
@@ -843,6 +867,23 @@ pub async fn revoke(
         )
         .await?;
         revoked.push(get_in(&mut tx, id).await?);
+    }
+    if !revoked.is_empty() {
+        // One message for the devices revoked together.
+        let devices: Vec<serde_json::Value> = revoked
+            .iter()
+            .map(
+                |device| json!({ "endpoint_id": device.endpoint_id.to_hex(), "name": device.name }),
+            )
+            .collect();
+        wechat::queue_in(
+            &mut tx,
+            user_id,
+            Message::DeviceRevoked,
+            &json!({ "devices": devices, "by": by.as_str(), "at": now }),
+            now,
+        )
+        .await?;
     }
     for device in &revoked {
         let together: Vec<String> = revoked

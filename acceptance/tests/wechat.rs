@@ -218,6 +218,8 @@ async fn the_calls_of_a_session_need_one() {
         ("POST", format!("devices/{some_device}/revoke")),
         ("POST", "account".to_owned()),
         ("POST", "unbind".to_owned()),
+        ("GET", "subscriptions".to_owned()),
+        ("POST", "subscriptions".to_owned()),
     ] {
         let url = ctx.url(&format!("/gono/v1/wechat/{path}"));
         let request = match method {

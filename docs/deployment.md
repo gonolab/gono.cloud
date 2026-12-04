@@ -571,6 +571,7 @@ verify_file = "/etc/gono-cloud/AbCdEf1234.txt"
 | `allow_signup` | Optional, `false` by default. A WeChat bound to no account may create one in the mini program (`signup`): a generated username (`wx` and 8 letters and digits), no web login password and no service; the same limits and deletion as for Google and GitHub sign-ups ("Google and GitHub sign-in" below). |
 | `web_sign_in` | Optional, `false` by default. The sign-in pages (`/login`, the Login Flow v2 page, `/manage/login`) offer "Scan with WeChat": a QR code that the mini program scans and confirms, after which the phone shows 6 digits that the user types into the browser. Turn it on once the mini program has its page that confirms web sign-ins ([wechat-miniprogram.md](wechat-miniprogram.md#signing-in-on-the-web-scan-confirm-deny-flow)). |
 | `verify_file` | Optional. WeChat's verification file for the rule, served at `/<its file name>` with its exact content as `text/plain`, and nowhere else. Its name must be letters, digits, `-`, `_` and `.`, ending in `.txt`, as WeChat names it; it is read when `serve` starts (at most 4 KiB). Leave it unset to serve the file another way. |
+| `message_state` | Optional, `formal` by default. The version of the mini program (`formal`, `trial`, `developer`) a subscription message opens; see "Subscription messages" below. |
 
 **Phone apps.** The products' phone apps can grant their device registration with WeChat's own
 login (OpenSDK `SendAuth`) instead of the browser ([connect-protocol.md](connect-protocol.md),
@@ -599,10 +600,54 @@ them. An app's WeChat login grants only what the consent page grants, with its c
 connections on, two-step verification when `connect.require_two_factor` is on, and room for
 another device. A WeChat bound to no account is told so, and nothing is granted.
 
+**Subscription messages.** The server can tell the WeChat bound to an account that a device
+was added to it (`device_added`), that devices were revoked (`device_revoked`), and that an
+administrator turned services on (`services_enabled`), as one-time subscription messages: the
+mini program asks the user to accept them, and each acceptance lets the server send one
+([wechat-miniprogram.md](wechat-miniprogram.md#subscription-messages-get-and-post-subscriptions)).
+Choose a template for each message you want in the console (基础功能 → 订阅消息, from the public
+library or applied for), and give its id and which of its keywords (`thing1`, `time2`, ...)
+carries each value of the message:
+
+```toml
+[wechat.templates.device_added]
+id = "bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80"
+keywords = { device = "thing1", system = "thing2", time = "time3" }
+
+[wechat.templates.device_revoked]
+id = "Xh1eTpSl9a0BbLq3dZkTb2Lq4mVwP7vGRrYzQ1uM8s0"
+keywords = { device = "thing1", by = "phrase2", time = "time3" }
+
+[wechat.templates.services_enabled]
+id = "6Wb2E0_BZ5n6V8Hf8tPeAr0P3SLSMp2nvVWKtBJYkYI"
+keywords = { services = "thing1", time = "time2" }
+```
+
+| Message | Values, and the keyword types that can carry them |
+|---|---|
+| `device_added` | `device`: the device's name (`thing`, `character_string`); `system`: its system, such as macOS (`thing`, `character_string`, `letter`); `time` (`time`, `date`). |
+| `device_revoked` | `device`: the device's name, `<name> 等 3 台` for several revoked together (`thing`, `character_string`); `by`: 账户页, 小程序, 管理员 or 命令行 (`phrase`, `thing`); `time` (`time`, `date`). |
+| `services_enabled` | `services`: the services turned on, such as 网页文件、WebDAV (`thing`); `time` (`time`, `date`). |
+
+- Every keyword of the template needs a value, or WeChat refuses the message; a value without a
+  keyword is left out. `config check` refuses unknown values, keywords of a type that cannot
+  carry their value, and a keyword named twice. Times are China Standard Time (UTC+8); values are
+  cut to what their keyword type takes.
+- `message_state` in `[wechat]` (`formal` by default, `trial` or `developer`) is the version of
+  the mini program a message opens when tapped; the page must exist there.
+- The changes queue the messages themselves, in the CLI too (`gono-cloud user services`,
+  `device revoke`); the server sends them every few seconds and drops what it could not send
+  within an hour. Sending needs the mini program's access token from `api.weixin.qq.com`: when
+  the console has an IP whitelist (开发管理 → 开发设置), add the server's outgoing address, or the
+  log says WeChat refuses it (`40164`). The log names the message and never the openid.
+- Replacing a template's id makes the sends users accepted for the old one count nothing; the
+  mini program asks them again. A message without a template is not sent and not offered.
+
 `config check` validates the table and warns when `files_ui` is off (the panel that binds is on
 the account page, part of the web file UI) and when `qr_url_prefix` is on `base_url`'s host but
 outside `/q/` (a browser that opens a link would get `404`). The server connects to
-`https://api.weixin.qq.com` (port 443) to exchange the mini program's sign-in codes, through
+`https://api.weixin.qq.com` (port 443) to exchange the mini program's sign-in codes (and, with
+templates, to send subscription messages), through
 rustls with the CA list built into the binary, so outgoing HTTPS to that host must be allowed.
 It never logs the AppSecret, sign-in codes, tickets, session tokens or openids.
 
@@ -644,6 +689,10 @@ What users see:
   else's browser signs in nothing. It signs in without two-step verification, like every
   third-party sign-in; the admin UI admits admin accounts only. The account page confirms it is
   you the same way. Wrong digits count against the browser's address like failed sign-ins.
+- **Messages** (`[wechat.templates]`). A user who accepted them in the mini program gets a WeChat
+  message when a device is added to the account, when devices are revoked (by whom), and when an
+  administrator turns services on; tapping one opens the mini program on the device or the
+  account.
 - **Limits.** `session`, `bind`, `bind/preview`, `scan`, `confirm` and `deny` of the mini
   program are limited per client address like the sign-in pages: failures count, successful
   calls do not. Each account may act on its devices 10 times a minute from the mini program.

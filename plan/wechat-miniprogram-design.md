@@ -1,8 +1,9 @@
 # WeChat mini program: features and screens (design)
 
-> 2026-11-23. **Status (2026-11-24): server work partly built.** The server side of phases 1 and
-> 2 (S1–S11), of phase 3's web sign-in (TP T1 in `b6e6dc6`, TP T3 in `f0b7361`) and of phase 4
-> (S13–S16, TP T4 in `38c1b4b`) is built; S12 and the device confirmation of phase 3 are not. The mini program itself lives in its own repository (section 0), not here.
+> 2026-11-23. **Status (2026-12-04): server work partly built.** The server side of phases 1 and
+> 2 (S1–S11), of phase 3's web sign-in (TP T1 in `b6e6dc6`, TP T3 in `f0b7361`) and
+> subscription messages (S12), and of phase 4 (S13–S16, TP T4 in `38c1b4b`) is built; the device
+> confirmation of phase 3 is not. The mini program itself lives in its own repository (section 0), not here.
 > Section 9 lists the server changes and ticks the built ones; the questions still open for the
 > user are in section 10.
 >
@@ -1143,13 +1144,23 @@ fields, as `/gono/v1/` allows. A ticked item is built and committed (checked aga
     locked, as the consent page refuses;
   - `scan` and `confirm` take `source` like `bind` (S3);
   - the answer of `scan` names the account (`username`, `display_name`).
-- [ ] **S12 Subscription messages:**
+- [x] **S12 Subscription messages:**
   - `access_token` through `getStableAccessToken`, cached;
   - `[wechat] templates` (the template IDs);
   - `POST /gono/v1/wechat/subscriptions {accepted: [template ids]}` counts the sends;
   - sends on `device.added` and `device.revoked`, and when an administrator turns on a service
     of an account created by sign-up (phase 4);
   - 43101 is logged as a lost send. The content follows 7.3.
+
+  Built (2026-12-04): `[wechat.templates.<message>]` with the template id and the keyword of
+  each value, checked against the keyword types, and `wechat.message_state`. `GET
+  subscriptions` lists the templates and the sends left, so the mini program needs no template
+  ids of its own. The changes queue the messages in their own transactions (`mp_messages`,
+  migration 2), also from the CLI, and take a send (`mp_subscriptions`); a task of `serve` sends
+  the queue. `services_enabled` goes to every account whose WeChat accepted it, not only to
+  self-service ones: an acceptance is the condition. Several devices revoked together are one
+  message. 43101 also forgets the count; a message not sent within an hour is dropped. Times are
+  China Standard Time.
 
 ### Phase 4
 
@@ -1169,7 +1180,7 @@ Built in TP T4 (`38c1b4b`).
     server.
 - [x] **S14 The administrator's side** (TP 4.7). `/manage` marks accounts created by sign-up
   (自助：微信) and can filter by it. Administrators get no notice (decided on 2026-11-23). With S12,
-  turning on a service sends 账号开通通知: that notice is part of S12 and not built.
+  turning on a service sends 账号开通通知 (`services_enabled`), built with S12.
 - [x] **S15 Deletion with a cooling-off period**, for accounts without a web password only:
   - `POST /gono/v1/wechat/account/delete {code, platform, confirm: <username>}` → `204`. The
     account is disabled at once: its sessions end, its devices' control connections close and

@@ -11,8 +11,8 @@
 //! - one-time codes of email addresses that ended (expired, used, replaced or tried too often)
 //!   a day after they were made: until then the limit of codes per day counts them
 //!   ([`email::purge`]);
-//! - expired WeChat bind tickets and mini program sessions ([`wechat::purge_expired`]),
-//!   whether or not `[wechat]` is on, and expired pending identities, the signup tokens of the
+//! - expired WeChat bind tickets and mini program sessions, and subscription messages that
+//!   waited longer than an hour ([`wechat::purge_expired`]), whether or not `[wechat]` is on, and expired pending identities, the signup tokens of the
 //!   mini program among them ([`identities::purge_expired`]);
 //! - expired S3 multipart uploads with their parts, and part directories that belong to no
 //!   upload ([`gono_server_s3::multipart::purge`]), when the S3 API is on;

@@ -18,6 +18,10 @@ turns it on is in [deployment.md](deployment.md#wechat), what the reverse proxy 
   its display name; with a fresh sign-in code of the account's WeChat it stops remote access for
   a device, revokes it, or unbinds the WeChat. Nothing else: no files, no WebDAV, no S3, no page
   of the server.
+- With `[wechat.templates]` the server sends the bound WeChat subscription messages: a device
+  added to the account, devices revoked, services turned on. The mini program asks the user to
+  accept them and reports what was accepted
+  ([Subscription messages](#subscription-messages-get-and-post-subscriptions)).
 - Without `[wechat]` every path below `/gono/v1/wechat/` answers
   `404 {"error":"not_found"}`, and the account page says that the server does not offer a mini
   program.
@@ -498,6 +502,63 @@ With `wechat.allow_signup` (off by default), `session` answers a WeChat bound to
   WeChat) undoes it within the 7 days and opens a session: `{"session", "expires_at",
   "account"}`; `not_pending` (409) when nothing waits.
 
+### Subscription messages: `GET` and `POST subscriptions`
+
+With `[wechat.templates]` the server sends one-time subscription messages
+(一次性订阅消息) to the WeChat bound to an account:
+
+| Message | Sent when | Values | Opens |
+|---|---|---|---|
+| `device_added` | A device registers for remote access, or registers again after it signed out. | The device's name, its system, the time. | `pages/device/device?id=<endpoint_id>` |
+| `device_revoked` | Devices of the account are revoked: one message for those revoked together. | The device's name (`<name> 等 3 台` for several), who revoked (账户页, 小程序, 管理员, 命令行), the time. | The device's page, or `pages/devices/devices` for several |
+| `services_enabled` | An administrator turns services of the account on (admin UI or CLI). | The services turned on (网页文件、WebDAV, ...), the time. | `pages/home/home` |
+
+Each acceptance of a template lets the server send one message of it, at any later time.
+WeChat does not tell the server how many the user has, so the mini program reports what the
+user accepted, and the server counts: each message it sends takes one. Ask on a tap, never as a
+condition (开启提醒 on the bind result, a bell on the devices tab), with the template ids
+`subscriptions` lists; with 总是保持以上选择 later requests show no dialog, so asking on each
+natural tap keeps a small stock.
+
+`GET /gono/v1/wechat/subscriptions` (Bearer):
+
+```json
+{
+  "messages": {
+    "device_added": { "template_id": "bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80", "remaining": 2 },
+    "services_enabled": { "template_id": "6Wb2E0_BZ5n6V8Hf8tPeAr0P3SLSMp2nvVWKtBJYkYI", "remaining": 0 }
+  }
+}
+```
+
+- Only the messages that have a template on this server are listed; `{"messages": {}}` without
+  `[wechat.templates]`. Pass their `template_id`s to `wx.requestSubscribeMessage({tmplIds})`.
+- `remaining` is the sends the server counts for the session's WeChat. A template the operator
+  replaced counts nothing: ask again.
+
+`POST /gono/v1/wechat/subscriptions` (Bearer) reports the templates whose result in
+`wx.requestSubscribeMessage`'s `success` is `accept`:
+
+```json
+{ "accepted": ["bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80"] }
+```
+
+- At most 10 ids, each 1 to 128 letters, digits, `-` and `_`, else `bad_request`. Each listed
+  template of a message counts one send for it (a template listed twice counts once), up to 50;
+  ids of no template on this server are ignored. Do not report `reject`, `ban` or `filter`.
+- The answer is `GET subscriptions`'s. The session is enough, and each request counts against
+  the account's 10 actions a minute ([Actions on the account](#actions-on-the-account)).
+- The counts belong to the WeChat: unbinding it forgets them.
+
+What the messages carry: the values above and nothing else, no address, no username, no ID but
+the device's in the page a message opens. Times are China Standard Time (UTC+8). Each value is
+cut to what its keyword type takes (`thing` 20 characters, `phrase` 5, `character_string` and
+`letter` 32). A message that cannot go out within an hour (WeChat out of reach) is dropped; when
+WeChat says the user has no send left (its 43101), the server drops the message and forgets the
+count of its template. The page a message opens is in the version of the mini program that
+`wechat.message_state` names (`formal` by default): it must exist there, or WeChat refuses the
+message.
+
 ### Signing in on the web: `scan`, `confirm`, `deny`, `flow`
 
 With `wechat.web_sign_in`, the server's sign-in pages (`/login`, the Login Flow v2 page,
@@ -618,8 +679,9 @@ server (its 45011), `session` answers `rate_limited` with `Retry-After: 60`.
 - A WeChat has at most 5 sessions; a sixth ends the oldest.
 - A session is bound to the AppID: if the operator changes `wechat.app_id`, the sessions and
   bindings of the old AppID no longer count.
-- A session reads `account` and `devices`, changes the display name, and with a fresh code acts
-  on the account's devices and unbinds its WeChat; nothing else. It is not an app password: WebDAV, the Nextcloud endpoints, S3 and the pages
+- A session reads `account`, `devices` and `subscriptions`, changes the display name, reports
+  subscriptions, and with a fresh code acts on the account's devices and unbinds its WeChat;
+  nothing else. It is not an app password: WebDAV, the Nextcloud endpoints, S3 and the pages
   answer it as if it were absent.
 
 The server keeps the openid WeChat reports and the unionid when WeChat reports one. It never
@@ -673,6 +735,12 @@ What the operator and the mini program's developers set up together:
 - **The server's outgoing connection.** The server exchanges codes with
   `https://api.weixin.qq.com` (port 443), with the AppSecret of `wechat.secret_file`. The
   AppSecret goes to WeChat only; the mini program never needs it.
+- **Subscription messages** (`[wechat.templates]`): the templates chosen in the console
+  (基础功能 → 订阅消息, from the public library or applied for), each with the keywords
+  [`[wechat.templates]`](deployment.md#wechat) maps the message's values to. Sending them needs
+  the mini program's access token (`getStableAccessToken`): when the console has an IP whitelist
+  (开发管理 → 开发设置 → IP白名单), the server's outgoing address must be on it. The pages the
+  messages open exist in the mini program.
 - **The Open Platform**, for the phone apps' WeChat login only: the mini program bound to the
   apps' Open Platform account, so that WeChat reports the unionid
   ([deployment.md](deployment.md#wechat)).
