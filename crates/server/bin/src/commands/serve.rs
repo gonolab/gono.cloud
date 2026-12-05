@@ -176,37 +176,50 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         "listening"
     );
 
-    // Remote connectivity: the device directory and the control channel, with the relay. It
-    // needs an HTTPS origin, since devices send their credentials to it.
-    let connect = if config.relay.enabled {
-        let base_url = &config.server.base_url;
-        if ConnectConfig::allowed_origin(base_url) {
-            let relay_url = config
-                .relay
-                .public_url
-                .clone()
-                .context("relay.public_url is not set")?;
-            let connect = Connect::new(
-                pool.clone(),
-                ConnectConfig {
-                    base_url: base_url.clone(),
-                    relay_url,
-                    audit_retention_secs: audit::DEFAULT_RETENTION_SECS,
-                    require_two_factor: config.connect.require_two_factor,
-                },
+    // The account service (device registration and signing out) needs an HTTPS origin, since
+    // devices send their credentials to it. With the relay it also serves remote connectivity:
+    // the device directory admits devices to the relay, and the control channel.
+    let base_url = &config.server.base_url;
+    let connect = if ConnectConfig::allowed_origin(base_url) {
+        let relay_url = if config.relay.enabled {
+            Some(
+                config
+                    .relay
+                    .public_url
+                    .clone()
+                    .context("relay.public_url is not set")?,
             )
-            .await
-            .context("read the device directory")?;
-            tracing::info!("remote connectivity enabled at /gono/v1/");
-            Some(connect)
         } else {
+            None
+        };
+        let remote = relay_url.is_some();
+        let connect = Connect::new(
+            pool.clone(),
+            ConnectConfig {
+                base_url: base_url.clone(),
+                relay_url,
+                audit_retention_secs: audit::DEFAULT_RETENTION_SECS,
+                require_two_factor: config.connect.require_two_factor,
+            },
+        )
+        .await
+        .context("read the device directory")?;
+        if remote {
+            tracing::info!("device registration and remote connectivity enabled at /gono/v1/");
+        } else {
+            tracing::info!(
+                "device registration enabled at /gono/v1/ for licence-only products; remote \
+                 access is off"
+            );
+        }
+        Some(connect)
+    } else {
+        if config.relay.enabled {
             tracing::warn!(
                 "remote connectivity is off: it needs an https server.base_url; the relay admits \
                  only relay.allowed_endpoints"
             );
-            None
         }
-    } else {
         None
     };
 
@@ -217,6 +230,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     let (relay_status, relay_task) = if config.relay.enabled {
         let admission = connect
             .as_ref()
+            .filter(|connect| connect.offers_remote_access())
             .map(|connect| connect.directory() as Arc<dyn Admission>);
         let relay = Relay::spawn(&config.relay, admission)
             .await

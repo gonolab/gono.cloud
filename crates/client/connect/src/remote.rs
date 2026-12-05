@@ -117,14 +117,13 @@ fn channel_options(options: &RemoteOptions) -> ChannelOptions {
 
 impl Remote {
     /// Opens the control channel and binds the endpoint. Fails as
-    /// [`ControlChannel::start`] does, and when the discovery document's relay URL does not
-    /// parse.
+    /// [`ControlChannel::start`] does, with [`Error::NotOffered`] when the discovery document
+    /// offers no remote access, and when its relay URL does not parse.
     pub async fn start(options: RemoteOptions) -> Result<(Self, mpsc::Receiver<ChannelEvent>)> {
-        let relay_url: RelayUrl = options
-            .discovery
-            .relay_url
+        let (_, relay_url) = options.discovery.remote_access().ok_or(Error::NotOffered)?;
+        let relay_url: RelayUrl = relay_url
             .parse()
-            .map_err(|_| Error::Url(options.discovery.relay_url.clone()))?;
+            .map_err(|_| Error::Url(relay_url.to_owned()))?;
         let (channel, events) = ControlChannel::start(channel_options(&options))?;
         let lookup = ControlLookup::new(channel.clone(), relay_url.clone());
         let endpoint = endpoint::bind(
@@ -555,8 +554,8 @@ mod tests {
             version: VERSION,
             server: "https://cloud.example.com".to_owned(),
             login: "https://cloud.example.com/gono/v1/login".to_owned(),
-            websocket: "wss://cloud.example.com/gono/v1/ws".to_owned(),
-            relay_url: "https://relay.example.com/".to_owned(),
+            websocket: Some("wss://cloud.example.com/gono/v1/ws".to_owned()),
+            relay_url: Some("https://relay.example.com/".to_owned()),
             two_factor_required: true,
         };
         RemoteOptions {
@@ -990,8 +989,8 @@ mod tests {
                     version: VERSION,
                     server: origin.clone(),
                     login: format!("{origin}/gono/v1/login"),
-                    websocket: format!("{}/gono/v1/ws", origin.replacen("http", "ws", 1)),
-                    relay_url: url.to_string(),
+                    websocket: Some(format!("{}/gono/v1/ws", origin.replacen("http", "ws", 1))),
+                    relay_url: Some(url.to_string()),
                     two_factor_required: true,
                 },
                 credentials: credentials(&origin, 2),

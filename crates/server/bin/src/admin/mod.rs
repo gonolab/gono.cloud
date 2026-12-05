@@ -828,7 +828,7 @@ async fn relay_view(
     }
     settings.push(fact(
         t.a_relay_admission,
-        if let Some(connect) = &state.connect {
+        if let Some(connect) = state.remote() {
             if connect.requires_two_factor() {
                 fill(t.a_relay_admits_registered, &[&listed])
             } else {

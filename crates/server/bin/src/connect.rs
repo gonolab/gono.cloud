@@ -9,9 +9,10 @@
 //! | `GET /gono/v1/ws` (WebSocket upgrade) | The control channel, authenticated with the device's app password. |
 //! | `DELETE /gono/v1/device` | Signs the device out (no tombstone). |
 //!
-//! The routes exist only while remote connectivity is on: the relay is enabled and
-//! `server.base_url` is HTTPS (or a loopback host). The browser pages that grant a
-//! registration are the Login Flow v2 pages ([`crate::login_flow`]).
+//! The routes exist while the account service is on: `server.base_url` is HTTPS (or a
+//! loopback host). The control channel (`/gono/v1/ws`) needs remote access as well, that is
+//! the relay; without it remote products are refused at registration. The browser pages that
+//! grant a registration are the Login Flow v2 pages ([`crate::login_flow`]).
 //!
 //! A control connection: the upgrade is authenticated like WebDAV (Basic with the app password,
 //! the shared limiter of failures); the `challenge` frame follows at once; `hello` must arrive
@@ -422,6 +423,12 @@ mod tests {
     /// Alice with or without two-step verification, on a server with
     /// `connect.require_two_factor` set to `require_two_factor`.
     async fn fixture_with(two_factor: bool, require_two_factor: bool) -> Fixture {
+        fixture_on(two_factor, require_two_factor, true).await
+    }
+
+    /// As [`fixture_with`], on a server with the relay (remote access) or without it (the
+    /// account service only).
+    async fn fixture_on(two_factor: bool, require_two_factor: bool, relay: bool) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let layout = DataLayout::new(dir.path().join("data"));
         layout.create().unwrap();
@@ -464,7 +471,7 @@ mod tests {
             pool.clone(),
             ConnectConfig {
                 base_url: base_url.clone(),
-                relay_url: "https://relay.example.com".parse().unwrap(),
+                relay_url: relay.then(|| "https://relay.example.com".parse().unwrap()),
                 audit_retention_secs: 3600,
                 require_two_factor,
             },
@@ -836,6 +843,52 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        let (status, _) = f
+            .send(
+                "DELETE",
+                paths::DEVICE,
+                &[("Authorization", &basic)],
+                String::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn without_the_relay_licence_only_devices_still_register_and_sign_out() {
+        let f = fixture_on(false, true, false).await;
+        let (status, body) = f.send("GET", paths::DISCOVERY, &[], String::new()).await;
+        assert_eq!(status, StatusCode::OK);
+        let discovery: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(discovery["login"].is_string(), "{body}");
+        assert!(
+            discovery.get("websocket").is_none() && discovery.get("relay_url").is_none(),
+            "{body}"
+        );
+
+        // A remote product is refused at the start.
+        let body = serde_json::json!({
+            "endpoint_id": DeviceIdOf(&key(6)).hex(),
+            "product": "desk-show",
+            "platform": "windows",
+            "name": "PC",
+        });
+        let (status, body) = f.send("POST", paths::LOGIN, &[], body.to_string()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("not_offered"), "{body}");
+
+        let password = f.register_as(&key(7), "Mac", "input-show").await;
+        let basic = format!("Basic {}", STANDARD.encode(format!("alice:{password}")));
+        // No control channel at all.
+        let (status, _) = f
+            .send(
+                "GET",
+                paths::WEBSOCKET,
+                &[("Authorization", &basic)],
+                String::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = f
             .send(
                 "DELETE",

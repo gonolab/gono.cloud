@@ -84,7 +84,7 @@ pub(super) async fn view(
     visitor: &Visitor,
     now: i64,
 ) -> gono_server_core::Result<Option<RelayView>> {
-    let Some(connect) = &state.connect else {
+    let Some(connect) = state.remote() else {
         return Ok(None);
     };
     let t = visitor.t();
@@ -131,7 +131,7 @@ pub(super) async fn view(
         .map(|record| session_row(t, record, when(visitor.lang(), now, record.at).0, &name_of))
         .collect();
     Ok(Some(RelayView {
-        url: connect.relay_url().to_owned(),
+        url: connect.relay_url().unwrap_or_default().to_owned(),
         full: visitor.user.services.has(Service::Relay),
         connected,
         sessions,

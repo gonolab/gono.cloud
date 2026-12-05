@@ -70,7 +70,9 @@ pub enum Error {
         "the server speaks version {0} of the connect protocol; this device speaks version {VERSION}"
     )]
     UnsupportedVersion(u32),
-    /// The server does not offer remote access (`404` on the discovery document).
+    /// The server does not offer remote access: `404` on the discovery document, or a
+    /// discovery document without the control channel and the relay (a server without the
+    /// relay registers devices of licence-only products only).
     #[error("this server does not offer remote access")]
     NotOffered,
     /// An HTTP request failed before an answer arrived.
@@ -118,7 +120,7 @@ impl From<gono_account::Error> for Error {
             Account::Url(url) => Self::Url(url),
             Account::WrongServer { expected, found } => Self::WrongServer { expected, found },
             Account::UnsupportedVersion(version) => Self::UnsupportedVersion(version),
-            Account::NotOffered => Self::NotOffered,
+            Account::NotOffered | Account::NoRemoteAccess => Self::NotOffered,
             Account::Http(message) => Self::Http(message),
             Account::Server { status, code } => Self::Server { status, code },
             Account::RegistrationGone => Self::RegistrationGone,

@@ -368,7 +368,8 @@ curl -si --http1.1 -o /dev/null -w '%{http_code}\n' \
 curl -s https://cloud.example.com/gono/v1/connect
 
 # The control channel's WebSocket reaches Gono Cloud: expect 401, because it needs a device's
-# credentials. 404 means remote access is off (the relay is disabled, or base_url is not https).
+# credentials. 404 means remote access is off (the relay is disabled, or base_url is not https;
+# without the relay the server still registers devices of licence-only products).
 curl -si --http1.1 -o /dev/null -w '%{http_code}\n' \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
   -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \

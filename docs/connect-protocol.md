@@ -70,7 +70,8 @@ It does not cover:
 
 ```text
  device A ──HTTPS──▶ reverse proxy ──▶ gono-cloud ◀── HTTPS ── browser (consent, account page)
-    │  ▲        (TLS ends here)          │  ├─ /gono/v1/login, /gono/v1/ws   (this document)
+    │  ▲        (TLS ends here)          │  ├─ /gono/v1/login, /gono/v1/ws   (this document;
+    │  │                                 │  │   /gono/v1/ws with the relay only)
     │  │                                 │  ├─ directory, audit, two-step verification
     │  └── wss /gono/v1/ws ──────────────┘  └─ embedded iroh relay (relay host name, UDP 7842)
     │
@@ -239,14 +240,19 @@ origin the user entered.
 }
 ```
 
-- **When it is served.** gono-cloud serves remote connectivity, this document included, only
-  when the relay is enabled (`[relay] enabled`) and `server.base_url` is HTTPS or names a
-  loopback host (for tests).
-  - Otherwise the answer is `404`, and the device tells the user that this server does not
-    offer remote access.
+- **When it is served.** gono-cloud serves the **account service** (this document,
+  registration of 4, and signing out of 9.4) when `server.base_url` is HTTPS or names a
+  loopback host (for tests). Otherwise the answer is `404`: the server registers no devices.
+- **Remote access** (the control channel, `connect`, `lookup`, pairing and the relay) needs
+  the relay enabled as well (`[relay] enabled`). A server without it leaves `websocket` and
+  `relay_url` out of this document, and registers devices of licence-only products only
+  (1.4). A device of a remote product tells the user that this server does not offer remote
+  access; a licence-only one needs neither key.
 - **`server`** is the server origin that devices put into their statements.
-- **`relay_url`** is the relay's `relay.public_url`. Devices configure their iroh endpoint
-  with exactly this relay (`RelayMode::custom`) and no other (plan 3.5).
+- **`websocket`** is the control channel (5), when the server offers remote access.
+- **`relay_url`** is the relay's `relay.public_url`, when the server offers remote access.
+  Devices configure their iroh endpoint with exactly this relay (`RelayMode::custom`) and no
+  other (plan 3.5).
 - **`two_factor_required`** is the server's `connect.require_two_factor`: whether remote
   access needs two-step verification on the account (13.1). It is false only while remote
   control is in development.
@@ -254,7 +260,8 @@ origin the user entered.
   - whose `version` it does not implement;
   - whose `server` is not the origin it fetched the document from, serialized as in 2.1;
   - whose `login` or `websocket` URL is not on that origin: the same host and port, with
-    `https` and `wss`, or `http` and `ws` on a loopback host.
+    `https` and `wss`, or `http` and `ws` on a loopback host;
+  - of a remote product: without `websocket` and `relay_url`.
 
   Devices follow no redirects. They name the origin they talk to in every statement, never a
   value the server sends.
@@ -306,7 +313,8 @@ Login Flow v2 starts.
 - **The short ID.** The device shows its own short ID while the flow runs.
 - **Errors.**
   - `400` for a malformed body;
-  - `404` when remote connectivity is off (3);
+  - `404` when the server offers no account service (3), and `404 {"error":"not_offered"}`
+    for a device of a remote product when it offers no remote access (3);
   - `429` with `Retry-After`;
   - `503` when too many flows are pending.
 
@@ -508,7 +516,7 @@ app_password)`.
 | `101` | Connected | — |
 | `401` | Credentials unknown or expired | Stop, and show "signed out". Keep the key |
 | `403` | The app password is not a device's, or the device's product is licence-only (1.4) | Stop |
-| `404` | Remote connectivity is off | Retry after an hour |
+| `404` | Remote access is off (3) | Retry after an hour |
 | `429` | Too many failures from this address | Retry after `Retry-After` |
 | `503` | The server cannot check credentials now | Retry with backoff. This is never "signed out" |
 

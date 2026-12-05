@@ -38,13 +38,19 @@ async fn fixture() -> Fixture {
 
 /// A fixture with `connect.require_two_factor` set to `require_two_factor`.
 async fn fixture_with(require_two_factor: bool) -> Fixture {
+    fixture_on(require_two_factor, true).await
+}
+
+/// A fixture of a server with the relay (remote access) or without it (the account service
+/// only).
+async fn fixture_on(require_two_factor: bool, relay: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let pool = db::testing::database(dir.path()).await;
     let connect = Connect::new(
         pool.clone(),
         ConnectConfig {
             base_url: SERVER.parse().unwrap(),
-            relay_url: "https://relay.example.com".parse().unwrap(),
+            relay_url: relay.then(|| "https://relay.example.com".parse().unwrap()),
             audit_retention_secs: 3600,
             require_two_factor,
         },
@@ -357,8 +363,13 @@ async fn registration_ties_a_key_to_one_account() {
     let bob = f.user("bob", true).await;
     let discovery = f.connect.discovery();
     assert_eq!(discovery.server, SERVER);
-    assert_eq!(discovery.websocket, "wss://cloud.example.com/gono/v1/ws");
-    assert_eq!(discovery.relay_url, "https://relay.example.com/");
+    assert_eq!(
+        discovery.remote_access(),
+        Some((
+            "wss://cloud.example.com/gono/v1/ws",
+            "https://relay.example.com/"
+        ))
+    );
 
     let (status, body) = f.register(alice, &key(1), "Home PC").await;
     assert_eq!(status, 200, "{body}");
@@ -1374,4 +1385,43 @@ async fn a_licence_only_device_registers_without_remote_access_and_gets_no_chann
     );
     f.connect.directory().refresh().await.unwrap();
     assert_eq!(f.connect.directory().tier(&key(2).public()), None);
+}
+
+#[tokio::test]
+async fn without_the_relay_only_licence_only_devices_register() {
+    let f = fixture_on(true, false).await;
+    assert!(!f.connect.offers_remote_access());
+    let discovery = f.connect.discovery();
+    assert_eq!(discovery.remote_access(), None);
+    assert_eq!(discovery.login, "https://cloud.example.com/gono/v1/login");
+    let json = serde_json::to_value(&discovery).unwrap();
+    assert!(
+        json.get("websocket").is_none() && json.get("relay_url").is_none(),
+        "{json}"
+    );
+
+    let alice = f.user("alice", true).await;
+    let start = |product: &str| LoginStart {
+        endpoint_id: key(1).public().into(),
+        product: product.to_owned(),
+        platform: "windows".to_owned(),
+        name: "PC".to_owned(),
+        version: String::new(),
+    };
+    let (status, body) = f
+        .connect
+        .start_login(start("desk-show"), db::unix_now())
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (404, &serde_json::json!("not_offered"))
+    );
+    let (status, body) = f
+        .connect
+        .start_login(start("gono-md"), db::unix_now())
+        .await;
+    assert_eq!(status, 404, "{body}");
+
+    let (status, body) = f.register_as(alice, &key(2), "Mac", "input-show").await;
+    assert_eq!(status, 200, "{body}");
 }

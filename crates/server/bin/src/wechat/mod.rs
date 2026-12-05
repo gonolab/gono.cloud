@@ -1117,8 +1117,10 @@ fn device_json(device: &Device, online: bool) -> serde_json::Value {
 }
 
 /// `GET /gono/v1/wechat/devices`: what the account page's "Remote devices" lists, signed-out and
-/// revoked entries included. Without remote connectivity on this server (`offered.direct` is
-/// `false`) the list is empty, as the account page then shows none.
+/// revoked entries included. Without the account service (`server.base_url` is not HTTPS) the
+/// list is empty, as the account page then shows none. A server without the relay
+/// (`offered.direct` is `false`) still lists the devices registered before, so that a lost one
+/// can be revoked, as the account page does.
 pub async fn list_devices(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1158,8 +1160,9 @@ pub async fn list_devices(
 
 /// The device `hex` of `account` (revoked or not) of a remote product, or `not_found`: for a
 /// device of another account, one that does not exist, an ID that is not one, a device of a
-/// licence-only product (which the device pages do not show), and on a server without remote
-/// access (protocol 10: a refusal never tells whether another account's device exists).
+/// licence-only product (which the device pages do not show), and on a server without the
+/// account service (protocol 10: a refusal never tells whether another account's device
+/// exists).
 async fn own_device(
     state: &AppState,
     account: &Account,

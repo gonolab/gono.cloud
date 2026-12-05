@@ -21,8 +21,9 @@
 //!   few thousand levels would overflow the stack and abort the whole server.
 //! - notify_push, when `notify_push.enabled`: the WebSocket at `/push/ws` and the pre-auth
 //!   endpoint `/index.php/apps/notify_push/pre_auth`: see [`crate::notify_push`].
-//! - Remote connectivity under `/gono/v1/`, when the relay is enabled and `server.base_url` is
-//!   HTTPS: device registration, the control channel and signing out. See [`crate::connect`].
+//! - The account service under `/gono/v1/` when `server.base_url` is HTTPS: device
+//!   registration and signing out; with the relay enabled, remote connectivity as well (the
+//!   control channel). See [`crate::connect`].
 //! - The web admin UI under `admin.path`, when `admin.enabled`: see [`crate::admin`].
 //! - The web file UI under `/apps/files/`, when `files_ui.enabled`: see [`crate::files`]; the
 //!   sign-in page `/login`, `/logout`, the theme switch and the assets of every HTML page:
@@ -110,7 +111,8 @@ pub struct AppState {
     pub admin: Option<Arc<Admin>>,
     /// The web file UI, when `files_ui.enabled`.
     pub files: Option<Arc<Files>>,
-    /// Remote connectivity, when the relay is enabled and `server.base_url` allows it.
+    /// The account service (device registration and signing out), when `server.base_url` is
+    /// HTTPS; with the relay enabled, remote connectivity as well ([`AppState::remote`]).
     pub connect: Option<Arc<gono_server_connect::Connect>>,
     /// What the account page and the admin UI show of the S3 API, when `s3.enabled`.
     pub s3: Option<Arc<S3Ui>>,
@@ -139,6 +141,15 @@ impl AppState {
     pub fn email(&self) -> Option<(Arc<dyn crate::mail::Mailer>, gono_server_core::email::Key)> {
         let key = self.web.two_factor_key()?.clone();
         Some((self.mailer.clone()?, key))
+    }
+
+    /// Remote connectivity (the control channel and the relay), when the server offers it:
+    /// the account service with the relay. Devices of remote products need it; registering a
+    /// device and listing or removing the account's devices need only [`AppState::connect`].
+    pub fn remote(&self) -> Option<&Arc<gono_server_connect::Connect>> {
+        self.connect
+            .as_ref()
+            .filter(|connect| connect.offers_remote_access())
     }
 
     /// Whether remote access needs two-step verification on the account
@@ -253,8 +264,11 @@ pub fn router(state: AppState) -> Router {
                 post(wechat::app_login::login)
                     .layer(axum::extract::DefaultBodyLimit::max(wechat::MAX_BODY_BYTES)),
             )
-            .route(paths::WEBSOCKET, get(connect::websocket))
             .route(paths::DEVICE, axum::routing::delete(connect::sign_out));
+    }
+    if state.remote().is_some() {
+        use gono_protocol::connect::paths;
+        router = router.route(paths::WEBSOCKET, get(connect::websocket));
     }
     if let Some(admin) = &state.admin {
         router = router.merge(admin::routes(admin.prefix()));

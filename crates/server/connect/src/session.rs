@@ -194,7 +194,14 @@ impl Connect {
                 ));
             }
         };
-        // The HTTP server refuses the upgrade already; a licence-only device has no channel.
+        // The HTTP server refuses the upgrade already: there is no channel without the relay,
+        // and none for a licence-only device.
+        if !self.offers_remote_access() {
+            return Err(fail(
+                ErrorCode::Unavailable,
+                "the server offers no remote access",
+            ));
+        }
         if !products::is_remote(&login.device.product) {
             return Err(fail(
                 ErrorCode::NotPermitted,
@@ -454,7 +461,7 @@ impl Session {
                 field: "endpoint_id",
                 reason: "damaged directory entry",
             })?,
-            relay_url: self.connect.relay_url().to_owned(),
+            relay_url: self.connect.session_relay_url().to_owned(),
             devices,
             pair_requests,
             events,
@@ -782,7 +789,7 @@ impl Session {
         now: i64,
     ) -> Result<ServerMessage, ServerMessage> {
         if let Some(url) = &relay_url
-            && !same_relay(url, self.connect.relay_url())
+            && !same_relay(url, self.connect.session_relay_url())
         {
             return refused(
                 id,
@@ -845,11 +852,15 @@ impl Session {
                     Some(published) => (
                         published
                             .relay_url
-                            .unwrap_or_else(|| self.connect.relay_url().to_owned()),
+                            .unwrap_or_else(|| self.connect.session_relay_url().to_owned()),
                         published.direct,
                         Some(published.at),
                     ),
-                    None => (self.connect.relay_url().to_owned(), Vec::new(), None),
+                    None => (
+                        self.connect.session_relay_url().to_owned(),
+                        Vec::new(),
+                        None,
+                    ),
                 };
                 Ok(ServerMessage::result(
                     id,

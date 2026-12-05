@@ -1207,7 +1207,7 @@ pub async fn two_factor_disable(
     }
 }
 
-/// The rows of the remote devices, or `None` when remote connectivity is off.
+/// The rows of the remote devices, or `None` without the account service.
 async fn remote_rows(
     state: &AppState,
     visitor: &Visitor,

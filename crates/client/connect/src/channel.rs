@@ -301,7 +301,7 @@ impl ControlChannel {
         timing: Timing,
     ) -> Result<(Self, mpsc::Receiver<ChannelEvent>)> {
         let origin = Origin::parse(&options.credentials.server)?;
-        let websocket = origin.check_discovery(&options.discovery)?;
+        let websocket = origin.check_remote_access(&options.discovery)?;
         let (commands, command_rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(256);
         let (connected_tx, connected) = watch::channel(false);
@@ -1491,7 +1491,7 @@ mod tests {
             Err(Error::WrongServer { .. })
         ));
         let mut plain = discovery("https://cloud.example.com");
-        plain.websocket = "ws://cloud.example.com/gono/v1/ws".to_owned();
+        plain.websocket = Some("ws://cloud.example.com/gono/v1/ws".to_owned());
         assert!(matches!(
             ControlChannel::start(ChannelOptions::new(
                 plain,
@@ -1510,8 +1510,8 @@ mod tests {
             version: VERSION,
             server: origin.to_owned(),
             login: format!("{origin}/gono/v1/login"),
-            websocket: format!("{websocket}/gono/v1/ws"),
-            relay_url: "https://relay.example.com/".to_owned(),
+            websocket: Some(format!("{websocket}/gono/v1/ws")),
+            relay_url: Some("https://relay.example.com/".to_owned()),
             two_factor_required: true,
         }
     }

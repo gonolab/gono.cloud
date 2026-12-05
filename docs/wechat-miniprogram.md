@@ -369,8 +369,10 @@ The devices of the session's account. `Authorization: Bearer <session>`.
 - `limit` is how many registered devices of the remote-access products an account may have, all
   together; signed-out and revoked ones do not count.
 - Addresses never appear.
-- Without remote access on this server (`offered.direct` is `false`) the list is empty, as on the
-  account page.
+- On a server that registers no devices (its `server.base_url` is not HTTPS) the list is empty.
+  A server without remote access (`offered.direct` is `false`) still lists the devices
+  registered before it was turned off, so that a lost one can be revoked, as on the account
+  page.
 - Errors as `account`; a bearer token that is no session costs a token of the bucket.
 
 ### `GET /gono/v1/wechat/devices/<endpoint_id>`
@@ -400,7 +402,7 @@ One device of the session's account, by the 64 hex digits of its `endpoint_id`.
 - A revoked device is shown too (`state: "revoked"`, `revoked_at`): the page then offers nothing.
 - `not_found` for a device of another account, one that does not exist, an ID that is not 64
   lower-case hex digits, a device of a licence-only product (which this page does not show),
-  and on a server without remote access: the answer never tells whether another account's
+  and on a server that registers no devices: the answer never tells whether another account's
   device exists. Otherwise the errors of `account`.
 
 ### Actions on the account

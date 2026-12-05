@@ -1190,7 +1190,7 @@ async fn remote_devices_are_revoked_after_a_second_confirmation() {
         f.state.db.clone(),
         gono_server_connect::ConnectConfig {
             base_url: ORIGIN.parse().unwrap(),
-            relay_url: "https://relay.example.com".parse().unwrap(),
+            relay_url: Some("https://relay.example.com".parse().unwrap()),
             audit_retention_secs: 3600,
             require_two_factor: true,
         },
@@ -1316,7 +1316,7 @@ async fn remote_access_stops_for_a_device_without_revoking_it() {
         f.state.db.clone(),
         gono_server_connect::ConnectConfig {
             base_url: ORIGIN.parse().unwrap(),
-            relay_url: "https://relay.example.com".parse().unwrap(),
+            relay_url: Some("https://relay.example.com".parse().unwrap()),
             audit_retention_secs: 3600,
             require_two_factor: true,
         },
@@ -1599,7 +1599,7 @@ async fn the_account_page_says_whether_remote_access_needs_two_step_verification
             f.state.db.clone(),
             gono_server_connect::ConnectConfig {
                 base_url: ORIGIN.parse().unwrap(),
-                relay_url: "https://relay.example.com".parse().unwrap(),
+                relay_url: Some("https://relay.example.com".parse().unwrap()),
                 audit_retention_secs: 3600,
                 require_two_factor: required,
             },
@@ -3041,7 +3041,7 @@ async fn connect_with(
         f.state.db.clone(),
         gono_server_connect::ConnectConfig {
             base_url: ORIGIN.parse().unwrap(),
-            relay_url: "https://relay.example.com".parse().unwrap(),
+            relay_url: Some("https://relay.example.com".parse().unwrap()),
             audit_retention_secs: 3600,
             require_two_factor,
         },

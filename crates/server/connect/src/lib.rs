@@ -5,7 +5,11 @@
 //!   the control channel (the hub), and the [`Directory`] that admits devices to the relay.
 //! - **Registration** (protocol 4): [`Connect::start_login`] and [`Connect::poll_login`]
 //!   answer `POST /gono/v1/login` and `POST /gono/v1/login/poll`. The browser pages that grant
-//!   a registration are the Login Flow v2 pages of the server.
+//!   a registration are the Login Flow v2 pages of the server. Registration is part of the
+//!   account service, which every server with an HTTPS origin offers; remote access (the
+//!   control channel and the relay) needs the relay as well
+//!   ([`Connect::offers_remote_access`]). Without it, only devices of licence-only products
+//!   register.
 //! - **The control channel** (protocol 5): [`Connect::challenge`] and [`Connect::hello`] open
 //!   a [`Session`], which answers the device's requests and hands it its events. The HTTP
 //!   server owns the WebSocket and its keep-alive.
@@ -39,6 +43,7 @@ use gono_server_core::{
     db::{self, Pool},
     devices::{self, Device, EndpointId, NewDevice, Registration},
     login_flows::{self, DeviceCompletion, DevicePoll},
+    products,
 };
 use gono_server_relay::{Admission, RelayStatus, Tier};
 use serde_json::{Value, json};
@@ -61,13 +66,15 @@ const PURGE_SECS: i64 = 60 * 60;
 /// How often a refused tombstone is recorded in the audit log, per key.
 const REFUSAL_RECORD_SECS: i64 = 10 * 60;
 
-/// The settings of remote connectivity.
+/// The settings of the account service and remote connectivity.
 #[derive(Debug, Clone)]
 pub struct ConnectConfig {
     /// `server.base_url`.
     pub base_url: Url,
-    /// `relay.public_url`: the relay devices must use.
-    pub relay_url: Url,
+    /// `relay.public_url` when the relay is on: the relay devices must use. Remote access
+    /// needs it; without it the server registers devices of licence-only products only and
+    /// serves no control channel.
+    pub relay_url: Option<Url>,
     /// How long audit records are kept, in seconds.
     pub audit_retention_secs: i64,
     /// `connect.require_two_factor`: whether remote access needs two-step verification on the
@@ -76,8 +83,8 @@ pub struct ConnectConfig {
 }
 
 impl ConnectConfig {
-    /// Whether remote connectivity may be served with `base_url`: HTTPS, or a loopback host
-    /// for tests (protocol 3).
+    /// Whether the account service (and with the relay, remote connectivity) may be served
+    /// with `base_url`: HTTPS, or a loopback host for tests (protocol 3).
     pub fn allowed_origin(base_url: &Url) -> bool {
         base_url.scheme() == "https"
             || match base_url.host() {
@@ -151,9 +158,21 @@ impl Connect {
         &self.origin
     }
 
-    /// The relay URL devices must use.
-    pub fn relay_url(&self) -> &str {
-        self.config.relay_url.as_str()
+    /// The relay URL devices must use, when the server offers remote access.
+    pub fn relay_url(&self) -> Option<&str> {
+        self.config.relay_url.as_ref().map(Url::as_str)
+    }
+
+    /// Whether the server offers remote access: the control channel, `connect`, `lookup`,
+    /// pairing and the relay. Without the relay it offers the account service only.
+    pub fn offers_remote_access(&self) -> bool {
+        self.config.relay_url.is_some()
+    }
+
+    /// The relay URL, for the sessions of the control channel, which exist only when the
+    /// server offers remote access.
+    pub(crate) fn session_relay_url(&self) -> &str {
+        self.relay_url().unwrap_or_default()
     }
 
     /// Whether remote access needs two-step verification on the account
@@ -181,7 +200,8 @@ impl Connect {
         self.poke.notify_one();
     }
 
-    /// The discovery document (protocol 3).
+    /// The discovery document (protocol 3): without the relay, it has no control channel and
+    /// no relay.
     pub fn discovery(&self) -> Discovery {
         let mut websocket = self.config.base_url.clone();
         let scheme = if websocket.scheme() == "https" {
@@ -193,12 +213,13 @@ impl Connect {
         websocket.set_path(paths::WEBSOCKET);
         let mut login = self.config.base_url.clone();
         login.set_path(paths::LOGIN);
+        let remote = self.offers_remote_access();
         Discovery {
             version: VERSION,
             server: self.origin.clone(),
             login: login.to_string(),
-            websocket: websocket.to_string(),
-            relay_url: self.relay_url().to_owned(),
+            websocket: remote.then(|| websocket.to_string()),
+            relay_url: self.relay_url().map(str::to_owned),
             two_factor_required: self.config.require_two_factor,
         }
     }
@@ -223,6 +244,10 @@ impl Connect {
                 );
             }
         };
+        // Without the relay, devices of licence-only products only (protocol 4.1).
+        if !self.offers_remote_access() && products::is_remote(&device.product) {
+            return (404, json!({ "error": "not_offered" }));
+        }
         match login_flows::create_device(&self.pool, &device, now).await {
             Ok(Some((flow, challenge))) => {
                 use secrecy::ExposeSecret as _;

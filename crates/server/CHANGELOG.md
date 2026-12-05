@@ -45,6 +45,15 @@ build that still sends `input-show` registers as an Input Show device and loses 
 
 ### Changed
 
+- **Device registration no longer needs the relay.** Every server whose `server.base_url` is
+  HTTPS offers the account service under `/gono/v1/`: the discovery document, registration
+  (`login`, `login/poll`, `login/wechat`) and signing out (`DELETE /gono/v1/device`). Remote
+  access (the control channel `GET /gono/v1/ws` and the relay's admission of registered
+  devices) still needs `relay.enabled`. Without the relay the discovery document leaves out
+  `websocket` and `relay_url`, a device of a remote-access product is refused at
+  `POST /gono/v1/login` with `404 not_offered`, and the account page and the mini program say
+  that direct connections are not offered, as before. `wechat.mobile_apps` now warns when
+  `server.base_url` is not HTTPS instead of when the relay is off.
 - **Each remote-access product has a directory of its own** in an account. A device sees,
   connects to, looks up and pairs with the devices of its own product only, and hears only of
   their additions, revocations, approvals, presence and pairing requests; another product's

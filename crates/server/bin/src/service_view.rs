@@ -50,7 +50,7 @@ pub fn offered(state: &AppState, service: Service) -> bool {
         Service::Files => state.files.is_some(),
         Service::Webdav => true,
         Service::S3 => state.s3.is_some(),
-        Service::Direct | Service::Relay => state.connect.is_some(),
+        Service::Direct | Service::Relay => state.remote().is_some(),
     }
 }
 

@@ -2000,11 +2000,11 @@ impl Config {
                      as well"
                         .to_owned(),
                 );
-            } else if !self.relay.enabled {
+            } else if self.server.base_url.scheme() != "https" {
                 warnings.push(
-                    "wechat.mobile_apps is set, but relay.enabled is false: the apps sign in \
-                     with WeChat while registering as devices (POST /gono/v1/login), which \
-                     remote connectivity serves"
+                    "wechat.mobile_apps is set, but server.base_url is not https: the apps sign \
+                     in with WeChat while registering as devices (POST /gono/v1/login), which \
+                     needs an https origin"
                         .to_owned(),
                 );
             }
@@ -3456,7 +3456,7 @@ mod tests {
     }
 
     #[test]
-    fn mobile_apps_warn_without_the_mini_program_or_the_relay() {
+    fn mobile_apps_warn_without_the_mini_program_or_https() {
         let warned = |config: &Config| {
             config
                 .warnings()
@@ -3464,8 +3464,20 @@ mod tests {
                 .filter(|warning| warning.starts_with("wechat.mobile_apps"))
                 .count()
         };
-        // MINIMAL has no relay.
-        assert_eq!(warned(&with_mobile_apps(&[("wx0123456789abcdef", "s")])), 1);
+        // MINIMAL's base_url is https, which is all device registration needs.
+        assert_eq!(warned(&with_mobile_apps(&[("wx0123456789abcdef", "s")])), 0);
+        let plain = parse(&format!(
+            "{}\n[wechat]\n{WECHAT}\n[[wechat.mobile_apps]]\napp_id = \"wx0123456789abcdef\"\n\
+             secret_file = \"s\"\n",
+            MINIMAL.replace("https://cloud.example.com", "http://cloud.example.com")
+        ));
+        assert_eq!(warned(&plain), 1);
+        assert!(
+            plain
+                .warnings()
+                .iter()
+                .any(|warning| warning.contains("server.base_url is not https"))
+        );
         let off = parse(&format!(
             "{MINIMAL}\n[wechat]\n[[wechat.mobile_apps]]\napp_id = \"wx0123456789abcdef\"\n\
              secret_file = \"s\"\n"

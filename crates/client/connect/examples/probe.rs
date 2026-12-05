@@ -721,7 +721,7 @@ async fn probe(args: Args) -> Result<(), String> {
     println!(
         "server {} relay {} ({})",
         discovery.server,
-        discovery.relay_url,
+        discovery.relay_url.as_deref().unwrap_or_default(),
         rfc3339(SystemTime::now())
     );
     let mut rounds = Vec::new();

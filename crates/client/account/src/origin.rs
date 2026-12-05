@@ -107,14 +107,25 @@ impl Origin {
     }
 
     /// Checks a discovery document fetched from this origin (protocol 3): the version, the
-    /// server it names, and its login and WebSocket URLs. Returns the WebSocket URL.
-    pub fn check_discovery(&self, discovery: &Discovery) -> Result<Url> {
+    /// server it names, its login URL, and its WebSocket URL if it offers remote access.
+    pub fn check_discovery(&self, discovery: &Discovery) -> Result<()> {
         if discovery.version != VERSION {
             return Err(Error::UnsupportedVersion(discovery.version));
         }
         self.check_server(&discovery.server)?;
         self.check_url("login", &discovery.login, false)?;
-        self.check_url("websocket", &discovery.websocket, true)
+        if let Some(websocket) = &discovery.websocket {
+            self.check_url("websocket", websocket, true)?;
+        }
+        Ok(())
+    }
+
+    /// Checks `discovery` as [`Self::check_discovery`] does, and that the server offers remote
+    /// access ([`Error::NoRemoteAccess`] otherwise). Returns the WebSocket URL.
+    pub fn check_remote_access(&self, discovery: &Discovery) -> Result<Url> {
+        self.check_discovery(discovery)?;
+        let (websocket, _) = discovery.remote_access().ok_or(Error::NoRemoteAccess)?;
+        self.check_url("websocket", websocket, true)
     }
 }
 
@@ -127,8 +138,8 @@ mod tests {
             version: VERSION,
             server: origin.to_owned(),
             login: format!("{origin}/gono/v1/login"),
-            websocket: websocket.to_owned(),
-            relay_url: "https://relay.example.com/".to_owned(),
+            websocket: Some(websocket.to_owned()),
+            relay_url: Some("https://relay.example.com/".to_owned()),
             two_factor_required: true,
         }
     }
@@ -224,9 +235,18 @@ mod tests {
             "wss://cloud.example.com/gono/v1/ws",
         );
         assert_eq!(
-            origin.check_discovery(&good).unwrap().as_str(),
+            origin.check_remote_access(&good).unwrap().as_str(),
             "wss://cloud.example.com/gono/v1/ws"
         );
+        // Without the relay: registration, but no remote access.
+        let mut account_only = good.clone();
+        account_only.websocket = None;
+        account_only.relay_url = None;
+        origin.check_discovery(&account_only).unwrap();
+        assert!(matches!(
+            origin.check_remote_access(&account_only),
+            Err(Error::NoRemoteAccess)
+        ));
 
         let mut newer = good.clone();
         newer.version = VERSION + 1;

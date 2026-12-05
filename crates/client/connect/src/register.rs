@@ -23,8 +23,8 @@
 //! The credential is a secret: the product keeps it in the platform's protected storage, next
 //! to the device key (threat model C13).
 
-use gono_account::DeviceKey;
 pub use gono_account::{Credentials, DeviceInfo};
+use gono_account::{DeviceKey, Origin};
 use gono_protocol::connect::{Discovery, WeChatAccount};
 use iroh::SecretKey;
 
@@ -49,10 +49,13 @@ impl Server {
 
     /// The discovery document (protocol 3), checked: its version is the one this crate
     /// speaks ([`Error::UnsupportedVersion`](crate::Error::UnsupportedVersion)), it names this
-    /// origin ([`Error::WrongServer`](crate::Error::WrongServer)), and its login and WebSocket
+    /// origin ([`Error::WrongServer`](crate::Error::WrongServer)), the server offers remote
+    /// access ([`Error::NotOffered`](crate::Error::NotOffered)), and its login and WebSocket
     /// URLs are on it ([`Error::Url`](crate::Error::Url)).
     pub async fn discover(&self) -> Result<Discovery> {
-        Ok(self.0.discover().await?)
+        let discovery = self.0.discover().await?;
+        Origin::parse(self.origin())?.check_remote_access(&discovery)?;
+        Ok(discovery)
     }
 
     /// Starts registering the device of `key` (protocol 4.1). `discovery` is checked as

@@ -57,6 +57,11 @@ pub enum Error {
     /// The server does not offer device registration (`404` on the discovery document).
     #[error("this server does not offer device registration")]
     NotOffered,
+    /// The server registers devices, but offers no remote access: its discovery document has
+    /// no control channel and no relay (protocol 3). Only
+    /// [`Origin::check_remote_access`] reports it.
+    #[error("this server does not offer remote access")]
+    NoRemoteAccess,
     /// An HTTP request failed before an answer arrived.
     #[error("HTTP request failed: {0}")]
     Http(String),

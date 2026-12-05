@@ -105,6 +105,10 @@ pub mod limits {
 }
 
 /// The discovery document (protocol 3).
+///
+/// Every server with an HTTPS origin offers the account service: registration (protocol 4)
+/// and signing out. Remote access needs the relay as well; a server without it leaves out
+/// `websocket` and `relay_url`, and registers devices of licence-only products only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     /// [`VERSION`].
@@ -113,12 +117,22 @@ pub struct Discovery {
     pub server: String,
     /// Where registrations start.
     pub login: String,
-    /// The control channel.
-    pub websocket: String,
-    /// The relay devices must use, and no other.
-    pub relay_url: String,
+    /// The control channel, when the server offers remote access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub websocket: Option<String>,
+    /// The relay devices must use, and no other, when the server offers remote access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
     /// Remote access needs two-step verification on the account.
     pub two_factor_required: bool,
+}
+
+impl Discovery {
+    /// The control channel and the relay, when the server offers remote access: both or
+    /// neither.
+    pub fn remote_access(&self) -> Option<(&str, &str)> {
+        Some((self.websocket.as_deref()?, self.relay_url.as_deref()?))
+    }
 }
 
 /// `POST /gono/v1/login` (protocol 4.1).

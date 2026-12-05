@@ -290,7 +290,7 @@ async fn connect_on(f: &mut Fixture) {
         f.state.db.clone(),
         gono_server_connect::ConnectConfig {
             base_url: super::ORIGIN.parse().unwrap(),
-            relay_url: "https://relay.example.com".parse().unwrap(),
+            relay_url: Some("https://relay.example.com".parse().unwrap()),
             audit_retention_secs: 3600,
             require_two_factor: false,
         },
