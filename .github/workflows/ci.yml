@@ -44,6 +44,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # gono-account as a product without iroh builds it: default features off, so
+      # gono-protocol comes without its `iroh` feature (the workspace build above unifies it on).
+      - name: gono-account without iroh
+        run: |
+          cargo clippy -p gono-account --no-default-features --locked -- -D warnings
+          crates/client/account/scripts/check-deps.sh
+
       - name: Test
         run: cargo test --workspace --locked
 

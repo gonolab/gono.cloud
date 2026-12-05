@@ -1,0 +1,49 @@
+[package]
+name = "gono-account"
+description = "The account client of Gono Cloud without iroh: discovery, device registration and the device's account calls, over HTTPS with rustls on ring."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Products that cannot take iroh use this crate directly (Input Show); gono-connect builds on it.
+# Keep its normal dependencies to what such a product accepts: ring as the only cryptography
+# (rustls with ring, reqwest's `rustls-no-provider`, never aws-lc-rs), no iroh, no OpenSSL, and
+# licences among MIT, Apache-2.0, BSD, ISC, Zlib and Unicode. `webpki-roots` (CDLA-Permissive-2.0)
+# is a default feature that such a product turns off, passing its own roots to
+# `Server::with_tls`. CI checks the tree (scripts/check-deps.sh).
+
+[features]
+default = ["webpki-roots"]
+# `Server::new`: the Mozilla roots of `webpki-roots`, as gono-connect and iroh's relay use.
+webpki-roots = ["dep:webpki-roots"]
+
+[dependencies]
+# Without the `iroh` feature: device IDs as bytes, statements signed through `sign_with`.
+gono-protocol = { path = "../../protocol", default-features = false }
+# The `Date` header of the registration answer: the flow's expiry by the server's clock.
+httpdate.workspace = true
+reqwest.workspace = true
+# Ed25519 signing of the device's statements, from a 32-byte seed.
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+url.workspace = true
+webpki-roots = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Canned HTTP answers for the body limit.
+http.workspace = true
+# Statements signed here open with the protocol's own check, and match iroh's signatures.
+gono-protocol.workspace = true
+iroh-base.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

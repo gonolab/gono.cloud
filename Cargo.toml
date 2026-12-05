@@ -30,6 +30,7 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates.
+gono-account = { path = "crates/client/account", default-features = false }
 gono-connect = { path = "crates/client/connect" }
 gono-protocol = { path = "crates/protocol" }
 gono-server-connect = { path = "crates/server/connect" }

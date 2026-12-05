@@ -3,7 +3,8 @@
 - Status: reviewed by Input Show NE on 2026-11-16; the changes from that review are in (threat
   model 9). This is Phase 0 of `plan/remote-connect-iroh.md`. Part 2b implements
   it: the server side is in `crates/server/connect`, the device side in `crates/client/connect`
-  (`gono-connect`), and the wire types are in `crates/protocol`.
+  (`gono-connect`), with discovery and registration (3 and 4) in `crates/client/account`
+  (`gono-account`, which needs no iroh), and the wire types are in `crates/protocol`.
   Two-step verification (13) is part 2c, in `crates/server/core/src/two_factor.rs` and the
   server's pages.
 - Protocol version: 1.
@@ -146,6 +147,9 @@ key. That data travels as a **statement**:
     signs 16 or 32 bytes: 16 bytes of the relay TLS session's exporter, or, when TLS ends at a
     proxy as with gono-cloud, a 32-byte BLAKE3-derived challenge.
   - So none of the three can be mistaken for another.
+  - A product that keeps the device key elsewhere signs through `gono-account`'s callback
+    (`DeviceKey::with_signer`). It is asked to sign statements only, so it can refuse any message
+    that does not start with `gono-connect `.
 - **The server verifies too.** It verifies every statement before it stores or relays it, and
   refuses invalid ones (S5). Devices verify again on receipt and never rely on the server's
   check.

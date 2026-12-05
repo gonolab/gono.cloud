@@ -1490,20 +1490,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "gono-account"
+version = "0.1.0"
+dependencies = [
+ "gono-protocol",
+ "http",
+ "httpdate",
+ "iroh-base",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "webpki-roots",
+]
+
+[[package]]
 name = "gono-connect"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "gono-account",
  "gono-protocol",
- "http",
- "httpdate",
  "iroh",
  "iroh-relay",
  "n0-error",
  "n0-future",
  "rand 0.10.3",
- "reqwest",
  "rustls",
  "serde",
  "serde_json",

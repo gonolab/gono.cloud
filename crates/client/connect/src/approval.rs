@@ -212,8 +212,8 @@ pub fn check(
     {
         return Err(Refusal::Malformed("an introduced device's name"));
     }
-    let approver = approval.approver.0;
-    let newcomer = approval.subject.endpoint_id.0;
+    let approver = approval.approver.public_key();
+    let newcomer = approval.subject.endpoint_id.public_key();
     // A device never applies its own approval. That also leaves its own key in the consumed
     // approvals to its own requests (check 9).
     if approver == context.me {
@@ -222,7 +222,7 @@ pub fn check(
     if approval
         .introduced
         .iter()
-        .any(|device| device.endpoint_id.0 == newcomer)
+        .any(|device| device.endpoint_id.public_key() == newcomer)
     {
         return Err(Refusal::Malformed("the newcomer is introduced to itself"));
     }
@@ -242,7 +242,7 @@ pub fn check(
     let introduced_me: Vec<&Introduced> = approval
         .introduced
         .iter()
-        .filter(|device| device.endpoint_id.0 == me)
+        .filter(|device| device.endpoint_id.public_key() == me)
         .collect();
     let mut additions = Vec::new();
     if newcomer == me {
@@ -252,7 +252,7 @@ pub fn check(
             return Err(Refusal::NotForThisDevice);
         }
         for device in &approval.introduced {
-            let key = device.endpoint_id.0;
+            let key = device.endpoint_id.public_key();
             if view.is_revoked(&key) {
                 return Err(Refusal::RevokedOrSelf);
             }
@@ -341,7 +341,7 @@ pub fn sign(
     let approval = PairApproval {
         server: context.server.to_owned(),
         account: context.account.to_owned(),
-        approver: DeviceId(key.public()),
+        approver: DeviceId::from(key.public()),
         subject,
         request_nonce: request_nonce.to_owned(),
         method: Method::RemoteSas.as_str().to_owned(),
@@ -362,12 +362,12 @@ fn addition(
     allow_outgoing: bool,
 ) -> Addition {
     Addition {
-        endpoint_id: endpoint_id.0,
+        endpoint_id: endpoint_id.public_key(),
         name: name.to_owned(),
         allow_incoming,
         allow_outgoing,
         method: Method::Vouched,
-        vouched_by: approval.approver.0,
+        vouched_by: approval.approver.public_key(),
         request_nonce: approval.request_nonce.clone(),
         remote: true,
     }
@@ -428,7 +428,7 @@ mod tests {
 
     fn summary(key: &SecretKey, name: &str) -> DeviceSummary {
         DeviceSummary {
-            endpoint_id: DeviceId(key.public()),
+            endpoint_id: DeviceId::from(key.public()),
             name: name.to_owned(),
             platform: "windows".to_owned(),
             product: "input-show".to_owned(),
@@ -449,7 +449,7 @@ mod tests {
         let introduced = targets
             .iter()
             .map(|target| Introduced {
-                endpoint_id: DeviceId(target.public()),
+                endpoint_id: DeviceId::from(target.public()),
                 name: "Home PC".to_owned(),
                 allow_incoming: true,
                 allow_outgoing: false,
@@ -717,7 +717,7 @@ mod tests {
             summary(&n, "Home \u{202E}CP"),
             NONCE,
             vec![Introduced {
-                endpoint_id: DeviceId(t.public()),
+                endpoint_id: DeviceId::from(t.public()),
                 name: "Home PC".to_owned(),
                 allow_incoming: true,
                 allow_outgoing: false,
@@ -737,7 +737,7 @@ mod tests {
             summary(&n, "Work PC\n\n\n"),
             NONCE,
             vec![Introduced {
-                endpoint_id: DeviceId(t.public()),
+                endpoint_id: DeviceId::from(t.public()),
                 name: "Home PC".to_owned(),
                 allow_incoming: true,
                 allow_outgoing: false,
@@ -758,7 +758,7 @@ mod tests {
             subject,
             NONCE,
             vec![Introduced {
-                endpoint_id: DeviceId(t.public()),
+                endpoint_id: DeviceId::from(t.public()),
                 name: "Home PC".to_owned(),
                 allow_incoming: true,
                 allow_outgoing: false,

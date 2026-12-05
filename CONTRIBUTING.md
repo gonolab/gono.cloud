@@ -86,6 +86,15 @@ packaging/server/test-in-container.sh packaging/server/test-relay.sh packaging/s
   dist/gono-cloud-*-x86_64-unknown-linux-musl.tar.gz target/x86_64-unknown-linux-musl/release/examples/relay-probe
 ```
 
+For changes to `gono-account` (`crates/client/account`) or `gono-protocol`, also check the build
+of a product without iroh: no iroh, no cryptography but ring, and only the licences of Input
+Show's allow list (CI runs both):
+
+```sh
+cargo clippy -p gono-account --no-default-features --locked -- -D warnings
+crates/client/account/scripts/check-deps.sh
+```
+
 For changes to how `gono-connect` dials (`crates/client/connect`), also run the dials under UDP
 filters on Linux, as root (`unshare`) or with pasta installed (rootless); CI runs it as the
 `udp-paths` job:

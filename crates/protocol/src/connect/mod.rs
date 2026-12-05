@@ -271,7 +271,7 @@ impl std::fmt::Debug for Registered {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "iroh"))]
 mod tests {
     use super::*;
 

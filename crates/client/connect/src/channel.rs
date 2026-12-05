@@ -3,7 +3,7 @@
 //!
 //! - **Origin.** The channel talks to the origin of its credential only: the discovery
 //!   document must name it, its WebSocket URL must be on it (`wss`, or `ws` on a loopback
-//!   host), and the `hello` statement names it (see `origin.rs`).
+//!   host), and the `hello` statement names it (see [`gono_account::Origin`]).
 //! - **Opening.** The resolved addresses are tried with a staggered fallback between the
 //!   address families (RFC 8305), each attempt for at most [`CONNECT_ATTEMPT_TIMEOUT`], so
 //!   that a black-holed IPv6 path costs a quarter of a second, not the system's connect
@@ -51,6 +51,7 @@ use std::{
 };
 
 use futures_util::{SinkExt as _, StreamExt as _, stream::FuturesUnordered};
+use gono_account::Origin;
 use gono_protocol::connect::{
     ClientMessage, DeviceId, Discovery, ErrorCode, ServerMessage, Signed, Statement, close,
     features, limits,
@@ -78,7 +79,7 @@ use tokio_tungstenite::{
 };
 use url::{Host, Url};
 
-use crate::{Credentials, Error, Result, origin::Origin, tls};
+use crate::{Credentials, Error, Result, tls};
 
 /// How long a request waits for its answer, reconnects included.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);

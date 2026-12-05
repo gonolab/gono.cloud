@@ -616,7 +616,7 @@ impl ServerMessage {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "iroh"))]
 mod tests {
     use iroh_base::SecretKey;
 

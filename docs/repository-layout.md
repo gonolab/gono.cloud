@@ -14,11 +14,18 @@ other's way.
 ├── config.example.toml     Annotated server configuration
 ├── crates/
 │   ├── client/
+│   │   ├── account/        gono-account: the account client without iroh (discovery, device
+│   │   │                   registration, the device key as a seed or a signing callback),
+│   │   │                   for products that cannot take iroh; scripts/check-deps.sh checks
+│   │   │                   what it brings in. Not in default-members
 │   │   └── connect/        gono-connect: remote access for products (the one iroh
-│   │                       configuration, device registration, the control channel client,
-│   │                       iroh's address lookup through it). Not in default-members
+│   │                       configuration, gono-account's registration with iroh's key, the
+│   │                       control channel client, iroh's address lookup through it). Not in
+│   │                       default-members
 │   ├── protocol/           gono-protocol: wire types shared by server and clients (today the
-│   │                       connect protocol of docs/connect-protocol.md)
+│   │                       connect protocol of docs/connect-protocol.md). Its default feature
+│   │                       `iroh` checks device keys and signs and opens statements with
+│   │                       iroh's keys; gono-account leaves it off
 │   └── server/
 │       ├── CHANGELOG.md    Changes of each server release
 │       ├── bin/            gono-server: the `gono-cloud` binary (CLI, HTTP routing, Login Flow
@@ -59,6 +66,7 @@ crates/
 ├── protocol/           as above; the sync engine's wire types join it
 ├── server/             as above
 └── client/
+    ├── account/        as above
     ├── connect/        as above
     ├── sync/           the sync engine
     └── ffi/            UniFFI bindings of the sync engine for the mobile apps
@@ -68,8 +76,8 @@ apps/
 └── ios/                iOS app
 ```
 
-`gono-protocol` holds the connect protocol, which the server and `gono-connect` share. The
-WebDAV and sync wire types stay where they are used until the client work starts.
+`gono-protocol` holds the connect protocol, which the server, `gono-account` and `gono-connect`
+share. The WebDAV and sync wire types stay where they are used until the client work starts.
 
 ## Rules
 

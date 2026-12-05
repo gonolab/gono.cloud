@@ -22,16 +22,15 @@ portmapper = ["iroh/portmapper"]
 [dependencies]
 base64.workspace = true
 futures-util = { workspace = true, features = ["sink", "std"] }
+# Discovery and registration; this crate signs with the seed of iroh's key.
+gono-account = { workspace = true, features = ["webpki-roots"] }
 gono-protocol.workspace = true
-# The `Date` header of the registration answer: the flow's expiry by the server's clock.
-httpdate.workspace = true
 # Pinned exactly, like iroh-relay: the configuration of plan 3.5 is checked against this
 # version. Only `tls-ring`: no metrics, no portmapper unless asked for, no Apple datapath.
 iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 rand.workspace = true
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,11 +40,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 url.workspace = true
-webpki-roots = "1.0.12"
+webpki-roots.workspace = true
 
 [dev-dependencies]
-# Canned HTTP answers for the body limit.
-http.workspace = true
 # A relay on loopback for examples/udp-paths.rs (scripts/test-udp-paths.sh).
 iroh-relay.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }

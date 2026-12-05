@@ -8,10 +8,13 @@
 //! before the signature holds.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+#[cfg(feature = "iroh")]
 use iroh_base::{SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
-use super::{DeviceId, limits::MAX_STATEMENT_BYTES};
+use super::DeviceId;
+#[cfg(feature = "iroh")]
+use super::limits::MAX_STATEMENT_BYTES;
 
 /// The `login` statement: a registering device proves its key (protocol 4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,17 +179,41 @@ fn signed_bytes(context: &str, statement: &[u8]) -> Vec<u8> {
 impl Signed {
     /// Serializes `statement` and signs it with `key`, which must be the key of
     /// [`Statement::signer`].
+    #[cfg(feature = "iroh")]
     pub fn sign(statement: &Statement, key: &SecretKey) -> Self {
-        let bytes = serde_json::to_vec(statement).unwrap_or_default();
-        let signature = key.sign(&signed_bytes(statement.context(), &bytes));
-        Self {
-            statement: URL_SAFE_NO_PAD.encode(&bytes),
-            signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+        let signed = Self::sign_with(statement, |message| {
+            Ok::<_, std::convert::Infallible>(key.sign(message).to_bytes())
+        });
+        match signed {
+            Ok(signed) => signed,
+            Err(never) => match never {},
         }
+    }
+
+    /// Serializes `statement` and has `sign` sign it, for a key this crate does not hold: one
+    /// in a key store, or one another Ed25519 implementation holds.
+    ///
+    /// `sign` gets the bytes the signature covers, `context ‖ 0x00 ‖ JSON` (protocol 2.3), and
+    /// returns the Ed25519 signature of the key of [`Statement::signer`] over them. Every
+    /// message starts with the statement's context, `gono-connect <kind> v1` followed by a zero
+    /// byte, so a signer that also serves another protocol (a TLS identity, say) can refuse
+    /// anything else, and no such message can be taken for a TLS 1.3 `CertificateVerify` input,
+    /// which starts with 64 spaces.
+    pub fn sign_with<E>(
+        statement: &Statement,
+        sign: impl FnOnce(&[u8]) -> Result<[u8; 64], E>,
+    ) -> Result<Self, E> {
+        let bytes = serde_json::to_vec(statement).unwrap_or_default();
+        let signature = sign(&signed_bytes(statement.context(), &bytes))?;
+        Ok(Self {
+            statement: URL_SAFE_NO_PAD.encode(&bytes),
+            signature: URL_SAFE_NO_PAD.encode(signature),
+        })
     }
 
     /// Verifies the signature against the signer the statement names and returns the
     /// statement.
+    #[cfg(feature = "iroh")]
     pub fn open(&self) -> Result<Statement, StatementError> {
         // Base64 grows by 4/3; refuse oversized input before decoding it.
         if self.statement.len() > MAX_STATEMENT_BYTES / 3 * 4 + 4 {
@@ -207,7 +234,7 @@ impl Signed {
             serde_json::from_slice(&bytes).map_err(|_| StatementError::Malformed)?;
         statement
             .signer()
-            .0
+            .public_key()
             .verify(
                 &signed_bytes(statement.context(), &bytes),
                 &Signature::from_bytes(&signature),
@@ -227,7 +254,7 @@ pub fn decode_bytes(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text).ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "iroh"))]
 mod tests {
     use super::*;
 

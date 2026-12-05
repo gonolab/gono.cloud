@@ -17,7 +17,7 @@ use crate::{Error, Result};
 
 /// A checked server origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Origin {
+pub struct Origin {
     /// `scheme://host[:port]/`, without path, query or user information.
     url: Url,
     /// `scheme://host[:port]`: what statements name.
@@ -37,7 +37,7 @@ fn is_loopback(url: &Url) -> bool {
 impl Origin {
     /// Parses and normalizes an origin the user entered or a credential names, for example
     /// `https://cloud.example.com`. A path, query or user information is dropped.
-    pub(crate) fn parse(input: &str) -> Result<Self> {
+    pub fn parse(input: &str) -> Result<Self> {
         let url = Url::parse(input.trim()).map_err(|err| Error::Url(format!("{input}: {err}")))?;
         if url.host().is_none() {
             return Err(Error::Url(format!("{input} has no host")));
@@ -58,12 +58,12 @@ impl Origin {
     }
 
     /// The origin as statements name it: `https://cloud.example.com`.
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.serialized
     }
 
     /// The URL of `path` on this origin.
-    pub(crate) fn join(&self, path: &str) -> Url {
+    pub fn join(&self, path: &str) -> Url {
         let mut url = self.url.clone();
         url.set_path(path);
         url
@@ -72,7 +72,7 @@ impl Origin {
     /// Checks that `url`, which the server named as its `what` URL, is on this origin: the same
     /// host and port, with the origin's scheme, or for a WebSocket its counterpart (`https` ↔
     /// `wss`, `http` ↔ `ws`).
-    pub(crate) fn check_url(&self, what: &str, url: &str, websocket: bool) -> Result<Url> {
+    pub fn check_url(&self, what: &str, url: &str, websocket: bool) -> Result<Url> {
         let parsed =
             Url::parse(url).map_err(|err| Error::Url(format!("the {what} URL {url}: {err}")))?;
         let scheme = match (self.url.scheme(), websocket) {
@@ -95,7 +95,7 @@ impl Origin {
 
     /// Checks that the server calls itself by this origin (`discovery.server`,
     /// `Registered.server`).
-    pub(crate) fn check_server(&self, found: &str) -> Result<()> {
+    pub fn check_server(&self, found: &str) -> Result<()> {
         if found == self.serialized {
             Ok(())
         } else {
@@ -108,7 +108,7 @@ impl Origin {
 
     /// Checks a discovery document fetched from this origin (protocol 3): the version, the
     /// server it names, and its login and WebSocket URLs. Returns the WebSocket URL.
-    pub(crate) fn check_discovery(&self, discovery: &Discovery) -> Result<Url> {
+    pub fn check_discovery(&self, discovery: &Discovery) -> Result<Url> {
         if discovery.version != VERSION {
             return Err(Error::UnsupportedVersion(discovery.version));
         }

@@ -4,7 +4,9 @@
 //!   for the remote endpoint and for the LAN-only one (no relay, no address lookup). Products
 //!   never configure iroh themselves; they tune only the transport parameters of
 //!   [`endpoint::TransportOptions`] and the addresses of [`endpoint::BindAddresses`].
-//! - [`Server`]: discovery and device registration through the browser (protocol 3 and 4).
+//! - [`Server`]: discovery and device registration through the browser (protocol 3 and 4),
+//!   `gono-account`'s with iroh's key. Products without remote access use `gono-account`
+//!   directly, without iroh.
 //! - [`ControlChannel`]: the control channel (protocol 5): presence, connection requests,
 //!   addresses, pairing requests and approvals, revocations. It reconnects on its own and
 //!   hands the product its events.
@@ -32,7 +34,6 @@ pub mod approval;
 mod channel;
 pub mod endpoint;
 mod lookup;
-mod origin;
 mod register;
 mod remote;
 mod tls;
@@ -109,6 +110,23 @@ pub enum Error {
 
 /// Result alias of this crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl From<gono_account::Error> for Error {
+    fn from(err: gono_account::Error) -> Self {
+        use gono_account::Error as Account;
+        match err {
+            Account::Url(url) => Self::Url(url),
+            Account::WrongServer { expected, found } => Self::WrongServer { expected, found },
+            Account::UnsupportedVersion(version) => Self::UnsupportedVersion(version),
+            Account::NotOffered => Self::NotOffered,
+            Account::Http(message) => Self::Http(message),
+            Account::Server { status, code } => Self::Server { status, code },
+            Account::RegistrationGone => Self::RegistrationGone,
+            // Not reached: this crate signs with a seed (iroh's key), which cannot fail.
+            Account::Sign(message) => Self::Http(message),
+        }
+    }
+}
 
 /// Helpers of the unit tests.
 #[cfg(test)]

@@ -125,18 +125,18 @@ impl ControlLookup {
     pub fn remember(&self, target: DeviceId, result: &AddressResult) -> Result<EndpointAddr> {
         let info = self.check_and_remember(target, result)?;
         Ok(EndpointAddr::from_parts(
-            target.0,
+            target.public_key(),
             info.data.addrs().cloned(),
         ))
     }
 
     fn check_and_remember(&self, target: DeviceId, result: &AddressResult) -> Result<EndpointInfo> {
-        let result = checked(&self.relay_url, target.0, result)?;
+        let result = checked(&self.relay_url, target.public_key(), result)?;
         let info = info(&result, true);
         self.cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(target.0, result, Instant::now());
+            .insert(target.public_key(), result, Instant::now());
         Ok(info)
     }
 
@@ -185,7 +185,7 @@ impl Cache {
 /// [`limits::MAX_DIRECT_ADDRESSES`] dialable direct addresses. An answer for another key is
 /// refused.
 fn checked(relay: &RelayUrl, target: EndpointId, result: &AddressResult) -> Result<AddressResult> {
-    if result.target.0 != target {
+    if result.target.public_key() != target {
         return Err(Error::Channel(format!(
             "the server answered with the addresses of {} instead of {}",
             result.target.short(),
@@ -212,7 +212,7 @@ fn checked(relay: &RelayUrl, target: EndpointId, result: &AddressResult) -> Resu
 
 /// The endpoint information of a checked answer, with or without its direct addresses.
 fn info(result: &AddressResult, direct: bool) -> EndpointInfo {
-    let mut info = EndpointInfo::new(result.target.0);
+    let mut info = EndpointInfo::new(result.target.public_key());
     if direct || result.relay_url.is_none() {
         info = info.with_ip_addrs(result.direct.clone());
     }
@@ -266,7 +266,7 @@ impl AddressLookup for ControlLookup {
             lookup
                 .check_and_remember(target, &result)
                 .map_err(|err| LookupError::from_err(PROVENANCE, err))?;
-            let checked = checked(&lookup.relay_url, target.0, &result)
+            let checked = checked(&lookup.relay_url, target.public_key(), &result)
                 .map_err(|err| LookupError::from_err(PROVENANCE, err))?;
             Ok(Item::new(info(&checked, direct), PROVENANCE, None))
         })))
@@ -371,7 +371,7 @@ mod tests {
         .map(|addr| addr.parse().unwrap())
         .chain(answer(target, "https://relay.example.com/", 20).direct)
         .collect();
-        let checked = checked(&relay(), target.0, &result).unwrap();
+        let checked = checked(&relay(), target.public_key(), &result).unwrap();
         assert_eq!(checked.direct.len(), limits::MAX_DIRECT_ADDRESSES);
         assert!(
             checked.direct.iter().all(is_dialable),
@@ -384,11 +384,11 @@ mod tests {
     fn answers_for_another_key_are_refused() {
         let asked = device_id(1);
         let other = answer(device_id(2), "https://relay.example.com/", 1);
-        assert!(checked(&relay(), asked.0, &other).is_err());
+        assert!(checked(&relay(), asked.public_key(), &other).is_err());
         assert!(
             checked(
                 &relay(),
-                asked.0,
+                asked.public_key(),
                 &answer(asked, "https://relay.example.com/", 1)
             )
             .is_ok()
@@ -400,7 +400,7 @@ mod tests {
         let target = device_id(1);
         let ours = checked(
             &relay(),
-            target.0,
+            target.public_key(),
             &answer(target, "https://relay.example.com", 40),
         )
         .unwrap();
@@ -415,7 +415,8 @@ mod tests {
             "http://relay.example.com/",
             "not a url",
         ] {
-            let result = checked(&relay(), target.0, &answer(target, foreign, 1)).unwrap();
+            let result =
+                checked(&relay(), target.public_key(), &answer(target, foreign, 1)).unwrap();
             assert_eq!(result.relay_url, None, "{foreign}");
             assert_eq!(result.direct.len(), 1);
         }
@@ -428,7 +429,7 @@ mod tests {
         let target = device_id(1);
         let relayed = checked(
             &relay(),
-            target.0,
+            target.public_key(),
             &answer(target, "https://relay.example.com/", 3),
         )
         .unwrap();
@@ -442,7 +443,7 @@ mod tests {
         // An answer without our relay keeps its direct addresses in any case.
         let direct_only = checked(
             &relay(),
-            target.0,
+            target.public_key(),
             &answer(target, "https://evil.example.com/", 2),
         )
         .unwrap();
@@ -455,17 +456,21 @@ mod tests {
         let mut cache = Cache::default();
         let first = device_id(1);
         cache.insert(
-            first.0,
+            first.public_key(),
             answer(first, "https://relay.example.com/", 1),
             start,
         );
-        assert!(cache.get(&first.0, start + CACHE_TTL / 2).is_some());
-        assert!(cache.get(&first.0, start + CACHE_TTL).is_none());
+        assert!(
+            cache
+                .get(&first.public_key(), start + CACHE_TTL / 2)
+                .is_some()
+        );
+        assert!(cache.get(&first.public_key(), start + CACHE_TTL).is_none());
 
         // Expired entries go on the next insert.
         let second = device_id(2);
         cache.insert(
-            second.0,
+            second.public_key(),
             answer(second, "https://relay.example.com/", 1),
             start + CACHE_TTL,
         );

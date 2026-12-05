@@ -8,9 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["iroh"]
+# iroh's keys: `DeviceId` checks the curve point, statements are signed with a `SecretKey` and
+# opened (verified). Clients without iroh (`gono-account`) leave it off: they read IDs as bytes
+# and sign through `Signed::sign_with`.
+iroh = ["dep:iroh-base"]
+
 [dependencies]
 base64.workspace = true
-iroh-base.workspace = true
+iroh-base = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
