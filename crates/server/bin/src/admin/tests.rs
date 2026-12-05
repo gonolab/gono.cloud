@@ -1287,7 +1287,7 @@ async fn admins_revoke_devices_after_a_second_confirmation() {
     let now = db::unix_now();
     let new = NewDevice {
         endpoint_id: EndpointId([7; 32]),
-        product: "input-show".to_owned(),
+        product: "desk-show".to_owned(),
         platform: "macos".to_owned(),
         name: "Alice's Mac".to_owned(),
         version: String::new(),
@@ -1317,7 +1317,7 @@ async fn admins_revoke_devices_after_a_second_confirmation() {
     let csrf = browser.root().await;
     let page = browser.get(&path("/users/alice")).await;
     assert!(page.body.contains("Remote devices"), "{}", page.body);
-    assert!(page.body.contains("Input Show · macOS"), "{}", page.body);
+    assert!(page.body.contains("Desk Show · macOS"), "{}", page.body);
     let hex = device.endpoint_id.to_hex();
     let confirm = browser
         .get(&path(&format!("/users/alice/devices/{hex}/revoke")))

@@ -47,6 +47,7 @@ pub mod login_flows;
 pub mod meta;
 pub mod password;
 pub mod path;
+pub mod products;
 pub mod rescan;
 pub mod s3;
 pub mod sealing;

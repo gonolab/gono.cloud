@@ -130,6 +130,8 @@ impl Dropped {
 struct Conn {
     id: u64,
     tx: mpsc::Sender<Frame>,
+    /// The device's product: it hears its own product's events only.
+    product: String,
     published: Option<Published>,
     /// The device negotiated `pairing`, so it gets the pairing events.
     pairing: bool,
@@ -194,12 +196,15 @@ impl Hub {
             .allow(limit, now)
     }
 
-    /// Registers a connection of `device`, closing an older one of the same device with
-    /// `replaced` (protocol 5.1). `pairing` is whether it negotiated the feature.
+    /// Registers a connection of `device`, a device of `product`, closing an older one of the
+    /// same device with `replaced` (protocol 5.1). `pairing` is whether it negotiated the
+    /// feature.
+    #[allow(clippy::too_many_arguments)]
     pub fn register(
         &self,
         user_id: i64,
         device: EndpointId,
+        product: &str,
         ip: IpAddr,
         now: i64,
         pairing: bool,
@@ -239,6 +244,7 @@ impl Hub {
             Conn {
                 id,
                 tx,
+                product: product.to_owned(),
                 published: None,
                 pairing,
                 dropped: Arc::clone(&dropped),
@@ -305,18 +311,39 @@ impl Hub {
         }
     }
 
-    /// Queues `text` for every connected device of `user_id` except `except`.
-    pub fn broadcast(&self, user_id: i64, text: &str, except: Option<EndpointId>) {
-        self.broadcast_to(user_id, text, except, false);
+    /// Queues `text` for every connected device of `user_id` except `except`: those of
+    /// `product`, or all of them for `None` (what concerns the account).
+    pub fn broadcast(
+        &self,
+        user_id: i64,
+        product: Option<&str>,
+        text: &str,
+        except: Option<EndpointId>,
+    ) {
+        self.broadcast_to(user_id, product, text, except, false);
     }
 
-    /// Queues `text` for every connected device of `user_id` that negotiated `pairing`,
-    /// except `except` (protocol 2.4: the pairing events go only to those).
-    pub fn broadcast_pairing(&self, user_id: i64, text: &str, except: Option<EndpointId>) {
-        self.broadcast_to(user_id, text, except, true);
+    /// Queues `text` for every connected device of `user_id` and `product` that negotiated
+    /// `pairing`, except `except` (protocol 2.4: the pairing events go only to those; pairing
+    /// stays within a product).
+    pub fn broadcast_pairing(
+        &self,
+        user_id: i64,
+        product: &str,
+        text: &str,
+        except: Option<EndpointId>,
+    ) {
+        self.broadcast_to(user_id, Some(product), text, except, true);
     }
 
-    fn broadcast_to(&self, user_id: i64, text: &str, except: Option<EndpointId>, pairing: bool) {
+    fn broadcast_to(
+        &self,
+        user_id: i64,
+        product: Option<&str>,
+        text: &str,
+        except: Option<EndpointId>,
+        pairing: bool,
+    ) {
         let mut accounts = self.lock();
         let Some(account) = accounts.get_mut(&user_id) else {
             return;
@@ -324,7 +351,11 @@ impl Hub {
         let devices: Vec<EndpointId> = account
             .conns
             .iter()
-            .filter(|(device, conn)| Some(**device) != except && (conn.pairing || !pairing))
+            .filter(|(device, conn)| {
+                Some(**device) != except
+                    && (conn.pairing || !pairing)
+                    && product.is_none_or(|product| conn.product == product)
+            })
             .map(|(device, _)| *device)
             .collect();
         for device in devices {
@@ -332,13 +363,19 @@ impl Hub {
         }
     }
 
-    /// Queues the logged event `seq` for every connected device of `user_id`.
-    pub fn broadcast_logged(&self, user_id: i64, seq: i64, text: &str) {
+    /// Queues the logged event `seq` for every connected device of `user_id` of `product`, or
+    /// for all of them for `None` (an event from before 3.1.0).
+    pub fn broadcast_logged(&self, user_id: i64, product: Option<&str>, seq: i64, text: &str) {
         let mut accounts = self.lock();
         let Some(account) = accounts.get_mut(&user_id) else {
             return;
         };
-        let devices: Vec<EndpointId> = account.conns.keys().copied().collect();
+        let devices: Vec<EndpointId> = account
+            .conns
+            .iter()
+            .filter(|(_, conn)| product.is_none_or(|product| conn.product == product))
+            .map(|(device, _)| *device)
+            .collect();
         for device in devices {
             Self::queue(account, device, Frame::Logged(seq, text.to_owned()));
         }
@@ -651,7 +688,15 @@ mod tests {
     }
 
     fn register(hub: &Hub, device: EndpointId, ip: IpAddr, now: i64) -> Registered {
-        hub.register(1, device, ip, now, true, Outgoing::Close(4001, "replaced"))
+        hub.register(
+            1,
+            device,
+            "desk-show",
+            ip,
+            now,
+            true,
+            Outgoing::Close(4001, "replaced"),
+        )
     }
 
     fn grant(at: i64) -> Grant {
@@ -771,9 +816,17 @@ mod tests {
         let hub = Hub::default();
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let mut with = register(&hub, key(1), ip, 0);
-        let mut without = hub.register(1, key(2), ip, 0, false, Outgoing::Close(4001, ""));
-        hub.broadcast_pairing(1, "p", None);
-        hub.broadcast(1, "b", None);
+        let mut without = hub.register(
+            1,
+            key(2),
+            "desk-show",
+            ip,
+            0,
+            false,
+            Outgoing::Close(4001, ""),
+        );
+        hub.broadcast_pairing(1, "desk-show", "p", None);
+        hub.broadcast(1, None, "b", None);
         assert_eq!(
             with.rx.recv().await,
             Some(Frame::Out(Outgoing::Text("p".to_owned())))

@@ -27,6 +27,7 @@ use gono_server_core::{
     db,
     devices::{self, Device, EndpointId, RemoteAccessRefusal, Settings},
     error::Error,
+    products,
 };
 use rand::RngExt as _;
 use serde_json::json;
@@ -193,6 +194,13 @@ impl Connect {
                 ));
             }
         };
+        // The HTTP server refuses the upgrade already; a licence-only device has no channel.
+        if !products::is_remote(&login.device.product) {
+            return Err(fail(
+                ErrorCode::NotPermitted,
+                "the device's product has no remote access",
+            ));
+        }
         let Some(id) = device_id(login.device.endpoint_id) else {
             return Err(fail(ErrorCode::Unavailable, "damaged directory entry"));
         };
@@ -262,6 +270,7 @@ impl Connect {
         let registered = self.hub.register(
             login.user_id,
             key,
+            &device.product,
             login.client_ip,
             now,
             features.iter().any(|feature| feature == features::PAIRING),
@@ -383,14 +392,15 @@ impl Session {
             let message = account_message(state);
             self.connect
                 .hub
-                .broadcast(self.user_id, &message.to_text(), Some(self.key));
+                .broadcast(self.user_id, None, &message.to_text(), Some(self.key));
         }
         let online = self.connect.hub.online(self.user_id);
-        // Signed-out devices are not in the directory that devices see (protocol 9.4).
+        // Signed-out devices are not in the directory that devices see (protocol 9.4), and
+        // each product has a directory of its own.
         let devices: Vec<_> = devices::list(pool, self.user_id)
             .await?
             .iter()
-            .filter(|device| !device.is_signed_out())
+            .filter(|device| !device.is_signed_out() && device.product == self.device.product)
             .filter_map(|device| entry(device, online.contains(&device.endpoint_id)))
             .collect();
         let pair_requests = if self.has(features::PAIRING) {
@@ -398,7 +408,10 @@ impl Session {
                 .hub
                 .requests(self.user_id)
                 .into_iter()
-                .filter(|pending| pending.requester != self.key)
+                .filter(|pending| {
+                    pending.requester != self.key
+                        && pending.requester_entry.product == self.device.product
+                })
                 .map(|pending| pair_requested(&pending))
                 .collect()
         } else {
@@ -407,9 +420,14 @@ impl Session {
         // The cursor first: an event appended after it reaches the device live as well, which
         // is a harmless duplicate; read the other way round, it could be missed.
         let cursor = devices::last_seq(pool).await?;
-        let (events, truncated) =
-            devices::events_since(pool, self.user_id, since.max(0), limits::MAX_WELCOME_EVENTS)
-                .await?;
+        let (events, truncated) = devices::events_since(
+            pool,
+            self.user_id,
+            &self.device.product,
+            since.max(0),
+            limits::MAX_WELCOME_EVENTS,
+        )
+        .await?;
         self.cursor = events.iter().map(|event| event.seq).fold(cursor, i64::max);
         let mut carried = Vec::new();
         let mut bytes = 0;
@@ -462,9 +480,12 @@ impl Session {
     fn announce(&self, online: bool) {
         if let Some(entry) = entry(&self.device, online) {
             let updated = ServerMessage::DeviceUpdated { device: entry };
-            self.connect
-                .hub
-                .broadcast(self.user_id, &updated.to_text(), Some(self.key));
+            self.connect.hub.broadcast(
+                self.user_id,
+                Some(&self.device.product),
+                &updated.to_text(),
+                Some(self.key),
+            );
         }
     }
 
@@ -631,11 +652,26 @@ impl Session {
         }
     }
 
-    /// `not_found` for keys that are not registered devices of this account; the device
-    /// itself.
+    /// The pending pairing request `request_id` of a device of this device's product: requests
+    /// of other products are not this device's to see (protocol 8).
+    fn pending_request(&self, request_id: &str) -> Option<PendingPair> {
+        self.connect
+            .hub
+            .request(self.user_id, request_id)
+            .filter(|pending| pending.requester_entry.product == self.device.product)
+    }
+
+    /// `not_found` for keys that are not registered devices of this account and this device's
+    /// product (each product has its own directory); the device itself.
     async fn account_device(&self, target: DeviceId) -> Result<Device, ErrorCode> {
         match devices::find(&self.connect.pool, EndpointId(*target.as_bytes())).await {
-            Ok(Some(device)) if device.user_id == self.user_id && device.is_active() => Ok(device),
+            Ok(Some(device))
+                if device.user_id == self.user_id
+                    && device.is_active()
+                    && device.product == self.device.product =>
+            {
+                Ok(device)
+            }
             Ok(_) => Err(ErrorCode::NotFound),
             Err(err) => {
                 tracing::warn!(error = %err, "cannot read the device directory");
@@ -948,7 +984,7 @@ impl Session {
             Purpose::Pair => {
                 let pending = request_id
                     .filter(|_| self.has(features::PAIRING))
-                    .and_then(|request_id| self.connect.hub.request(self.user_id, request_id));
+                    .and_then(|request_id| self.pending_request(request_id));
                 if !pending.is_some_and(|pending| pending.requester == device.endpoint_id) {
                     return refused(
                         id,
@@ -1032,8 +1068,10 @@ impl Session {
         let open = report.event == SessionEvent::Started;
         let peer = EndpointId(*report.peer.as_bytes());
         match devices::find(&self.connect.pool, peer).await {
-            Ok(Some(device)) if device.user_id == self.user_id && (device.is_active() || !open) => {
-            }
+            Ok(Some(device))
+                if device.user_id == self.user_id
+                    && device.product == self.device.product
+                    && (device.is_active() || !open) => {}
             Ok(_) => return refused(id, ErrorCode::NotFound, "no such device"),
             Err(err) => {
                 tracing::warn!(error = %err, "cannot read the device directory");
@@ -1160,6 +1198,7 @@ impl Session {
         }
         self.connect.hub.broadcast_pairing(
             self.user_id,
+            &self.device.product,
             &ServerMessage::PairRequested(requested).to_text(),
             Some(self.key),
         );
@@ -1190,7 +1229,7 @@ impl Session {
             return refused(id, ErrorCode::NotPermitted, "pairing was not negotiated");
         }
         self.authorized(id).await?;
-        let Some(pending) = self.connect.hub.request(self.user_id, request_id) else {
+        let Some(pending) = self.pending_request(request_id) else {
             return refused(id, ErrorCode::NotFound, "no such pending request");
         };
         if pending.requester == self.key {
@@ -1266,9 +1305,12 @@ impl Session {
             request_id: request_id.to_owned(),
             outcome: "approved".to_owned(),
         };
-        self.connect
-            .hub
-            .broadcast_pairing(self.user_id, &closed.to_text(), None);
+        self.connect.hub.broadcast_pairing(
+            self.user_id,
+            &self.device.product,
+            &closed.to_text(),
+            None,
+        );
         let introduced: Vec<String> = statement
             .introduced
             .iter()
@@ -1297,7 +1339,7 @@ impl Session {
         request_id: &str,
         now: i64,
     ) -> Result<ServerMessage, ServerMessage> {
-        let Some(pending) = self.connect.hub.request(self.user_id, request_id) else {
+        let Some(pending) = self.pending_request(request_id) else {
             return refused(id, ErrorCode::NotFound, "no such pending request");
         };
         if pending.requester == self.key {
@@ -1337,9 +1379,12 @@ impl Session {
                 request_id: request_id.to_owned(),
                 outcome: outcome.to_owned(),
             };
-            self.connect
-                .hub
-                .broadcast_pairing(self.user_id, &closed.to_text(), None);
+            self.connect.hub.broadcast_pairing(
+                self.user_id,
+                &pending.requester_entry.product,
+                &closed.to_text(),
+                None,
+            );
             self.record(
                 Record::new(self.user_id, kind, Actor::Device)
                     .device(self.key)

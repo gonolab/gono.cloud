@@ -10,7 +10,23 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+**Desk Show devices move from the product `input-show` to `desk-show`** (migration 3, applied
+when the server starts). `input-show` now names Input Show, a licence-only product without
+remote access. Desk Show builds must send `desk-show` before they sign in to this release: a
+build that still sends `input-show` registers as an Input Show device and loses remote access.
+
 ### Added
+
+- **Products and their classes** (`docs/connect-protocol.md` 1.4). The server knows the
+  products devices register as: `desk-show` and `gono-md` are remote-access products, as is any
+  product it does not know; `input-show` is licence-only. A licence-only device registers to
+  an account only to hold the product's licence: registering needs neither the direct
+  connection service nor two-step verification, and the consent page says that the device
+  signs in to the account. Its credential gets no control channel (`GET /gono/v1/ws` answers
+  `403`), no relay and no files, and it can still sign out (`DELETE /gono/v1/device`). Its
+  registration, sign-out and revocation log no events and queue no mini program messages, and
+  the account page and the mini program's device list (`GET /gono/v1/wechat/devices`,
+  `devices/<endpoint_id>`) leave it out.
 
 - **Subscription messages of the WeChat mini program** (`[wechat.templates]`, none by default).
   The server tells the WeChat bound to an account that a device was added (`device_added`), that
@@ -26,6 +42,17 @@ compatible within a major version: released clients keep working with newer serv
   access token (`getStableAccessToken`), forgets the count when WeChat says none is left (43101),
   and drops what it could not send within an hour. Times are China Standard Time. The database
   gains `mp_subscriptions` and `mp_messages` (migration 2, applied when the server starts).
+
+### Changed
+
+- **Each remote-access product has a directory of its own** in an account. A device sees,
+  connects to, looks up and pairs with the devices of its own product only, and hears only of
+  their additions, revocations, approvals, presence and pairing requests; another product's
+  device is `not_found`. Events logged before this release reach every device of the account.
+  Logged events (`device_events`) gain the product of the device they are about.
+- **Device caps per product.** The remote-access products of an account share the cap of 50
+  registered devices; each licence-only product has a cap of 50 of its own. A device that
+  registers again as another product moves to that product, if its cap has room.
 
 ## [3.0.0] - 2026-11-26
 

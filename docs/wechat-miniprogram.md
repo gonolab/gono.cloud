@@ -334,8 +334,8 @@ The devices of the session's account. `Authorization: Bearer <session>`.
       "endpoint_id": "3f6a91c47e20d6f8…",
       "short_id": "3F6A-91C4-7E20-D6F8",
       "name": "Home PC",
-      "product": "input-show",
-      "product_name": "Input Show",
+      "product": "desk-show",
+      "product_name": "方片远程",
       "platform": "windows",
       "platform_name": "Windows",
       "version": "1.4.0",
@@ -356,14 +356,18 @@ The devices of the session's account. `Authorization: Bearer <session>`.
 - It lists what the account page lists, in its order: the active devices, the signed-out ones
   (`state: "signed_out"`, since `signed_out_at`) and the revoked ones (`state: "revoked"`, since
   `revoked_at`), which stay as tombstones.
+- Only devices of remote-access products ([connect-protocol.md](connect-protocol.md) 1.4):
+  Desk Show and gono.md. A device of a licence-only product (Input Show) only holds the
+  product's licence on the account; it is not listed here, and that product's own page shows
+  it.
 - The entry is the directory entry of the remote access protocol
   ([connect-protocol.md](connect-protocol.md) 6.1) without `services`, plus `short_id` (what pages
   show of the 64 hex digits of `endpoint_id`), and `product_name` and `platform_name`, the
   readable names of the slugs `product` and `platform`: show those, so the mini program needs no
   list of products. `online` is whether the device has its control connection now;
   `last_seen_at` is `null` for a device that never connected (从未连接).
-- `limit` is how many registered devices an account may have; signed-out and revoked ones do
-  not count.
+- `limit` is how many registered devices of the remote-access products an account may have, all
+  together; signed-out and revoked ones do not count.
 - Addresses never appear.
 - Without remote access on this server (`offered.direct` is `false`) the list is empty, as on the
   account page.
@@ -395,8 +399,9 @@ One device of the session's account, by the 64 hex digits of its `endpoint_id`.
   `devices`. It is empty for a device that approved none.
 - A revoked device is shown too (`state: "revoked"`, `revoked_at`): the page then offers nothing.
 - `not_found` for a device of another account, one that does not exist, an ID that is not 64
-  lower-case hex digits, and on a server without remote access: the answer never tells whether
-  another account's device exists. Otherwise the errors of `account`.
+  lower-case hex digits, a device of a licence-only product (which this page does not show),
+  and on a server without remote access: the answer never tells whether another account's
+  device exists. Otherwise the errors of `account`.
 
 ### Actions on the account
 
@@ -509,8 +514,8 @@ With `[wechat.templates]` the server sends one-time subscription messages
 
 | Message | Sent when | Values | Opens |
 |---|---|---|---|
-| `device_added` | A device registers for remote access, or registers again after it signed out. | The device's name, its system, the time. | `pages/device/device?id=<endpoint_id>` |
-| `device_revoked` | Devices of the account are revoked: one message for those revoked together. | The device's name (`<name> 等 3 台` for several), who revoked (账户页, 小程序, 管理员, 命令行), the time. | The device's page, or `pages/devices/devices` for several |
+| `device_added` | A device of a remote-access product registers, or registers again after it signed out. | The device's name, its system, the time. | `pages/device/device?id=<endpoint_id>` |
+| `device_revoked` | Devices of remote-access products of the account are revoked: one message for those revoked together. | The device's name (`<name> 等 3 台` for several), who revoked (账户页, 小程序, 管理员, 命令行), the time. | The device's page, or `pages/devices/devices` for several |
 | `services_enabled` | An administrator turns services of the account on (admin UI or CLI). | The services turned on (网页文件、WebDAV, ...), the time. | `pages/home/home` |
 
 Each acceptance of a template lets the server send one message of it, at any later time.

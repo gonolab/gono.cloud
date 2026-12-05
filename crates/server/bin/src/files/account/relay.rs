@@ -50,7 +50,7 @@ pub struct RelayView {
 pub struct ConnectedRow {
     pub name: String,
     pub short: String,
-    /// "Input Show · Windows".
+    /// "Desk Show · Windows".
     pub what: String,
     /// Its control channel is open.
     pub control: bool,
@@ -107,7 +107,7 @@ pub(super) async fn view(
                     short: key.short(),
                     what: format!(
                         "{} · {}",
-                        crate::login_flow::product_name(&device.product),
+                        crate::login_flow::product_name(&device.product, t.lang()),
                         crate::login_flow::platform_name(&device.platform)
                     ),
                     control: *control,

@@ -90,7 +90,7 @@ use gono_server_core::{
     audit::{self, Actor},
     db,
     devices::{self, Device, EndpointId, RevokedBy},
-    password,
+    password, products,
     services::Service,
     two_factor::{self, TurnedOff},
     users, web_sessions,
@@ -283,7 +283,7 @@ pub struct RemoteRow {
     /// Endpoint ID, 64 hex digits (the URLs of its actions).
     pub hex: String,
     pub name: String,
-    /// "Input Show · Windows".
+    /// "Desk Show · Windows".
     pub what: String,
     pub short: String,
     /// "Online", "Last seen …", "Revoked …".
@@ -1216,18 +1216,27 @@ async fn remote_rows(
     let Some(connect) = &state.connect else {
         return Ok(None);
     };
-    let listed = connect.devices_with_presence(visitor.user.user_id).await?;
+    // The devices of the remote products: a licence-only product's devices have no remote
+    // access to manage.
+    let listed: Vec<(Device, bool)> = connect
+        .devices_with_presence(visitor.user.user_id)
+        .await?
+        .into_iter()
+        .filter(|(device, _)| products::is_remote(&device.product))
+        .collect();
     let applied = devices::applied(&state.db, visitor.user.user_id).await?;
     let rows = listed
         .iter()
         .map(|(device, online)| {
             let applied = device.revoked_at.map(|revoked_at| {
-                // The devices that existed when it was revoked and have not applied it.
+                // The devices of its product (the only ones that hear of it) that existed when
+                // it was revoked and have not applied it.
                 let pending: Vec<&str> = listed
                     .iter()
                     .map(|(other, _)| other)
                     .filter(|other| {
                         other.id != device.id
+                            && other.product == device.product
                             && other.is_active()
                             && other.registered_at <= revoked_at
                             && !applied.contains(&(device.id, other.id))
@@ -1281,7 +1290,7 @@ fn remote_row(
         name: device.name.clone(),
         what: format!(
             "{} · {}",
-            crate::login_flow::product_name(&device.product),
+            crate::login_flow::product_name(&device.product, t.lang()),
             crate::login_flow::platform_name(&device.platform)
         ),
         short: device.endpoint_id.short(),
@@ -1326,7 +1335,11 @@ async fn own_device(
     let not_found = || Box::new(super::not_found(visitor));
     let key = EndpointId::parse(hex).ok_or_else(not_found)?;
     match devices::find(&state.db, key).await {
-        Ok(Some(device)) if device.user_id == visitor.user.user_id && !device.is_revoked() => {
+        Ok(Some(device))
+            if device.user_id == visitor.user.user_id
+                && !device.is_revoked()
+                && (action == DeviceAction::Revoke || products::is_remote(&device.product)) =>
+        {
             Ok(device)
         }
         Ok(_) => Err(not_found()),

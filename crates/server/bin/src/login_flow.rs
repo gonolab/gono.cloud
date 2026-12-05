@@ -26,7 +26,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use gono_server_core::{db, devices, login_flows, services::Service, two_factor};
+use gono_server_core::{db, devices, login_flows, products, services::Service, two_factor};
 use gono_server_nextcloud::login_flow;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -194,7 +194,7 @@ struct ConsentPage<'a> {
     /// "Not `<account>`?"
     not_you: String,
     csrf: &'a str,
-    /// For a device registering for remote access.
+    /// For a registering device.
     device: Option<DeviceFacts>,
 }
 
@@ -203,26 +203,26 @@ struct DeviceFacts {
     product: String,
     platform: String,
     short_id: String,
+    /// Of a remote-access product; a licence-only one only signs in to the account.
+    remote: bool,
 }
 
 impl DeviceFacts {
-    fn of(flow: &login_flows::Flow) -> Option<Self> {
+    fn of(flow: &login_flows::Flow, lang: Lang) -> Option<Self> {
         let device = flow.device.as_ref()?;
         Some(Self {
-            product: product_name(&device.product),
+            product: product_name(&device.product, lang),
             platform: platform_name(&device.platform),
             short_id: device.endpoint_id.short(),
+            remote: device.is_remote(),
         })
     }
 }
 
-/// A readable name of a product slug.
-pub(crate) fn product_name(slug: &str) -> String {
-    match slug {
-        "input-show" => "Input Show".to_owned(),
-        "gono-md" => "gono.md".to_owned(),
-        other => other.to_owned(),
-    }
+/// A readable name of a product slug, in the page's language
+/// ([`gono_server_core::products`]).
+pub(crate) fn product_name(slug: &str, lang: Lang) -> String {
+    products::name(slug, lang == Lang::Zh)
 }
 
 /// A readable name of a platform slug.
@@ -315,6 +315,7 @@ fn consent_page(
     let csrf = state.web.session_csrf(token);
     let chrome = Chrome::for_request(headers);
     let not_you = fill(chrome.t.not_you, &[&account]);
+    let device = DeviceFacts::of(flow, chrome.t.lang());
     web::render(
         StatusCode::OK,
         &ConsentPage {
@@ -323,7 +324,7 @@ fn consent_page(
             account,
             not_you,
             csrf: &csrf,
-            device: DeviceFacts::of(flow),
+            device,
         },
     )
 }
@@ -360,19 +361,22 @@ async fn direct_refusal(state: &AppState, headers: &HeaderMap, flow_id: i64) -> 
     .respond(StatusCode::FORBIDDEN)
 }
 
-/// Why a device registration cannot be granted to `user_id` (`docs/connect-protocol.md`,
-/// 4.2): the account has no two-step verification while the server requires it
-/// (`connect.require_two_factor`), or holds the most devices already.
+/// Why the registration of `device` cannot be granted to `user_id`
+/// (`docs/connect-protocol.md`, 4.2): for a remote product, the account has no two-step
+/// verification while the server requires it (`connect.require_two_factor`); or the account
+/// holds the most devices already that count against the product's cap.
 async fn device_refusal(
     state: &AppState,
     headers: &HeaderMap,
     user_id: i64,
+    device: &login_flows::FlowDevice,
     page: &str,
 ) -> Option<Response> {
     let checked = async {
-        let two_factor_ok = !state.remote_access_needs_two_factor()
+        let two_factor_ok = !device.is_remote()
+            || !state.remote_access_needs_two_factor()
             || two_factor::is_enrolled(&state.db, user_id).await?;
-        let devices = devices::count_active(&state.db, user_id).await?;
+        let devices = devices::count_active(&state.db, user_id, &device.product).await?;
         Ok::<_, gono_server_core::Error>((two_factor_ok, devices))
     }
     .await;
@@ -396,7 +400,7 @@ async fn device_refusal(
             }
             Some(message.respond(StatusCode::FORBIDDEN))
         }
-        Ok((true, count)) if count >= devices::MAX_DEVICES_PER_ACCOUNT => Some(
+        Ok((true, count)) if count >= devices::device_cap(&device.product) => Some(
             Message::new(
                 chrome,
                 t.too_many_devices,
@@ -451,7 +455,10 @@ pub async fn page(
         Some((user, _)) if flow.device.is_none() && !user.services.has(Service::Webdav) => {
             webdav_refusal(&headers)
         }
-        Some((user, _)) if flow.device.is_some() && !user.services.has(Service::Direct) => {
+        // A licence-only product needs no service of the account.
+        Some((user, _))
+            if flow.registers_remote_device() && !user.services.has(Service::Direct) =>
+        {
             direct_refusal(&state, &headers, flow.id).await
         }
         Some(session) => consent_page(&state, &headers, &flow, &session),
@@ -554,12 +561,16 @@ pub async fn submit(
     if form.action == "grant" && flow.device.is_none() && !user.services.has(Service::Webdav) {
         return webdav_refusal(&headers);
     }
-    if form.action == "grant" && flow.device.is_some() && !user.services.has(Service::Direct) {
+    if form.action == "grant"
+        && flow.registers_remote_device()
+        && !user.services.has(Service::Direct)
+    {
         return direct_refusal(&state, &headers, flow.id).await;
     }
     if form.action == "grant"
-        && flow.device.is_some()
-        && let Some(refusal) = device_refusal(&state, &headers, user.user_id, uri.path()).await
+        && let Some(device) = &flow.device
+        && let Some(refusal) =
+            device_refusal(&state, &headers, user.user_id, device, uri.path()).await
     {
         return refusal;
     }

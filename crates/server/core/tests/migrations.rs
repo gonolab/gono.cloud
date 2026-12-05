@@ -11,7 +11,7 @@ use gono_server_core::{
     Error, Username,
     config::DbConfig,
     db::{self, Backend, Flag, MYSQL_MIGRATOR, OpenMode, Pool, SQLITE_MIGRATOR, Text},
-    meta, password, users,
+    devices, meta, password, users,
 };
 use secrecy::SecretString;
 use sqlx::Row as _;
@@ -33,6 +33,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         2,
         "c217d39ddcbbffbab390ceea69b41fe63b84632fe9e18813586af3ab0e7bdcbe93818cac8f9dad375ec3e447ef1a1c3f",
     ),
+    (
+        3,
+        "455085f00b753af390e83ae0a2d84b339d1f76e41c8f00f39ffc745bfe1d7519236f88dbab18dd111559ebe7b8203e29",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -42,6 +46,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
         2,
         "5994370cbcab94af2cbdc6b132866d79a3bf60980a44ef604dc52f9711321bf8a8d61d952c29bdcf67d18de681a4e8c4",
+    ),
+    (
+        3,
+        "6c7647f86aef8d1641a046012519d1bbd70f7a741cb6d8994da53a437301c8fd0ff61d34f8d26038ebd3355f887af920",
     ),
 ];
 
@@ -174,6 +182,77 @@ async fn migrations_apply_to_an_empty_database() {
         .map(|m| (m.version, 1))
         .collect();
     assert_eq!(applied, expected);
+}
+
+/// Migration 3 (3.1.0): Desk Show's devices and registrations, which were `input-show`'s until
+/// Input Show took the slug, become `desk-show`'s; events logged before it are heard by the
+/// devices of every product.
+#[tokio::test]
+async fn migration_3_moves_desk_show_off_input_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrator(Backend::of(&pool))
+        .run_to(2, &pool)
+        .await
+        .unwrap();
+    let alice = insert_user(&pool, "alice").await;
+    for (id, product) in [(1_u8, "input-show"), (2, "gono-md")] {
+        sqlx::query(
+            // Signed out, which spares an app password.
+            "INSERT INTO devices (id, user_id, endpoint_id, product, platform, name, \
+             registered_at, left_at) VALUES (?, ?, ?, ?, 'windows', 'PC', 0, 0)",
+        )
+        .bind(i64::from(id))
+        .bind(alice)
+        .bind(vec![id; 32])
+        .bind(product)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO login_flows (id, poll_token_hash, login_token_hash, client_name, \
+         created_at, expires_at, device_endpoint_id, device_product, device_challenge) \
+         VALUES (1, ?, ?, 'PC', 0, 600, ?, 'input-show', ?)",
+    )
+    .bind(vec![1_u8; 32])
+    .bind(vec![2_u8; 32])
+    .bind(vec![3_u8; 32])
+    .bind(vec![4_u8; 32])
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO device_events (seq, user_id, kind, body, created_at) \
+         VALUES (1, ?, 'device.added', '{}', 0)",
+    )
+    .bind(alice)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    db::migrate(&pool).await.unwrap();
+    let products: Vec<Text> = sqlx::query_scalar("SELECT product FROM devices ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let products: Vec<&str> = products.iter().map(|product| &**product).collect();
+    assert_eq!(products, ["desk-show", "gono-md"]);
+    let flow: Text = sqlx::query_scalar("SELECT device_product FROM login_flows")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(&*flow, "desk-show");
+    for product in ["desk-show", "gono-md"] {
+        let (events, _) = devices::events_since(&pool, alice, product, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1, "{product}");
+        assert_eq!(events[0].product, None);
+    }
 }
 
 #[tokio::test]

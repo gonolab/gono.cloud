@@ -170,7 +170,7 @@ pub struct RelayDeviceRow {
     /// Its name, or "Not registered".
     pub name: String,
     pub short: String,
-    /// "Input Show · Windows", empty when not registered.
+    /// "Desk Show · Windows", empty when not registered.
     pub what: String,
     /// The account's username, when registered.
     pub account: Option<String>,
@@ -374,7 +374,7 @@ pub struct RemoteDeviceRow {
     /// Endpoint ID, 64 hex digits.
     pub hex: String,
     pub name: String,
-    /// "Input Show · Windows".
+    /// "Desk Show · Windows".
     pub what: String,
     pub short: String,
     /// "Online", "Last seen …", "Revoked …".

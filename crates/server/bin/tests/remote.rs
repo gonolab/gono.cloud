@@ -135,7 +135,7 @@ async fn register(
             &discovery,
             key,
             &DeviceInfo {
-                product: "input-show".to_owned(),
+                product: "desk-show".to_owned(),
                 platform: "linux".to_owned(),
                 name: name.to_owned(),
                 version: "1.0.0".to_owned(),
@@ -405,7 +405,7 @@ async fn a_phone_app_learns_whether_it_may_sign_in_with_wechat() {
             &discovery,
             &SecretKey::from_bytes(&[21; 32]),
             &DeviceInfo {
-                product: "input-show".to_owned(),
+                product: "desk-show".to_owned(),
                 platform: "android".to_owned(),
                 name: "Phone".to_owned(),
                 version: "1.0.0".to_owned(),
@@ -467,7 +467,7 @@ async fn a_device_hears_that_its_account_may_not_use_direct_connections() {
             &discovery,
             &key,
             &DeviceInfo {
-                product: "input-show".to_owned(),
+                product: "desk-show".to_owned(),
                 platform: "linux".to_owned(),
                 name: "Home PC".to_owned(),
                 version: "1.0.0".to_owned(),

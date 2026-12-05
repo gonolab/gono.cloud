@@ -382,8 +382,12 @@ impl Connect {
             endpoint_id: id,
             at: now,
         };
-        self.hub
-            .broadcast(left.user_id, &removed.to_text(), Some(left.endpoint_id));
+        self.hub.broadcast(
+            left.user_id,
+            Some(&left.product),
+            &removed.to_text(),
+            Some(left.endpoint_id),
+        );
         self.close_requests_of(left.user_id, left.endpoint_id, "withdrawn");
         self.hub.send(
             left.user_id,
@@ -425,7 +429,12 @@ impl Connect {
                 request_id: pending.request_id,
                 outcome: outcome.to_owned(),
             };
-            self.hub.broadcast_pairing(user_id, &closed.to_text(), None);
+            self.hub.broadcast_pairing(
+                user_id,
+                &pending.requester_entry.product,
+                &closed.to_text(),
+                None,
+            );
         }
     }
 
@@ -489,8 +498,12 @@ impl Connect {
                 if let ServerMessage::DeviceRevoked { endpoint_id, .. } = &message {
                     revoked.push((event.user_id, EndpointId(*endpoint_id.as_bytes())));
                 }
-                self.hub
-                    .broadcast_logged(event.user_id, event.seq, &message.to_text());
+                self.hub.broadcast_logged(
+                    event.user_id,
+                    event.product.as_deref(),
+                    event.seq,
+                    &message.to_text(),
+                );
             }
             for (user_id, key) in &revoked {
                 self.hub.send(
@@ -553,8 +566,12 @@ impl Connect {
             };
             let state = session::announced(access);
             if self.hub.set_remote_access(user_id, state) {
-                self.hub
-                    .broadcast(user_id, &session::account_message(state).to_text(), None);
+                self.hub.broadcast(
+                    user_id,
+                    None,
+                    &session::account_message(state).to_text(),
+                    None,
+                );
             }
         }
     }
@@ -566,7 +583,12 @@ impl Connect {
                 request_id: pending.request_id.clone(),
                 outcome: "expired".to_owned(),
             };
-            self.hub.broadcast_pairing(user_id, &closed.to_text(), None);
+            self.hub.broadcast_pairing(
+                user_id,
+                &pending.requester_entry.product,
+                &closed.to_text(),
+                None,
+            );
             let record = Record::new(user_id, "pair.expired", Actor::Server)
                 .device(pending.requester)
                 .details(json!({ "request_id": pending.request_id }));

@@ -54,11 +54,12 @@ It does not cover:
 
 | Term | Meaning |
 |---|---|
-| Device | One installation of a product (Input Show, later gono.md) with its own Ed25519 key |
-| Endpoint ID | The device's Ed25519 public key: the device ID in Input Show and the `EndpointId` in iroh (plan D4) |
-| Short ID | The first 8 bytes of the endpoint ID in upper-case hex, grouped in fours: `AB12-CD34-EF56-7890`. This is the form Input Show shows to people |
+| Device | One installation of a product (Desk Show, gono.md, Input Show; 1.4) with its own Ed25519 key |
+| Endpoint ID | The device's Ed25519 public key: the device ID in Desk Show and the `EndpointId` in iroh (plan D4) |
+| Short ID | The first 8 bytes of the endpoint ID in upper-case hex, grouped in fours: `AB12-CD34-EF56-7890`. This is the form Desk Show shows to people |
 | Account | A gono-cloud user. Every device belongs to exactly one account |
-| Directory | The server's list of the devices of each account (6) |
+| Product | What a device registers as (`product`, 4.1). Its class decides what the device reaches (1.4) |
+| Directory | The server's list of the devices of each account and remote product (6) |
 | Remote access available | The account is enabled and, when the server requires it (`connect.require_two_factor`, 13.1), has two-step verification enrolled |
 | Trust list | A device's local list of the peers it accepts, each with how it was added (8.1) |
 | Direct pairing | A trust-list entry added by the 6-digit comparison code, on the LAN or over a remote connection, or in person by QR or invite code |
@@ -75,6 +76,55 @@ It does not cover:
     │
     └──── iroh: direct, or through the relay; TLS 1.3 end to end ────▶ device B
 ```
+
+### 1.4 Products
+
+Every device registers as a product (`product`, 4.1). The server knows the class of each
+product, which decides what its devices reach. The table is part of the server
+(`crates/server/core/src/products.rs`) and changes only with a release.
+
+| Product | Class | Notes |
+|---|---|---|
+| `desk-show` | remote | Desk Show. It registered as `input-show` until server 3.1.0 |
+| `gono-md` | remote | gono.md |
+| `input-show` | licence-only | Input Show, since server 3.1.0 |
+| any other | remote | As every product was before 3.1.0 |
+
+**Remote products** use this whole protocol: the control channel, the relay, `connect`,
+`lookup` and pairing. Each remote product has a directory of its own in each account. A device
+sees, reaches, looks up and pairs with the devices of its own product only, and hears only of
+their events (5.6, 6.2). So one product's device never lands in another product's trust list,
+and the services (ALPNs) of one product mean nothing to another's devices.
+
+**Licence-only products** register a device to an account only to hold the product's licence
+there:
+- Registering needs neither the account's direct connection service nor two-step verification
+  (4.2, 4.3). The consent page says that the device signs in to the account, not that it
+  reaches other devices.
+- The credential reaches no control channel (`GET /gono/v1/ws` answers `403`, 5.1), no relay
+  (11.1), and no files. It can sign the device out (`DELETE /gono/v1/device`, 9.4).
+- The device is in no directory. Registering, signing out and revoking it append no events,
+  send no `device.*` messages, and queue no WeChat mini program messages.
+- The account page and the mini program's device list (`docs/wechat-miniprogram.md`) leave
+  these devices out; the product's own pages show them.
+
+**Device caps** (15). The remote products of an account share one cap of 50 devices; each
+licence-only product has a cap of 50 of its own.
+
+**Registering as another product.** A device that registers again (4.4) with another
+`product` moves to that product: its cap, its directory and its class. The move is refused
+with `too_many_devices` when the new product's cap is full, and the device stays what it was.
+Moving into a remote product appends `device.added` for that product's devices. The devices of
+the product it left drop it from their view at their next `welcome`; its control connection
+ends at the next check (5.4), because registering again replaced its credential.
+
+**The rename in 3.1.0.** Desk Show was called Input Show, and some names on the wire keep the
+old name (the service `inputshow/1`, `inputshow-config`). Server 3.1.0 gives the slug
+`input-show` to Input Show, a licence-only product. Its migration 3 renames every device and
+pending registration of `input-show` to `desk-show`; events logged before it carry no product
+and are heard by the devices of every product. A Desk Show build that still sends `input-show`
+after that registers as an Input Show device and has no remote access, so Desk Show builds must
+send `desk-show` before they sign in to a server that runs 3.1.0.
 
 ---
 
@@ -93,7 +143,7 @@ The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 | Relay URL | An iroh `RelayUrl` as a string, for example `https://relay.example.com/` |
 | Direct address | `ip:port`, with IPv6 in brackets: `192.0.2.10:51820`, `[2001:db8::1]:51820` |
 | Names | UTF-8, trimmed, 1–64 characters; no control characters, no bidirectional controls (U+202A–U+202E, U+2066–U+2069), and no invisible characters (U+00AD, U+034F, U+061C, U+115F, U+1160, U+17B4, U+17B5, U+180B–U+180F, U+200B–U+200F, U+2028, U+2029, U+2060–U+206F, U+3164, U+FE00–U+FE0F, U+FEFF, U+FFA0, U+FFF0–U+FFFB, U+E0000–U+E0FFF). Names are self-asserted: every prompt and notice that shows another device's name shows its short ID next to it. A name inside a statement (8.3, 8.4) is checked as it is: statements travel unchanged, so white space at its edges is refused rather than trimmed |
-| `product` | `[a-z0-9-]{1,32}`: `input-show`, later `gono-md`, … |
+| `product` | `[a-z0-9-]{1,32}`: `desk-show`, `gono-md`, `input-show`, … (1.4) |
 | `platform` | `[a-z0-9-]{1,32}`: `macos`, `windows`, `linux`, `harmonyos`, `ios`, `android`, … `product` and `platform` are checked inside statements too, where approvers show them next to the name |
 | Service | An ALPN as a string, for example `inputshow/1` |
 
@@ -228,7 +278,7 @@ Login Flow v2 starts.
 ```json
 {
   "endpoint_id": "3f6a…c210",
-  "product": "input-show",
+  "product": "desk-show",
   "platform": "windows",
   "name": "Home PC",
   "version": "1.0.0"
@@ -268,15 +318,21 @@ The consent page for a device:
 - names the product, the platform and the name the device reported;
 - shows its short ID;
 - says: "Continue only if you started this on that device and it shows this ID."
-- states what the device gets: "reach your other devices remotely and be reached by them". It
-  does not get file access (4.5).
+- states what the device gets: "reach your other devices remotely and be reached by them",
+  or for a licence-only product (1.4) only that it signs in to the account. It does not get
+  file access (4.5).
 
 Rules:
 - **Two-step verification.** When the server requires it (13.1), the page grants a device
-  only to an account that has two-step verification enrolled. An account without it is first
-  led through enrolment (13.2), and then comes back to the consent page. When it is not
-  required, the page grants the device without it.
-- **Device limit.** The page refuses when the account already has 50 unrevoked devices (15).
+  of a remote product only to an account that has two-step verification enrolled. An account
+  without it is first led through enrolment (13.2), and then comes back to the consent page.
+  When it is not required, or the product is licence-only (1.4), the page grants the device
+  without it.
+- **Direct connection service.** A device of a remote product needs it on the account (10); a
+  licence-only one does not.
+- **Device limit.** The page refuses when the account already has as many registered devices
+  as the product's cap allows: 50 of the remote products together, or 50 of one licence-only
+  product (1.4, 15).
 - **No early answers.** Nothing on the page reveals whether the endpoint ID is registered
   anywhere. That is decided only when the flow completes (4.4), after the user has granted
   access.
@@ -311,10 +367,10 @@ Rules:
 | `200` | see below | Registered |
 | `400` | `{"error":"bad_proof"}` | The proof is invalid. The flow stays usable until it expires |
 | `404` | `{"error":"not_found"}` | The flow is unknown, expired, used already, or the user denied it |
-| `404` | `{"error":"service_not_enabled"}` | The account that was to grant it may not use direct connections (services per account, 10): the consent page refused it, or the account lost the service before this poll. The flow is used up; the device says that remote access is not enabled for the account and that an administrator turns it on |
+| `404` | `{"error":"service_not_enabled"}` | The device is of a remote product (1.4), and the account that was to grant it may not use direct connections (services per account, 10): the consent page refused it, or the account lost the service before this poll. The flow is used up; the device says that remote access is not enabled for the account and that an administrator turns it on |
 | `409` | `{"error":"endpoint_taken"}` | The endpoint ID belongs to another account on this server. The flow is used up |
 | `409` | `{"error":"endpoint_revoked"}` | The endpoint ID was revoked (9). The device needs a new key. The flow is used up |
-| `409` | `{"error":"too_many_devices"}` | The account reached its device limit (15) since the consent. The flow is used up |
+| `409` | `{"error":"too_many_devices"}` | The account reached the device cap of the product (1.4, 15) since the consent. The flow is used up |
 
 **The proof** is checked only once the user has granted the flow. The server checks:
 - that `server` is its own origin;
@@ -327,7 +383,7 @@ device signs the origin it is talking to.
 **When the proof holds**, one transaction:
 - creates the device's app password (with no file access, 4.5) and its directory entry;
 - records `device.registered` in the audit log (12);
-- appends a `device.added` event to the account's event log (5.6).
+- for a remote product, appends a `device.added` event to the account's event log (5.6).
 
 The answer:
 
@@ -357,7 +413,7 @@ The endpoint ID decides what happens:
 | Its state | Outcome |
 |---|---|
 | Not registered | A new directory entry |
-| Registered to this account, not revoked | The same entry. Name, platform and version are updated, the old app password is deleted and a new one is issued, and the pairing window opens again (8.6). No `device.added` event. Audit: `device.reregistered` |
+| Registered to this account, not revoked | The same entry. Name, platform and version are updated, the old app password is deleted and a new one is issued, and the pairing window opens again (8.6). No `device.added` event, unless the device moves into another remote product (1.4). Audit: `device.reregistered` |
 | Registered to another account | `409 endpoint_taken` |
 | Revoked | `409 endpoint_revoked`. A revoked key never comes back (9.1) |
 
@@ -366,7 +422,7 @@ The endpoint ID decides what happens:
 - **App password.** A device's app password has no file scopes, so it reaches no files over
   WebDAV.
 - **Its two uses:**
-  - the control channel (5);
+  - the control channel (5), for a device of a remote product (1.4);
   - `DELETE /gono/v1/device`, which signs the device out (9.4).
 - **One for one.** Each directory entry has exactly one app password and each such app
   password has exactly one entry.
@@ -420,12 +476,12 @@ the mini program's calls.
 | `400` | `{"error":"code_invalid"}` | WeChat refused the code: used, expired, or of another AppID |
 | `403` | `{"error":"not_permitted"}` | The AppID is not one the server takes |
 | `403` | `{"error":"risky_user"}` | WeChat refuses this user as risky |
-| `403` | `{"error":"service_not_enabled"}` | The account may not use direct connections (10) |
-| `403` | `{"error":"two_factor_required"}` | The server requires two-step verification (13.1) and the account has none. The app says to turn it on on the account page; the WeChat login does not count as the second step |
+| `403` | `{"error":"service_not_enabled"}` | The device is of a remote product (1.4), and the account may not use direct connections (10) |
+| `403` | `{"error":"two_factor_required"}` | The device is of a remote product, the server requires two-step verification (13.1) and the account has none. The app says to turn it on on the account page; the WeChat login does not count as the second step |
 | `403` | `{"error":"account_disabled"}` | The account is disabled |
 | `404` | `{"error":"not_found"}` | The registration is unknown, expired, used or granted, or the server takes no WeChat login |
 | `409` | `{"error":"deletion_pending","until":1763800000}` | The account waits for its deletion |
-| `409` | `{"error":"too_many_devices"}` | The account reached its device limit (15) |
+| `409` | `{"error":"too_many_devices"}` | The account reached the device cap of the product (1.4, 15) |
 | `429` | `{"error":"rate_limited"}` | With `Retry-After` |
 | `503` | `{"error":"unavailable"}` | WeChat could not be reached or failed, or reported no unionid (the Open Platform setup is incomplete) |
 
@@ -451,7 +507,7 @@ app_password)`.
 |---|---|---|
 | `101` | Connected | — |
 | `401` | Credentials unknown or expired | Stop, and show "signed out". Keep the key |
-| `403` | The app password is not a device's | Stop |
+| `403` | The app password is not a device's, or the device's product is licence-only (1.4) | Stop |
 | `404` | Remote connectivity is off | Retry after an hour |
 | `429` | Too many failures from this address | Retry after `Retry-After` |
 | `503` | The server cannot check credentials now | Retry with backoff. This is never "signed out" |
@@ -683,6 +739,9 @@ Some events must reach devices that are offline when they happen. These are:
 - They go into the event log, in the same transaction as the change, numbered by a sequence
   number `seq` that only grows. It is one sequence for the whole server, so a device sees gaps
   where other accounts' events are.
+- Each event is about a device of one product, and only the devices of that product get it
+  (1.4); they see gaps where other products' events are. Events logged before server 3.1.0
+  have no product and reach every device of the account.
 - A device sends the last `seq` it has processed in `hello.since`, and with `ack {"seq": n}`
   as it goes.
 - The retained events after `since` are due, at most 1000 of them; when more are due, the
@@ -717,7 +776,7 @@ ones still valid. The device then:
 {
   "endpoint_id": "3f6a…c210",
   "name": "Home PC",
-  "product": "input-show",
+  "product": "desk-show",
   "platform": "windows",
   "version": "1.0.0",
   "registered_at": 1763100000,
@@ -745,9 +804,10 @@ ones still valid. The device then:
 
 ### 6.2 Who sees what
 
-Every device of an account sees every directory entry of that account, its own included, and
-nothing of other accounts. Signed-out entries (9.4) are left out until the device registers
-again.
+Every device of an account sees every directory entry of that account and its product, its
+own included, and nothing of other accounts or other products (1.4). Signed-out entries (9.4)
+are left out until the device registers again. Devices of licence-only products have no
+directory and are in none.
 
 | Event | When | Fields |
 |---|---|---|
@@ -1039,7 +1099,7 @@ The steps:
     "endpoint_id": "3f6a…c210",
     "name": "Work PC",
     "platform": "windows",
-    "product": "input-show"
+    "product": "desk-show"
   },
   "nonce": "<base64url, 32 random bytes>",
   "issued_at": 1763200100
@@ -1063,7 +1123,7 @@ The steps:
     "endpoint_id": "3f6a…c210",
     "name": "Work PC",
     "platform": "windows",
-    "product": "input-show"
+    "product": "desk-show"
   },
   "request_nonce": "<the nonce of the pair-request statement>",
   "method": "remote-sas",
@@ -1141,6 +1201,9 @@ and fails as well.
 
 ### 8.6 Server rules and limits
 
+Pairing stays within a product (1.4): a request reaches, and is approved, declined or
+withdrawn by, devices of the requester's product only.
+
 **`pair.request` is accepted only if:**
 - remote access is available on the account;
 - the requester is registered: neither revoked nor signed out;
@@ -1155,7 +1218,8 @@ and fails as well.
 
 **`pair.approve` is accepted only if:**
 - the request is pending;
-- the approver is a registered device of the account other than the subject;
+- the approver is a registered device of the account and the subject's product, other than
+  the subject;
 - the statement is valid;
 - its `subject` and `request_nonce` match the request;
 - its `server` and `account` are this server's and this account's;
@@ -1292,9 +1356,9 @@ WeChat bound to the account (`docs/wechat-miniprogram.md`).
 - **What is deleted.** The app password. The directory entry stays, marked signed out.
 - **The key stays bound to the account.** The device can register again with the same key,
   into the same account only; any other account gets `endpoint_taken`. A signed-out device is
-  not admitted to the relay and does not count towards the limit of 50 devices.
-- **No revocation.** Other devices get `device.removed`, which removes the entry from their
-  directory views but **does not** touch their trust lists. Signed-out entries are left out of
+  not admitted to the relay and does not count towards its product's device cap (1.4, 15).
+- **No revocation.** The other devices of its product get `device.removed`, which removes the
+  entry from their directory views but **does not** touch their trust lists. Signed-out entries are left out of
   `welcome.devices`. When the device registers again, they get `device.added`.
 - **It can still be revoked.** The account page, the admin UI and the CLI list it as signed
   out and offer revocation. An app password alone can sign a device out, so a leaked key and
@@ -1325,25 +1389,25 @@ it (13.1).
 | Action | Who | Allowed when |
 |---|---|---|
 | Start registration (4.1) | anyone | rate limits |
-| Grant registration (4.2) | a signed-in user | password and second step passed; the direct connection service; two-step verification enrolled if the server requires it (13.1); under the device limit |
+| Grant registration (4.2) | a signed-in user | password and second step passed; under the product's device cap (1.4). For a remote product also: the direct connection service; two-step verification enrolled if the server requires it (13.1) |
 | Complete registration (4.3) | the device | the flow is granted; the proof is valid; the endpoint is not taken or revoked (4.4) |
-| Open the control channel (5) | a device | active; valid `hello` proof |
-| Read the directory (6.2) | a device | same account |
+| Open the control channel (5) | a device | active; of a remote product (1.4); valid `hello` proof |
+| Read the directory (6.2) | a device | same account and product |
 | `settings`, `publish` | a device | its own entry |
-| `connect` X | device A | remote access available; A active; X active, in A's account, `online`, and not A. X has `accept_remote`, or a pending request of X is being approved by A (`purpose: pair`). X lists the service |
+| `connect` X | device A | remote access available; A active; X active, in A's account and product, `online`, and not A. X has `accept_remote`, or a pending request of X is being approved by A (`purpose: pair`). X lists the service |
 | `lookup` X | device A | as `connect`, and A sent `connect` X within 10 minutes or has an open session with X (7.3) |
 | `pair.request` | device N | 8.6 |
-| `pair.approve`, `pair.decline` | device A | 8.6; same account |
+| `pair.approve`, `pair.decline` | device A | 8.6; same account and product |
 | `pair.withdraw` | device N | its own request |
-| `session` report | a device | the peer is a device of the account; one side of the session must be the reporter |
+| `session` report | a device | the peer is a device of the account and product; one side of the session must be the reporter |
 | Revoke a device | a user / an admin | after the second confirmation (9.1). The user: own account, session past the second step, or in the WeChat mini program with a fresh sign-in code of the account's WeChat. The admin: any account |
 | Sign out | a device / a user | the device itself; or its user on the account page, with a session past the second step, or in the WeChat mini program, with a fresh sign-in code of the account's WeChat (9.4) |
 | Relay admission | endpoint E | 11.1 |
 | Two-step verification | a user / an admin | 13 |
 
 Two kinds of refusal:
-- Refusals involving a device of another account, or one that does not exist, answer
-  `not_found`.
+- Refusals involving a device of another account or another product, or one that does not
+  exist, answer `not_found`.
 - Every other refusal answers `not_permitted` or `two_factor_required`.
 
 ---
@@ -1356,8 +1420,8 @@ The relay's `AccessControl::on_connect` admits endpoint E if either holds:
 
 1. E is listed in `relay.allowed_endpoints`. The static list stays for tests, for Phase 1
    spikes, and for relays on a host of their own (11.3).
-2. E is an active device (10) of an account on which remote access is available, which
-   includes the direct connection service. Its relay connections are read at the full rate
+2. E is an active device (10) of a remote product (1.4), of an account on which remote access
+   is available, which includes the direct connection service. Its relay connections are read at the full rate
    (`relay.max_client_bytes_per_sec`) when the account also has the relay service, and at the
    limited rate (`relay.limited_bytes_per_sec`) otherwise. A device whose rate changes is
    disconnected by the next sweep (11.2) and reconnects at the new one.
@@ -1397,9 +1461,10 @@ the disconnect.
 
 ### 11.3 Limits of the relay in version 1
 
-- **No separation between accounts.** The relay forwards between any two admitted endpoints:
-  iroh-relay 1.4.1 decides per connection, not per pair. So a device of one account can send
-  relayed packets to a device of another account whose endpoint ID it knows. Devices ignore
+- **No separation between accounts or products.** The relay forwards between any two admitted
+  endpoints: iroh-relay 1.4.1 decides per connection, not per pair. So a device of one account
+  or product can send relayed packets to a device of another whose endpoint ID it knows. For
+  that reason it admits the devices of remote products only. Devices ignore
   relayed attempts from keys they do not know, before any handshake and without an answer, by
   the relay's source label; they close other unknown keys right after the handshake (threat
   model C8). The threat model weighs what remains (5.6).
@@ -1632,7 +1697,7 @@ so in-memory state never carries over to a newer row.
 | Limit | Value |
 |---|---|
 | Registration flow lifetime | 20 minutes |
-| Unrevoked devices per account | 50 |
+| Registered devices per account | 50 of the remote products together; 50 of each licence-only product (1.4) |
 | Frame or body size | 64 KiB from devices; 4 MiB from the server |
 | Statement size | 16 KiB |
 | `hello` after the upgrade | 10 seconds |

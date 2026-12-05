@@ -126,7 +126,7 @@ pub struct Discovery {
 pub struct LoginStart {
     /// The device's key.
     pub endpoint_id: DeviceId,
-    /// `input-show`, ...
+    /// `desk-show`, `input-show`, ...
     pub product: String,
     /// `macos`, ...
     pub platform: String,
@@ -308,7 +308,7 @@ mod tests {
             device: DeviceEntry {
                 endpoint_id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
                 name: "Home PC".to_owned(),
-                product: "input-show".to_owned(),
+                product: "desk-show".to_owned(),
                 platform: "linux".to_owned(),
                 version: String::new(),
                 registered_at: 0,

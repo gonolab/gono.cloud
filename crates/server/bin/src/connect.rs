@@ -37,7 +37,7 @@ use axum::{
 };
 use gono_protocol::connect::{LoginStart, PollRequest, close, limits};
 use gono_server_connect::{Connect, DeviceLogin, Outgoing, Session};
-use gono_server_core::{audit::Actor, db};
+use gono_server_core::{audit::Actor, db, products};
 
 use crate::{
     app::{AppState, authenticate},
@@ -209,6 +209,10 @@ pub async fn websocket(
         Ok(login) => login,
         Err(response) => return *response,
     };
+    // A licence-only product has no control channel (`gono_server_core::products`).
+    if !products::is_remote(&login.device.product) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     upgrade
         .max_message_size(limits::MAX_FRAME_BYTES)
         .max_frame_size(limits::MAX_FRAME_BYTES)
@@ -535,11 +539,22 @@ mod tests {
             (status, String::from_utf8_lossy(&body).into_owned())
         }
 
-        /// Starts a registration of `key`; returns the answer and the login token.
+        /// Starts a registration of `key` as a Desk Show device; returns the answer and the
+        /// login token.
         async fn start(&self, key: &SecretKey, name: &str) -> (LoginStarted, String) {
+            self.start_as(key, name, "desk-show").await
+        }
+
+        /// Starts a registration of `key` as a device of `product`.
+        async fn start_as(
+            &self,
+            key: &SecretKey,
+            name: &str,
+            product: &str,
+        ) -> (LoginStarted, String) {
             let body = serde_json::json!({
                 "endpoint_id": DeviceIdOf(key).hex(),
-                "product": "input-show",
+                "product": product,
                 "platform": "windows",
                 "name": name,
             });
@@ -564,9 +579,15 @@ mod tests {
                 .await
         }
 
-        /// Registers `key`, granting the flow directly, and returns its app password.
+        /// Registers `key` as a Desk Show device, granting the flow directly, and returns its
+        /// app password.
         async fn register(&self, key: &SecretKey, name: &str) -> String {
-            let (started, token) = self.start(key, name).await;
+            self.register_as(key, name, "desk-show").await
+        }
+
+        /// Registers `key` as a device of `product`, granting the flow directly.
+        async fn register_as(&self, key: &SecretKey, name: &str, product: &str) -> String {
+            let (started, token) = self.start_as(key, name, product).await;
             let flow = login_flows::find(&self.state.db, &token, db::unix_now())
                 .await
                 .unwrap()
@@ -798,6 +819,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_licence_only_device_has_no_control_channel_and_signs_out() {
+        // Without two-step verification on a server that requires it for remote access.
+        let f = fixture_with(false, true).await;
+        let password = f.register_as(&key(5), "Mac", "input-show").await;
+        let mut request = format!("ws://{}{}", f.address, paths::WEBSOCKET)
+            .into_client_request()
+            .unwrap();
+        let basic = format!("Basic {}", STANDARD.encode(format!("alice:{password}")));
+        request
+            .headers_mut()
+            .insert("authorization", basic.parse().unwrap());
+        match tokio_tungstenite::connect_async(request).await {
+            Err(tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            }
+            other => panic!("{other:?}"),
+        }
+        let (status, _) = f
+            .send(
+                "DELETE",
+                paths::DEVICE,
+                &[("Authorization", &basic)],
+                String::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
     async fn a_frame_over_the_limit_is_closed_with_1009() {
         let f = fixture(true).await;
         let password = f.register(&key(4), "Laptop").await;
@@ -831,9 +881,10 @@ mod tests {
             let short = gono_protocol::connect::DeviceId::from(key(4).public()).short();
             assert!(body.contains(&short), "{body}");
             assert!(
-                body.contains("Input Show") && body.contains("Windows"),
+                body.contains("Desk Show") && body.contains("Windows"),
                 "{body}"
             );
+            assert!(body.contains("for remote access?"), "{body}");
 
             let csrf = f.state.web.session_csrf(session.expose_secret());
             let (status, body) = f
@@ -857,6 +908,36 @@ mod tests {
                 assert_eq!(poll_status, StatusCode::ACCEPTED, "still pending");
             }
         }
+
+        // A licence-only device only signs in, without two-step verification.
+        let f = fixture_with(false, true).await;
+        let (started, token) = f.start_as(&key(5), "Mac", "input-show").await;
+        let session = web_sessions::create(&f.state.db, f.alice, db::unix_now())
+            .await
+            .unwrap();
+        let cookie = format!("gono_session={}", session.expose_secret());
+        let page = format!("/login/v2/flow/{token}");
+        let (status, body) = f
+            .send("GET", &page, &[("Cookie", &cookie)], String::new())
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Input Show"), "{body}");
+        assert!(body.contains("Add this device to your account?"), "{body}");
+        assert!(body.contains("cannot reach your other devices"), "{body}");
+        let csrf = f.state.web.session_csrf(session.expose_secret());
+        let (status, body) = f
+            .send(
+                "POST",
+                &page,
+                &[
+                    ("Cookie", &cookie),
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                ],
+                format!("action=grant&csrf={csrf}"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+        assert_eq!(f.poll(&key(5), &started).await.0, StatusCode::OK);
     }
 
     /// The mini program's AppID and two phone apps' AppIDs of its Open Platform account.

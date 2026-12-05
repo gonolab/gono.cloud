@@ -73,6 +73,17 @@ impl Lang {
     }
 }
 
+impl Text {
+    /// The language of these strings.
+    pub fn lang(&self) -> Lang {
+        if std::ptr::eq(self, &ZH) {
+            Lang::Zh
+        } else {
+            Lang::En
+        }
+    }
+}
+
 /// `one` for a count of 1, else `many` with the count as its first value.
 pub fn count(one: &str, many: &str, n: impl std::fmt::Display, rest: &[&str]) -> String {
     let n = n.to_string();
@@ -251,12 +262,14 @@ texts! {
     unknown_action: "Unknown action.", "未知操作。";
     device_grant_title: "Add a device", "添加设备";
     device_grant_question: "Add this device for remote access?", "添加这台设备用于远程访问？";
+    device_licence_question: "Add this device to your account?", "把这台设备添加到你的账号？";
     device_grant_asks: "asks to join the devices of", "请求加入以下账号的设备：";
     device_product: "Product", "产品";
     device_platform: "Platform", "平台";
     device_id: "Device ID", "设备 ID";
     device_grant_check: "Continue only if you started this on that device and it shows this ID.", "只有在你刚刚从那台设备上发起、并且它显示的 ID 与这里一致时，才继续。";
     device_grant_note: "The device will be able to reach your other devices remotely and be reached by them. It gets no access to your files. You can revoke it at any time on your account page.", "这台设备将可以远程连接你的其他设备，也能被它们连接；它不能访问你的文件。你可以随时在账户页吊销它。";
+    device_licence_note: "The device signs in to your account, to use what the account holds for the product. It cannot reach your other devices and gets no access to your files. You can remove it at any time.", "这台设备将登录你的账号，使用账号下该产品的权益；它不能连接你的其他设备，也不能访问你的文件。你可以随时移除它。";
     device_grant: "Add device", "添加设备";
     two_factor_needed: "Two-step verification needed", "需要两步验证";
     two_factor_needed_lead: "Remote access needs two-step verification on your account. Turn it on; this page follows again afterwards.", "远程访问要求账号开启两步验证。请先开启，之后会回到这个页面。";

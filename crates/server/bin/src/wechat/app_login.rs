@@ -165,7 +165,9 @@ async fn grant(
             return unavailable();
         }
     };
-    if let Some(refusal) = device_refusal(state, &user).await {
+    if let Some(device) = &flow.device
+        && let Some(refusal) = device_refusal(state, &user, device).await
+    {
         return refusal;
     }
     match login_flows::grant(&state.db, flow.id, user.id, Some(client), now).await {
@@ -196,23 +198,29 @@ async fn grant(
     }
 }
 
-/// Why `user` may not register a device, as the consent page refuses it (protocol 4.2): direct
-/// connections off (`service_not_enabled`), no two-step verification while the server requires
-/// it (`two_factor_required`), or the most devices already (`too_many_devices`).
-async fn device_refusal(state: &AppState, user: &User) -> Option<Response> {
-    if !user.services.has(Service::Direct) {
+/// Why `user` may not register `device`, as the consent page refuses it (protocol 4.2): for a
+/// remote product, direct connections off (`service_not_enabled`) or no two-step verification
+/// while the server requires it (`two_factor_required`); or the most devices already that count
+/// against the product's cap (`too_many_devices`).
+async fn device_refusal(
+    state: &AppState,
+    user: &User,
+    device: &login_flows::FlowDevice,
+) -> Option<Response> {
+    if device.is_remote() && !user.services.has(Service::Direct) {
         return Some(error(StatusCode::FORBIDDEN, "service_not_enabled"));
     }
     let checked = async {
-        let two_factor_ok = !state.remote_access_needs_two_factor()
+        let two_factor_ok = !device.is_remote()
+            || !state.remote_access_needs_two_factor()
             || two_factor::is_enrolled(&state.db, user.id).await?;
-        let devices = devices::count_active(&state.db, user.id).await?;
+        let devices = devices::count_active(&state.db, user.id, &device.product).await?;
         Ok::<_, gono_server_core::Error>((two_factor_ok, devices))
     }
     .await;
     match checked {
         Ok((false, _)) => Some(error(StatusCode::FORBIDDEN, "two_factor_required")),
-        Ok((true, count)) if count >= devices::MAX_DEVICES_PER_ACCOUNT => {
+        Ok((true, count)) if count >= devices::device_cap(&device.product) => {
             Some(error(StatusCode::CONFLICT, "too_many_devices"))
         }
         Ok(_) => None,

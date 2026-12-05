@@ -706,7 +706,7 @@ async fn relay_view(
                 what: entry.map_or_else(String::new, |entry| {
                     format!(
                         "{} · {}",
-                        crate::login_flow::product_name(&entry.product),
+                        crate::login_flow::product_name(&entry.product, t.lang()),
                         crate::login_flow::platform_name(&entry.platform)
                     )
                 }),
@@ -1541,7 +1541,7 @@ fn remote_row(t: &Text, device: &Device, online: bool, now: i64) -> RemoteDevice
         name: device.name.clone(),
         what: format!(
             "{} · {}",
-            crate::login_flow::product_name(&device.product),
+            crate::login_flow::product_name(&device.product, t.lang()),
             crate::login_flow::platform_name(&device.platform)
         ),
         short: device.endpoint_id.short(),

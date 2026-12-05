@@ -87,12 +87,24 @@ impl Fixture {
         id
     }
 
-    /// Registers `key` as `name` in account `user`, granting the flow as the browser would.
+    /// Registers `key` as Desk Show's `name` in account `user`, granting the flow as the
+    /// browser would.
     async fn register(
         &self,
         user_id: i64,
         key: &SecretKey,
         name: &str,
+    ) -> (u16, serde_json::Value) {
+        self.register_as(user_id, key, name, "desk-show").await
+    }
+
+    /// Registers `key` as `name`, a device of `product`, in account `user`.
+    async fn register_as(
+        &self,
+        user_id: i64,
+        key: &SecretKey,
+        name: &str,
+        product: &str,
     ) -> (u16, serde_json::Value) {
         let now = db::unix_now();
         let (status, body) = self
@@ -100,7 +112,7 @@ impl Fixture {
             .start_login(
                 LoginStart {
                     endpoint_id: key.public().into(),
-                    product: "input-show".to_owned(),
+                    product: product.to_owned(),
                     platform: "windows".to_owned(),
                     name: name.to_owned(),
                     version: "1.0.0".to_owned(),
@@ -163,9 +175,22 @@ impl Fixture {
         answer
     }
 
-    /// Registers `key` and opens its control channel.
+    /// Registers `key` as a Desk Show device and opens its control channel.
     async fn device(&self, user_id: i64, username: &str, key: &SecretKey, name: &str) -> Device {
-        let (status, body) = self.register(user_id, key, name).await;
+        self.device_as(user_id, username, key, name, "desk-show")
+            .await
+    }
+
+    /// Registers `key` as a device of `product` and opens its control channel.
+    async fn device_as(
+        &self,
+        user_id: i64,
+        username: &str,
+        key: &SecretKey,
+        name: &str,
+        product: &str,
+    ) -> Device {
+        let (status, body) = self.register_as(user_id, key, name, product).await;
         assert_eq!(status, 200, "{body}");
         let registered: Registered = serde_json::from_value(body).unwrap();
         let mut device = Device {
@@ -797,7 +822,7 @@ async fn a_refused_registration_tells_the_device_why() {
         .start_login(
             LoginStart {
                 endpoint_id: device.public().into(),
-                product: "input-show".to_owned(),
+                product: "desk-show".to_owned(),
                 platform: "windows".to_owned(),
                 name: "desk".to_owned(),
                 version: "1.0.0".to_owned(),
@@ -903,7 +928,7 @@ async fn an_approval_reaches_the_introduced_devices_and_the_newcomer() {
                     endpoint_id: work.id(),
                     name: name.to_owned(),
                     platform: platform.to_owned(),
-                    product: "input-show".to_owned(),
+                    product: "desk-show".to_owned(),
                 },
                 nonce: nonce.clone(),
                 issued_at: db::unix_now(),
@@ -994,7 +1019,7 @@ async fn an_approval_reaches_the_introduced_devices_and_the_newcomer() {
                     endpoint_id: work_id,
                     name: "Work PC".to_owned(),
                     platform: platform.to_owned(),
-                    product: "input-show".to_owned(),
+                    product: "desk-show".to_owned(),
                 },
                 request_nonce: nonce.to_owned(),
                 method: "remote-sas".to_owned(),
@@ -1246,4 +1271,107 @@ async fn a_revocation_during_the_handshake_refuses_the_hello() {
     // The first connection was replaced by the refused one; it ends either way.
     let code = home.expect_close().await;
     assert!(code == 4001 || code == 4003, "{code}");
+}
+
+#[tokio::test]
+async fn each_product_has_a_directory_of_its_own() {
+    let f = fixture().await;
+    let alice = f.user("alice", true).await;
+    let mut desk = f.device(alice, "alice", &key(1), "Desk PC").await;
+    let mut md = f
+        .device_as(alice, "alice", &key(2), "Notes PC", "gono-md")
+        .await;
+    let mut laptop = f.device(alice, "alice", &key(3), "Laptop").await;
+
+    // The Desk Show devices hear of each other, not of gono.md's.
+    let updated = desk
+        .expect(|m| matches!(m, ServerMessage::DeviceUpdated { .. }))
+        .await;
+    assert!(
+        matches!(&updated, ServerMessage::DeviceUpdated { device } if device.endpoint_id == laptop.id()),
+        "{updated:?}"
+    );
+    let ServerMessage::Welcome(welcome) = laptop.open(&f.connect, None).await else {
+        panic!("a welcome");
+    };
+    let mut seen: Vec<DeviceId> = welcome.devices.iter().map(|d| d.endpoint_id).collect();
+    seen.sort();
+    let mut desk_show = vec![desk.id(), laptop.id()];
+    desk_show.sort();
+    assert_eq!(seen, desk_show);
+    // Its log holds the Desk Show devices' additions only.
+    let mut added: Vec<DeviceId> = welcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ServerMessage::DeviceAdded { device, .. } => Some(device.endpoint_id),
+            _ => None,
+        })
+        .collect();
+    added.sort();
+    assert_eq!(added, desk_show);
+    let ServerMessage::Welcome(welcome) = md.open(&f.connect, None).await else {
+        panic!("a welcome");
+    };
+    let seen: Vec<DeviceId> = welcome.devices.iter().map(|d| d.endpoint_id).collect();
+    assert_eq!(seen, [md.id()]);
+
+    // Another product's device is not found, either way.
+    let desk_id = desk.id();
+    let md_id = md.id();
+    for (from, target) in [(&mut md, desk_id), (&mut desk, md_id)] {
+        let answer = from
+            .request(|id| ClientMessage::Connect {
+                id,
+                target,
+                service: "inputshow/1".to_owned(),
+                purpose: Purpose::Session,
+                request_id: None,
+            })
+            .await;
+        assert_eq!(error_code(&answer), Some(ErrorCode::NotFound), "{answer:?}");
+        let answer = from
+            .request(|id| ClientMessage::Lookup { id, target })
+            .await;
+        assert_eq!(error_code(&answer), Some(ErrorCode::NotFound), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_licence_only_device_registers_without_remote_access_and_gets_no_channel() {
+    use gono_server_core::services::{Service, Services};
+    let f = fixture().await;
+    // Neither two-step verification nor direct connections, which a Desk Show device needs.
+    let carol = f.user("carol", false).await;
+    users::set_services(
+        &f.pool,
+        &Username::new("carol").unwrap(),
+        Services::ALL.with(Service::Direct, false),
+    )
+    .await
+    .unwrap();
+    let (status, body) = f.register(carol, &key(1), "Desk PC").await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], "service_not_enabled");
+
+    let (status, body) = f.register_as(carol, &key(2), "Mac", "input-show").await;
+    assert_eq!(status, 200, "{body}");
+    let registered: Registered = serde_json::from_value(body).unwrap();
+    assert_eq!(registered.device.product, "input-show");
+    let mut device = Device {
+        key: key(2),
+        username: "carol".to_owned(),
+        user_id: carol,
+        app_password: registered.app_password,
+        session: None,
+        next_id: 1,
+    };
+    let refused = device.open(&f.connect, None).await;
+    assert_eq!(
+        error_code(&refused),
+        Some(ErrorCode::NotPermitted),
+        "{refused:?}"
+    );
+    f.connect.directory().refresh().await.unwrap();
+    assert_eq!(f.connect.directory().tier(&key(2).public()), None);
 }

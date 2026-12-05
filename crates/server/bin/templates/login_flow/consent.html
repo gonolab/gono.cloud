@@ -2,7 +2,7 @@
 {%- block title %}{% if device.is_some() %}{{ chrome.t.device_grant_title }}{% else %}{{ chrome.t.grant_title }}{% endif %}{% endblock -%}
 {%- block card %}
 {%- if let Some(device) = device %}
-<h1>{{ chrome.t.device_grant_question }}</h1>
+<h1>{% if device.remote %}{{ chrome.t.device_grant_question }}{% else %}{{ chrome.t.device_licence_question }}{% endif %}</h1>
 <p class="mt-6"><span class="client">{{ client }}</span> {{ chrome.t.device_grant_asks }} <b>{{ account }}</b>.</p>
 <dl class="facts">
   <dt>{{ chrome.t.device_product }}</dt><dd>{{ device.product }}</dd>
@@ -10,7 +10,7 @@
   <dt>{{ chrome.t.device_id }}</dt><dd><code>{{ device.short_id }}</code></dd>
 </dl>
 <p><b>{{ chrome.t.device_grant_check }}</b></p>
-<p class="muted small">{{ chrome.t.device_grant_note }}</p>
+<p class="muted small">{% if device.remote %}{{ chrome.t.device_grant_note }}{% else %}{{ chrome.t.device_licence_note }}{% endif %}</p>
 {%- else %}
 <h1>{{ chrome.t.grant_question }}</h1>
 <p class="mt-6"><span class="client">{{ client }}</span> {{ chrome.t.grant_asks }} <b>{{ account }}</b>.</p>

@@ -1089,7 +1089,7 @@ async fn devices_can_be_listed_and_revoked_after_a_confirmation() {
     .unwrap();
     sqlx::query(
         "INSERT INTO devices (id, user_id, endpoint_id, app_password_id, product, platform, \
-         name, registered_at) VALUES (?, 1, ?, ?, 'input-show', 'android', 'Phone', 0)",
+         name, registered_at) VALUES (?, 1, ?, ?, 'desk-show', 'android', 'Phone', 0)",
     )
     .bind(next_id("devices").await)
     .bind(vec![1u8; 32])

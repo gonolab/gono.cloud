@@ -31,7 +31,7 @@ use crate::{
     db::{self, Flag, Pool, Text},
     devices::{self, EndpointId, NewDevice, Registration},
     error::Result,
-    secret,
+    products, secret,
     types::Username,
 };
 
@@ -63,12 +63,20 @@ pub struct NewFlow {
 pub struct FlowDevice {
     /// The device's key.
     pub endpoint_id: EndpointId,
-    /// `input-show`, ...
+    /// `desk-show`, `input-show`, ... ([`products`]).
     pub product: String,
     /// `macos`, ...
     pub platform: String,
     /// Product version, possibly empty.
     pub version: String,
+}
+
+impl FlowDevice {
+    /// Whether the device is of a remote-access product: registering it needs the account's
+    /// direct connection service, and two-step verification when the server requires it.
+    pub fn is_remote(&self) -> bool {
+        products::is_remote(&self.product)
+    }
 }
 
 /// A live flow, as the browser pages see it.
@@ -84,6 +92,13 @@ pub struct Flow {
     pub expires_at: i64,
     /// For a device registration: the device.
     pub device: Option<FlowDevice>,
+}
+
+impl Flow {
+    /// Whether the flow registers a device of a remote-access product ([`FlowDevice::is_remote`]).
+    pub fn registers_remote_device(&self) -> bool {
+        self.device.as_ref().is_some_and(FlowDevice::is_remote)
+    }
 }
 
 #[derive(FromRow)]
@@ -404,8 +419,8 @@ pub async fn refuse_device(pool: &Pool, id: i64, reason: &'static str) -> Result
 pub enum DeviceCompletion {
     /// The flow is not (or no longer) granted, or its account was disabled since.
     Gone,
-    /// The account lost the direct connection service since it granted the flow, which is
-    /// used up (`service_not_enabled`).
+    /// The account lost the direct connection service since it granted the flow of a remote
+    /// product, which is used up (`service_not_enabled`).
     ServiceNotEnabled,
     /// The registration ran.
     Done(Username, Registration),
@@ -469,7 +484,8 @@ pub async fn complete_device(pool: &Pool, poll_token: &str, now: i64) -> Result<
         tx.commit().await?;
         return Ok(DeviceCompletion::Gone);
     };
-    if !direct.0 {
+    // A licence-only product needs no service of the account (`products`).
+    if !direct.0 && products::is_remote(product.as_deref().unwrap_or_default()) {
         tx.commit().await?;
         return Ok(DeviceCompletion::ServiceNotEnabled);
     }

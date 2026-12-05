@@ -105,6 +105,7 @@ use gono_server_core::{
     db,
     devices::{self, Device, EndpointId},
     identities::{self, Provider},
+    products,
     services::Service,
     users,
     web_sessions::SessionUser,
@@ -1100,7 +1101,7 @@ fn device_json(device: &Device, online: bool) -> serde_json::Value {
         fields.insert("short_id".into(), device.endpoint_id.short().into());
         fields.insert(
             "product_name".into(),
-            crate::login_flow::product_name(&device.product).into(),
+            crate::login_flow::product_name(&device.product, Lang::Zh).into(),
         );
         fields.insert(
             "platform_name".into(),
@@ -1139,8 +1140,11 @@ pub async fn list_devices(
         },
         None => Vec::new(),
     };
+    // The devices of the remote products: mini program 1.0 offers to revoke every device it
+    // lists, and a licence-only product's devices have pages of their own.
     let entries: Vec<serde_json::Value> = listed
         .iter()
+        .filter(|(device, _)| products::is_remote(&device.product))
         .map(|(device, online)| device_json(device, *online))
         .collect();
     json(
@@ -1152,8 +1156,9 @@ pub async fn list_devices(
     )
 }
 
-/// The device `hex` of `account` (revoked or not), or `not_found`: for a device of another
-/// account, one that does not exist, an ID that is not one, and on a server without remote
+/// The device `hex` of `account` (revoked or not) of a remote product, or `not_found`: for a
+/// device of another account, one that does not exist, an ID that is not one, a device of a
+/// licence-only product (which the device pages do not show), and on a server without remote
 /// access (protocol 10: a refusal never tells whether another account's device exists).
 async fn own_device(
     state: &AppState,
@@ -1166,7 +1171,11 @@ async fn own_device(
     }
     let key = EndpointId::parse(hex).ok_or_else(not_found)?;
     match devices::find(&state.db, key).await {
-        Ok(Some(device)) if device.user_id == account.user_id => Ok(device),
+        Ok(Some(device))
+            if device.user_id == account.user_id && products::is_remote(&device.product) =>
+        {
+            Ok(device)
+        }
         Ok(_) => Err(not_found()),
         Err(err) => Err(Box::new(database(&err, "find a device"))),
     }

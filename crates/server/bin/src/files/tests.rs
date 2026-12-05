@@ -1135,6 +1135,17 @@ async fn register_device(
     seed: u8,
     name: &str,
 ) -> gono_server_core::devices::Device {
+    register_device_as(state, user_id, seed, name, "desk-show").await
+}
+
+/// [`register_device`] as a device of `product`.
+async fn register_device_as(
+    state: &AppState,
+    user_id: i64,
+    seed: u8,
+    name: &str,
+    product: &str,
+) -> gono_server_core::devices::Device {
     use gono_server_core::{
         devices::{EndpointId, NewDevice, Registration},
         login_flows,
@@ -1142,7 +1153,7 @@ async fn register_device(
     let now = db::unix_now();
     let new = NewDevice {
         endpoint_id: EndpointId([seed; 32]),
-        product: "input-show".to_owned(),
+        product: product.to_owned(),
         platform: "windows".to_owned(),
         name: name.to_owned(),
         version: String::new(),
@@ -1213,7 +1224,7 @@ async fn remote_devices_are_revoked_after_a_second_confirmation() {
     let text = page.text();
     assert!(text.contains("Remote devices"), "{text}");
     assert!(text.contains(&phone.endpoint_id.short()), "{text}");
-    assert!(text.contains("Input Show · Windows"), "{text}");
+    assert!(text.contains("Desk Show · Windows"), "{text}");
     // The device credentials are not app passwords: only the fixture's own one is listed.
     let webdav = browser.get("/account/webdav").await.text();
     assert_eq!(webdav.matches("/delete\"").count(), 1, "{webdav}");
@@ -3605,7 +3616,7 @@ async fn a_device_that_needs_two_step_verification_is_sent_to_the_overview_and_b
     connect_with(&mut f, true).await;
     let new = NewDevice {
         endpoint_id: EndpointId([8; 32]),
-        product: "input-show".to_owned(),
+        product: "desk-show".to_owned(),
         platform: "windows".to_owned(),
         name: "Work PC".to_owned(),
         version: String::new(),

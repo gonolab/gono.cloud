@@ -2208,6 +2208,8 @@ async fn the_session_lists_the_devices_of_its_account() {
     let home = super::register_device(&f.state, alice_id, 1, "Home PC").await;
     let laptop = super::register_device(&f.state, alice_id, 2, "Laptop").await;
     let old = super::register_device(&f.state, alice_id, 3, "Old PC").await;
+    // A licence-only device has a page of its own, not a place in the list.
+    let input = super::register_device_as(&f.state, alice_id, 5, "Input Mac", "input-show").await;
     let bob = add_user_with_direct(&f, "bob").await;
     super::register_device(&f.state, bob, 4, "Bob's PC").await;
     let now = db::unix_now();
@@ -2248,8 +2250,8 @@ async fn the_session_lists_the_devices_of_its_account() {
             "endpoint_id": home.endpoint_id.to_hex(),
             "short_id": home.endpoint_id.short(),
             "name": "Home PC",
-            "product": "input-show",
-            "product_name": "Input Show",
+            "product": "desk-show",
+            "product_name": "方片远程",
             "platform": "windows",
             "platform_name": "Windows",
             "version": "",
@@ -2280,6 +2282,18 @@ async fn the_session_lists_the_devices_of_its_account() {
             "{keys:?}"
         );
     }
+
+    let hidden = mini
+        .with_bearer(
+            "GET",
+            &format!("/gono/v1/wechat/devices/{}", input.endpoint_id.to_hex()),
+            &session,
+        )
+        .await;
+    assert_eq!(
+        hidden.error(),
+        (StatusCode::NOT_FOUND, "not_found".to_owned())
+    );
 
     // Without a session, nothing.
     let anonymous = mini
@@ -2655,7 +2669,7 @@ async fn the_mini_program_revokes_a_device_and_the_devices_ticked_with_it() {
         );
     }
     // The other devices learn who revoked it.
-    let (events, _) = devices::events_since(&f.state.db, alice_id, 0, 100)
+    let (events, _) = devices::events_since(&f.state.db, alice_id, "desk-show", 0, 100)
         .await
         .unwrap();
     let by: Vec<Value> = events
