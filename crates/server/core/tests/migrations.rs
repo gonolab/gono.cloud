@@ -37,6 +37,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         3,
         "455085f00b753af390e83ae0a2d84b339d1f76e41c8f00f39ffc745bfe1d7519236f88dbab18dd111559ebe7b8203e29",
     ),
+    (
+        4,
+        "0e97c8abe827e16ed9697ca4c9bcf3490772e08f7f5bd435b24e67efdb95882567d87c4e230246078ba35414ca0fa7e5",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -50,6 +54,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
         3,
         "6c7647f86aef8d1641a046012519d1bbd70f7a741cb6d8994da53a437301c8fd0ff61d34f8d26038ebd3355f887af920",
+    ),
+    (
+        4,
+        "a513e06befaf752063ce6346a01bcc9a36e114beeb063dd705353411b6a66f8b5f980fda5561c6214eb432d6152b0831",
     ),
 ];
 
@@ -65,9 +73,12 @@ const TABLES: &[&str] = &[
     "devices",
     "direct_downloads",
     "email_codes",
+    "entitlement_grants",
+    "entitlements",
     "external_identities",
     "files",
     "id_sequences",
+    "licences",
     "locks",
     "login_flows",
     "mp_messages",

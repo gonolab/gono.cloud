@@ -508,6 +508,7 @@ mod tests {
             oauth: None,
             terms_url: None,
             restores: Default::default(),
+            licences: None,
         };
         let app = crate::app::router(state.clone());
         tokio::spawn(async move {

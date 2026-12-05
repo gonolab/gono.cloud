@@ -127,6 +127,7 @@ async fn fixture() -> Fixture {
         oauth: None,
         terms_url: None,
         restores: Default::default(),
+        licences: None,
     };
     Fixture {
         _dir: dir,

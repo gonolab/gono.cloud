@@ -263,7 +263,15 @@ The session's account. `Authorization: Bearer <session>`.
   "offered": { "files": true, "webdav": true, "s3": false, "direct": true, "relay": true },
   "wechat": { "bound_at": 1765000000 },
   "has_password": true,
-  "can_change_username": false
+  "can_change_username": false,
+  "products": [
+    {
+      "product": "input-show",
+      "name": "Input Show",
+      "entitlement": { "plan": "year", "paid_until": 1830297600, "active": true },
+      "seats": { "taken": 2, "limit": 5 }
+    }
+  ]
 }
 ```
 
@@ -286,6 +294,13 @@ The session's account. `Authorization: Bearer <session>`.
 - `can_change_username` says whether `POST account {"username"}` can still change the username:
   the account was made by a sign-up and no app password or device uses it yet. Offer 修改用户名
   only then.
+- `products` summarizes each licence-only product (`docs/account-api.md`), Input Show first:
+  `name` in Chinese, `entitlement` (`null` if the account never had one; `active` while
+  `paid_until` and the server's grace period have not passed) and `seats` (`taken`: devices
+  holding a licence that has not expired). It lists every licence-only product the server
+  knows, whether the account has an entitlement or not; [Products](#get-gonov1wechatproductsproduct)
+  has the devices. `POST account` answers it too; the `account` of the answers that hand over
+  a session (`session`, `bind`, `signup`, `account/restore`) leaves it out.
 - Each use extends the session ([Sessions](#sessions)).
 - Errors: `not_signed_in` (no `Authorization` header, not a bearer token, or no such session:
   logged out, ended by unbinding, by disabling or deleting the account, or by a newer session),
@@ -358,8 +373,8 @@ The devices of the session's account. `Authorization: Bearer <session>`.
   `revoked_at`), which stay as tombstones.
 - Only devices of remote-access products ([connect-protocol.md](connect-protocol.md) 1.4):
   Desk Show and gono.md. A device of a licence-only product (Input Show) only holds the
-  product's licence on the account; it is not listed here, and that product's own page shows
-  it.
+  product's licence on the account; it is not listed here, and
+  [`products/<product>`](#get-gonov1wechatproductsproduct) shows it.
 - The entry is the directory entry of the remote access protocol
   ([connect-protocol.md](connect-protocol.md) 6.1) without `services`, plus `short_id` (what pages
   show of the 64 hex digits of `endpoint_id`), and `product_name` and `platform_name`, the
@@ -408,7 +423,8 @@ One device of the session's account, by the 64 hex digits of its `endpoint_id`.
 ### Actions on the account
 
 The calls that change something on the account (`devices/<endpoint_id>/sign-out`,
-`devices/<endpoint_id>/revoke`, `unbind`) take, beside the session, a JSON body with:
+`devices/<endpoint_id>/revoke`, `products/<product>/devices/<endpoint_id>/remove`, `unbind`)
+take, beside the session, a JSON body with:
 
 - `code`: a fresh code of `wx.login()`. The server exchanges it with WeChat, and it must be of
   the WeChat bound to the account, the session's: another WeChat's code, bound elsewhere or to
@@ -466,6 +482,58 @@ other devices forget them, on the LAN too), their connections end, and the other
 Another `confirm`, or an `also` that is not among `introduced`, answers `bad_request` and revokes
 nothing. A revoked device answers `409 device_revoked`, and `not_found` is as in
 [`devices/<endpoint_id>`](#get-gonov1wechatdevicesendpoint_id).
+
+### `GET /gono/v1/wechat/products/<product>`
+
+A licence-only product of the account (Input Show: `input-show`), for its page.
+`Authorization: Bearer <session>`.
+
+`200`:
+
+```json
+{
+  "product": "input-show",
+  "name": "Input Show",
+  "entitlement": { "plan": "year", "paid_until": 1830297600, "active": true },
+  "seats": { "taken": 1, "limit": 5 },
+  "licences_offered": true,
+  "devices": [
+    {
+      "endpoint_id": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "short_id": "8A88-E3DD-7409-F195",
+      "name": "Alice's MacBook",
+      "platform": "macos",
+      "platform_name": "macOS",
+      "version": "1.0.0",
+      "registered_at": 1764892800,
+      "last_seen_at": 1764896400,
+      "licensed_until": 1767484800
+    }
+  ]
+}
+```
+
+- `product`, `name`, `entitlement` and `seats` as in `account`'s `products`.
+- `devices`: the account's registered devices of the product (signed-out and revoked ones are
+  left out). `licensed_until` is set while the device holds a seat: its latest licence has not
+  expired. `last_seen_at` is when it last called the server, `null` if never.
+- `licences_offered` is `false` when the server issues no licences (no licence key); devices
+  can still sign in but get no licence.
+- A product that is not licence-only (`desk-show`) or unknown answers `404 not_found`. Other
+  errors as in `account`.
+
+### `POST /gono/v1/wechat/products/<product>/devices/<endpoint_id>/remove`
+
+Removes a device of a licence-only product (移除), to free its seat. `Authorization: Bearer
+<session>`, body `{"code", "platform"}` ([Actions on the account](#actions-on-the-account)).
+
+`204 No Content`. It does what the account page's "Remove" does: the device is signed out
+(its credential is deleted) and its seat is free at once. The licence it holds stays valid
+until it expires (at most `licence.lifetime_days`); its next call to the server gets `401` and
+it asks its user to sign in again.
+
+`404 not_found` for a device that is not a registered device of the account and product
+(another account's, signed out already, revoked), and for a product that is not licence-only.
 
 ### `POST /gono/v1/wechat/unbind`
 

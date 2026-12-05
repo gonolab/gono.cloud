@@ -78,6 +78,22 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
             config.connect.require_two_factor.to_string(),
         ));
     }
+    match &config.licence {
+        Some(licence) => settings.extend([
+            (
+                "licence.key_file",
+                file_setting(Some(&licence.key_file), ""),
+            ),
+            ("licence.key_id", licence.key_id.clone()),
+            ("licence.lifetime_days", licence.lifetime_days.to_string()),
+            (
+                "licence.renew_after_days",
+                licence.renew_after_days.to_string(),
+            ),
+            ("licence.grace_days", licence.grace_days.to_string()),
+        ]),
+        None => settings.push(("licence", "(none: no licences issued)".to_owned())),
+    }
     settings.push(("s3.enabled", config.s3.enabled.to_string()));
     if config.s3.enabled {
         settings.extend(s3_settings(&config.s3));

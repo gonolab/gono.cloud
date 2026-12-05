@@ -459,7 +459,11 @@ async fn a_qr_code_on_the_account_page_binds_the_mini_program() {
     assert!(!page.contains("class=\"qr\""), "{page}");
     let read = mini.account(&session).await;
     assert_eq!(read.status, StatusCode::OK);
-    assert_eq!(read.json(), account);
+    // `account` adds the products, which the answers that hand over a session leave out.
+    let mut read = read.json();
+    assert_eq!(read["products"][0]["product"], "input-show");
+    read.as_object_mut().unwrap().remove("products");
+    assert_eq!(read, account);
     let entries = audit::list(&f.state.db, Some(alice(&f).await.id), None, 10)
         .await
         .unwrap();
@@ -541,9 +545,11 @@ async fn the_account_says_what_the_server_offers_and_since_when_it_is_bound() {
         json!({ "files": false, "webdav": true, "s3": false, "direct": false, "relay": false })
     );
     assert_eq!(account["wechat"], json!({ "bound_at": 1_700_000_000 }));
-    // `account` answers the same.
+    // `account` answers the same, and the products.
     let session = signed.json()["session"].as_str().unwrap().to_owned();
-    assert_eq!(mini.account(&session).await.json(), account);
+    let mut read = mini.account(&session).await.json();
+    assert!(read.as_object_mut().unwrap().remove("products").is_some());
+    assert_eq!(read, account);
 }
 
 #[tokio::test]
@@ -2555,6 +2561,185 @@ async fn the_mini_program_stops_remote_access_for_a_device_with_a_fresh_code() {
         mini.send("POST", &path(&home), &[], Body::empty())
             .await
             .error(),
+        (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_code() {
+    use gono_server_core::entitlements::{self, NewGrant, Plan, Source};
+
+    let (mut f, api, _) = with_wechat(None).await;
+    let session = alice_session(&f, &Mini::new(&f), &api).await;
+    let alice_id = alice(&f).await.id;
+    connect_on(&mut f).await;
+    let mini = Mini::new(&f);
+    let laptop = super::register_device_as(&f.state, alice_id, 1, "Laptop", "input-show").await;
+    let desk = super::register_device_as(&f.state, alice_id, 2, "Desk", "input-show").await;
+    // A device of a remote product is not one of Input Show's.
+    super::register_device(&f.state, alice_id, 3, "Home PC").await;
+    let bob = add_user_with_direct(&f, "bob").await;
+    let bobs = super::register_device_as(&f.state, bob, 4, "Bob's", "input-show").await;
+    insert_identity(&f, bob, BOB_OPENID).await;
+
+    // Without an entitlement: the product is listed all the same, with no seat taken.
+    let account = mini.account(&session).await;
+    assert_eq!(account.status, StatusCode::OK);
+    let account = account.json();
+    let products = account["products"].as_array().unwrap();
+    assert_eq!(products.len(), 1, "{products:?}");
+    assert_eq!(products[0]["product"], "input-show");
+    assert!(products[0]["entitlement"].is_null());
+    assert_eq!(products[0]["seats"], json!({ "taken": 0, "limit": 5 }));
+
+    // A year, and a seat taken by the laptop.
+    let now = db::unix_now();
+    entitlements::grant(
+        &f.state.db,
+        alice_id,
+        &NewGrant {
+            product: "input-show",
+            plan: Plan::Year,
+            source: Source::Admin,
+            source_ref: "",
+            actor: audit::Actor::Cli,
+            client_ip: None,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO licences (device_id, user_id, product, token_id, kid, token, seated_at, \
+         issued_at, expires_at) VALUES (?, ?, 'input-show', 'l_0000000000000001', 'k', 't', ?, ?, ?)",
+    )
+    .bind(laptop.id)
+    .bind(alice_id)
+    .bind(now)
+    .bind(now)
+    .bind(now + 86_400)
+    .execute(&f.state.db)
+    .await
+    .unwrap();
+    let account = mini.account(&session).await.json();
+    let summary = &account["products"][0];
+    assert_eq!(summary["entitlement"]["plan"], "year");
+    assert_eq!(summary["entitlement"]["active"], true);
+    assert_eq!(summary["seats"], json!({ "taken": 1, "limit": 5 }));
+
+    // The product's page lists alice's two devices, the laptop with its seat.
+    let page = mini
+        .with_bearer("GET", "/gono/v1/wechat/products/input-show", &session)
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    let page = page.json();
+    assert_eq!(page["product"], "input-show");
+    assert_eq!(page["seats"], json!({ "taken": 1, "limit": 5 }));
+    assert_eq!(page["licences_offered"], false);
+    let listed = page["devices"].as_array().unwrap();
+    let mut names: Vec<&str> = listed.iter().map(|d| d["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Desk", "Laptop"]);
+    let entry = listed.iter().find(|d| d["name"] == "Laptop").unwrap();
+    assert_eq!(entry["endpoint_id"], laptop.endpoint_id.to_hex());
+    assert_eq!(entry["licensed_until"], now + 86_400);
+    assert_eq!(entry["platform_name"], "Windows");
+    let entry = listed.iter().find(|d| d["name"] == "Desk").unwrap();
+    assert_eq!(entry["endpoint_id"], desk.endpoint_id.to_hex());
+    assert!(entry["licensed_until"].is_null());
+    // Only licence-only products have a page.
+    for slug in ["desk-show", "nothing"] {
+        assert_eq!(
+            mini.with_bearer("GET", &format!("/gono/v1/wechat/products/{slug}"), &session)
+                .await
+                .error(),
+            (StatusCode::NOT_FOUND, "not_found".to_owned()),
+            "{slug}"
+        );
+    }
+
+    let path = |device: &devices::Device| {
+        format!(
+            "/gono/v1/wechat/products/input-show/devices/{}/remove",
+            device.endpoint_id.to_hex()
+        )
+    };
+    let remove = |device: &devices::Device, body: Value| {
+        let path = path(device);
+        let mini = &mini;
+        let session = session.clone();
+        async move { mini.act("POST", &path, &session, &body).await }
+    };
+    let signed_out = |id: i64| {
+        let db = f.state.db.clone();
+        async move {
+            devices::get(&db, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_signed_out()
+        }
+    };
+
+    // Refused: no code, another account's WeChat, another account's device.
+    api.accept("bobs-code", BOB_OPENID);
+    assert_eq!(
+        remove(&laptop, json!({ "platform": "ios" })).await.error(),
+        (StatusCode::BAD_REQUEST, "bad_request".to_owned())
+    );
+    assert_eq!(
+        remove(&laptop, json!({ "code": "bobs-code", "platform": "ios" }))
+            .await
+            .error(),
+        (StatusCode::FORBIDDEN, "not_permitted".to_owned())
+    );
+    api.accept("alice-1", ALICE_OPENID);
+    assert_eq!(
+        remove(&bobs, json!({ "code": "alice-1", "platform": "ios" }))
+            .await
+            .error(),
+        (StatusCode::NOT_FOUND, "not_found".to_owned())
+    );
+    assert!(!signed_out(laptop.id).await);
+    assert!(!signed_out(bobs.id).await);
+
+    // With alice's fresh code: the laptop is signed out and its seat is free.
+    api.accept("alice-2", ALICE_OPENID);
+    let done = remove(&laptop, json!({ "code": "alice-2", "platform": "ios" })).await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT);
+    assert!(signed_out(laptop.id).await);
+    let entries = audit::list(&f.state.db, Some(alice_id), None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        (entries[0].kind.as_str(), entries[0].actor.as_str()),
+        ("device.removed", "mini_program")
+    );
+    let page = mini
+        .with_bearer("GET", "/gono/v1/wechat/products/input-show", &session)
+        .await
+        .json();
+    assert_eq!(page["seats"], json!({ "taken": 0, "limit": 5 }));
+    assert_eq!(page["devices"].as_array().unwrap().len(), 1);
+    // Signed out already: there is nothing to remove.
+    api.accept("alice-3", ALICE_OPENID);
+    assert_eq!(
+        remove(&laptop, json!({ "code": "alice-3", "platform": "ios" }))
+            .await
+            .error(),
+        (StatusCode::NOT_FOUND, "not_found".to_owned())
+    );
+
+    // Without a session, nothing.
+    assert_eq!(
+        mini.send(
+            "GET",
+            "/gono/v1/wechat/products/input-show",
+            &[],
+            Body::empty()
+        )
+        .await
+        .error(),
         (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
     );
 }

@@ -38,12 +38,14 @@ url.workspace = true
 webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Taking licence tokens apart to tamper with them.
+base64.workspace = true
 # Canned HTTP answers for the body limit.
 http.workspace = true
 # Statements signed here open with the protocol's own check, and match iroh's signatures.
 gono-protocol.workspace = true
 iroh-base.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 
 [lints]
 workspace = true

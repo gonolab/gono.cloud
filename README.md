@@ -16,7 +16,8 @@ S3-compatible API whose buckets are folders of the users' trees ([`docs/s3.md`](
 two-step verification of web sign-ins, sign-in with Google, GitHub and a WeChat mini program
 ([`docs/wechat-miniprogram.md`](docs/wechat-miniprogram.md)), password resets by mail, services
 that administrators turn on per account, a relay and remote access for Gono devices
-([`docs/connect-protocol.md`](docs/connect-protocol.md)), and `gono-cloud rescan` for files changed directly in the data directory. The desktop client is tested with `nextcloudcmd` in CI; the mobile apps with
+([`docs/connect-protocol.md`](docs/connect-protocol.md)), entitlements and offline-checked
+licence tokens for licence-only products ([`docs/account-api.md`](docs/account-api.md)), and `gono-cloud rescan` for files changed directly in the data directory. The desktop client is tested with `nextcloudcmd` in CI; the mobile apps with
 [`docs/mobile-checklist.md`](docs/mobile-checklist.md).
 
 ## Quick start

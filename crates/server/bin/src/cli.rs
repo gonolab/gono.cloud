@@ -60,6 +60,10 @@ pub enum Command {
     #[command(subcommand)]
     Device(DeviceCommand),
 
+    /// The licence key, which signs the licences the account API issues (`[licence]`).
+    #[command(subcommand)]
+    Licence(LicenceCommand),
+
     /// Manage the S3 API: access keys and buckets.
     #[command(subcommand)]
     S3(S3Command),
@@ -216,6 +220,29 @@ pub enum UserCommand {
         /// `wechat`, `google` or `github`.
         #[arg(value_parser = parse_provider)]
         provider: gono_server_core::identities::Provider,
+    },
+
+    /// Show a user's entitlement to a product, with its devices and grants, or grant more.
+    ///
+    /// `--grant month|quarter|year` adds one, three or twelve calendar months, counted from the
+    /// paid-up date while it lies ahead and from now otherwise. `--seats` sets how many devices
+    /// may hold a licence at once (1 to 50; a new entitlement has 5). Each change is written to
+    /// the audit log.
+    Entitlement {
+        /// Account whose entitlement is shown or changed.
+        username: Username,
+
+        /// The product, for example `input-show`.
+        #[arg(long)]
+        product: String,
+
+        /// Add a grant of this plan: `month`, `quarter` or `year`.
+        #[arg(long, value_name = "PLAN", value_parser = parse_plan)]
+        grant: Option<gono_server_core::entitlements::Plan>,
+
+        /// Set the number of seats.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..=50))]
+        seats: Option<i64>,
     },
 
     /// Change the name clients show for a user.
@@ -473,6 +500,27 @@ pub enum DeviceCommand {
         #[arg(long, value_name = "ENDPOINT_ID")]
         confirm: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LicenceCommand {
+    /// Make the licence key of `licence.key_file` and print its ID and public key.
+    ///
+    /// The key signs every licence; products build its public key in, by the ID of
+    /// `licence.key_id`. It is made once and never replaced: back it up apart from the
+    /// database, since a lost key means new builds of every product that trusts it. Run this as
+    /// root when the configuration directory belongs to root: the key then gets the group of
+    /// the configuration file, so that the service can read it, and nobody else.
+    Keygen,
+
+    /// Print the ID and public key of the licence key, to build into products.
+    PublicKey,
+}
+
+/// A plan of `user entitlement --grant`.
+fn parse_plan(text: &str) -> Result<gono_server_core::entitlements::Plan, String> {
+    gono_server_core::entitlements::Plan::parse(text)
+        .ok_or_else(|| format!("{text:?} is not a plan: month, quarter or year"))
 }
 
 #[derive(Debug, Args)]

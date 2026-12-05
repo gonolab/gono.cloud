@@ -1493,6 +1493,7 @@ dependencies = [
 name = "gono-account"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "gono-protocol",
  "http",
  "httpdate",

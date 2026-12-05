@@ -28,6 +28,34 @@ build that still sends `input-show` registers as an Input Show device and loses 
   the account page and the mini program's device list (`GET /gono/v1/wechat/devices`,
   `devices/<endpoint_id>`) leave it out.
 
+- **Entitlements, seats and licences** (`docs/account-api.md`). An account's entitlement to a
+  product says until when it has paid (`paid_until`) and how many of its devices may hold a
+  licence at once (5 seats by default, at most 50). Admins grant 1, 3 or 12 calendar months
+  and change the seats with `gono-cloud user entitlement NAME --product P [--grant PLAN]
+  [--seats N]`, which also shows the entitlement, its devices and its grants. With `[licence]`
+  and a key made by `gono-cloud licence keygen` (never replaced; `licence public-key` prints
+  it), the server issues licence tokens: Ed25519-signed, carrying the key ID, the issuer, the
+  product, a random account ID, the device's key and `expires_at`, which never passes the
+  paid-up date plus `licence.grace_days`. Products check them offline; `gono-account`'s
+  `licence::Verifier` does, and a test vector pins the format. `serve` refuses to start while
+  `[licence]` names a key file that does not exist. The database gains `entitlements`,
+  `entitlement_grants` and `licences` (migration 4, applied when the server starts). The audit
+  log gains `entitlement.granted`, `entitlement.seats_changed` and `licence.issued`.
+- **The account API** for registered devices, authenticated with the device's app password:
+  `GET /gono/v1/account` (entitlement, seats, the product's devices, this device's token),
+  `POST /gono/v1/licence` (a token: `403 not_entitled`, `409 too_many_devices` with the devices,
+  `404 not_offered` without `[licence]`) and `DELETE /gono/v1/devices/<endpoint id>` (signs out
+  another device of the same licence-only product, freeing its seat). A device holds a seat
+  while its latest token has not expired; signing it out, revoking it or moving it to another
+  product frees the seat at once. `gono-account` gains `Server::{account, licence,
+  remove_device}`.
+- **The Products tab of the account page** (`/account/products`, listed while the server
+  issues licences): each licence-only product with the account's subscription, seats and
+  devices, each with "Remove" (`POST /account/devices/<endpoint id>/remove`). The WeChat mini
+  program gets the same: `products` in `GET /gono/v1/wechat/account`,
+  `GET /gono/v1/wechat/products/<product>`, and
+  `POST /gono/v1/wechat/products/<product>/devices/<endpoint_id>/remove` with a fresh code.
+
 - **Subscription messages of the WeChat mini program** (`[wechat.templates]`, none by default).
   The server tells the WeChat bound to an account that a device was added (`device_added`), that
   devices were revoked, with by whom (`device_revoked`, one message for those revoked together),

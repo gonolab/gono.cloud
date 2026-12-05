@@ -101,73 +101,16 @@ impl Key {
 
     /// Reads the key file at `path`. `None` if it does not exist.
     pub fn load(path: &Path) -> Result<Option<Self>> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(Error::Io {
-                    path: path.to_path_buf(),
-                    source,
-                });
-            }
-        };
-        let key = parse_key(&bytes).ok_or_else(|| Error::Io {
-            path: path.to_path_buf(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the key file must hold 32 bytes or 64 hex digits",
-            ),
-        })?;
-        Ok(Some(Self::from_bytes(&key)))
+        Ok(read_key_file(path)?.map(|key| Self::from_bytes(&key)))
     }
 
     /// Creates the key file at `path` with 32 random bytes, readable by its owner and group
     /// only. Returns `false` if it exists already (a dangling symbolic link counts as
     /// existing): an existing key is never replaced, so read it with [`Key::load`].
     ///
-    /// The key is written to a temporary file in the same directory, synced, and then linked
-    /// to `path`, which fails if the name is taken. So a crash never leaves a partial key
-    /// behind, and of two processes creating it at once, one wins and the other keeps its key.
+    /// See [`create_key_file`] for how it is written.
     pub fn create(path: &Path) -> Result<bool> {
-        let io_error = |source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        };
-        if path.symlink_metadata().is_ok() {
-            return Ok(false);
-        }
-        let dir = path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let temp = dir.join(format!(".{name}.{:016x}.tmp", rand::rng().random::<u64>()));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o640);
-        let mut file = options.open(&temp).map_err(io_error)?;
-        let key: [u8; 32] = rand::rng().random();
-        let linked = file
-            .write_all(&key)
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::hard_link(&temp, path));
-        drop(file);
-        // The key lives on under `path`, or the attempt failed: either way the temporary
-        // name goes.
-        let _ = fs::remove_file(&temp);
-        match linked {
-            Ok(()) => {
-                // Best effort: make the new name durable too.
-                #[cfg(unix)]
-                if let Ok(dir) = fs::File::open(dir) {
-                    let _ = dir.sync_all();
-                }
-                Ok(true)
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(err) => Err(io_error(err)),
-        }
+        create_key_file(path, 0o640)
     }
 
     /// HMAC-SHA256 of `message` for `label`, which names what the digest is for: the input is
@@ -219,6 +162,80 @@ impl Key {
             .open_in_place(nonce, purpose.aad(id), &mut buffer)
             .ok()?;
         Some(plain.to_vec())
+    }
+}
+
+/// Reads a key file of 32 bytes: raw, or 64 hex digits (surrounding white space ignored).
+/// `None` if it does not exist.
+pub(crate) fn read_key_file(path: &Path) -> Result<Option<[u8; 32]>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(Error::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let key = parse_key(&bytes).ok_or_else(|| Error::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the key file must hold 32 bytes or 64 hex digits",
+        ),
+    })?;
+    Ok(Some(key))
+}
+
+/// Creates a key file at `path` with 32 random bytes and permissions `mode` (on Unix).
+/// Returns `false` if it exists already (a dangling symbolic link counts as existing): an
+/// existing key is never replaced.
+///
+/// The key is written to a temporary file in the same directory, synced, and then linked to
+/// `path`, which fails if the name is taken. So a crash never leaves a partial key behind, and
+/// of two processes creating it at once, one wins and the other keeps its key.
+pub(crate) fn create_key_file(path: &Path, mode: u32) -> Result<bool> {
+    let io_error = |source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    if path.symlink_metadata().is_ok() {
+        return Ok(false);
+    }
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = dir.join(format!(".{name}.{:016x}.tmp", rand::rng().random::<u64>()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.open(&temp).map_err(io_error)?;
+    let key: [u8; 32] = rand::rng().random();
+    let linked = file
+        .write_all(&key)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::hard_link(&temp, path));
+    drop(file);
+    // The key lives on under `path`, or the attempt failed: either way the temporary name
+    // goes.
+    let _ = fs::remove_file(&temp);
+    match linked {
+        Ok(()) => {
+            // Best effort: make the new name durable too.
+            #[cfg(unix)]
+            if let Ok(dir) = fs::File::open(dir) {
+                let _ = dir.sync_all();
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(io_error(err)),
     }
 }
 

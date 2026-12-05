@@ -243,6 +243,7 @@ user sets up there:
 | S3 (`/account/s3`) | The user's buckets and access keys ([s3.md](s3.md)). |
 | Direct connections (`/account/direct`) | The devices registered for remote access ("Remote access" below). |
 | Relay (`/account/relay`) | The relay's address, whether it carries the account's devices at full speed (the relay service) or only at the limited rate (direct connections alone), the devices connected to it now and the sessions they reported. It needs direct connections, which admit the devices to the relay already. |
+| Products (`/account/products`) | The licence-only products such as Input Show: the account's subscription, its seats and the devices signed in, each with "Remove", which signs the device out and frees its seat ("Licences" below). Listed only while the server issues licences; it needs no service. |
 
 The forms of the overview that change how the account signs in or is recovered (binding and
 unbinding WeChat, Google or GitHub, adding, replacing and removing the email address, two-step
@@ -1041,6 +1042,48 @@ directory. It cannot read the device directory, so it admits only the devices of
 systemd unit whose `ExecStart` is `/usr/local/bin/gono-cloud relay`, and do not run `serve` with
 the same `[relay]` on that host.
 
+## Licences
+
+Licence-only products such as Input Show sign their devices in to an account only to hold the
+product's licence: a token that the server signs and the product checks offline
+([account-api.md](account-api.md)). Every server with an https `base_url` registers such
+devices, with or without the relay; it issues licences only with a licence key:
+
+```toml
+[licence]
+key_id = "cloud-2026-12"
+```
+
+```sh
+sudo gono-cloud --config /etc/gono-cloud/config.toml licence keygen
+sudo gono-cloud --config /etc/gono-cloud/config.toml licence public-key
+sudo systemctl restart gono-cloud
+```
+
+- `keygen` makes `licence.key` next to the configuration (mode `0640`, the configuration's
+  group) once, and refuses to replace it. `public-key` prints the key ID and the public key,
+  which the products build in. `serve` refuses to start while `[licence]` names a key file that
+  does not exist.
+- **Back the key up** with the configuration, apart from the database. Products trust no other
+  key, so losing it means new builds of every product. To rotate it, make a new key with a new
+  `key_id` and `key_file` and switch once the products trust both ([account-api.md](account-api.md)
+  4.3).
+- **Entitlements** say until when an account has paid for a product, and how many of its
+  devices may hold a licence at once (5 seats by default). Grant them with the CLI:
+
+  ```sh
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product input-show --grant year
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product input-show --seats 10
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product input-show
+  ```
+
+  A grant adds 1, 3 or 12 calendar months (`month`, `quarter`, `year`) from the later of now and
+  the paid-up date; the last command shows the entitlement, the devices and the grants.
+- **Tokens** are valid for `lifetime_days` (30 by default), never past the paid-up date plus
+  `grace_days`; devices ask for the next one after `renew_after_days` (7). A device removed on
+  the account page or in the mini program frees its seat at once, and keeps working until its
+  token expires.
+
 ## Logs
 
 The server logs to the journal:
@@ -1141,7 +1184,8 @@ A complete backup consists of:
 
 - the configuration, `/etc/gono-cloud/config.toml`, and the key of two-step verification next
   to it, `/etc/gono-cloud/two-factor.key` (keep it apart from copies of the database; it also
-  encrypts the secrets of S3 access keys);
+  encrypts the secrets of S3 access keys), and the licence key, `/etc/gono-cloud/licence.key`,
+  if the server issues licences ("Licences" above);
 - the database, `/var/lib/gono-cloud/gono-cloud.db` (or the MySQL database): accounts, app
   passwords, file metadata (ids, ETags, favorites, locks) and the instance id;
 - the data directory, `/var/lib/gono-cloud/data/`: the users' files.

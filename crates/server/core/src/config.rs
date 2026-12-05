@@ -83,6 +83,10 @@ pub struct Config {
     /// `[two_factor]`: two-step verification of web sign-ins.
     #[serde(default)]
     pub two_factor: TwoFactorConfig,
+    /// `[licence]`: the key licence tokens are signed with. Without it the server issues
+    /// none.
+    #[serde(default)]
+    pub licence: Option<LicenceConfig>,
     /// `[smtp]`: the mail server that sends the codes of email addresses and password resets.
     #[serde(default)]
     pub smtp: SmtpConfig,
@@ -521,6 +525,78 @@ impl Default for TwoFactorConfig {
             config_dir: None,
         }
     }
+}
+
+/// Default of `licence.key_file`, relative to the configuration file's directory.
+pub const DEFAULT_LICENCE_KEY_FILE: &str = "licence.key";
+
+/// `[licence]` table: the server's licence key (`docs/account-api.md`, "Licence tokens").
+/// Without the table the server issues no licences: `POST /gono/v1/licence` answers
+/// `404 not_offered`. Entitlements are kept and shown either way.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LicenceConfig {
+    /// The licence key: the 32-byte Ed25519 seed (raw, or 64 hex digits) in a file outside the
+    /// data and database directories, readable by the service only. `gono-cloud licence
+    /// keygen` makes it. Relative paths are resolved against the configuration file's
+    /// directory.
+    #[serde(default = "default_licence_key_file")]
+    pub key_file: PathBuf,
+    /// The key's ID, which every token carries (`kid`) and products build in next to the
+    /// public key: `[a-z0-9][a-z0-9.-]{0,63}`, for example `cloud-2026-12`. A new key gets a
+    /// new ID.
+    pub key_id: String,
+    /// The longest a token is valid, in days (1 to 366).
+    #[serde(default = "default_lifetime_days")]
+    pub lifetime_days: u32,
+    /// After how many days a device should ask for its next token (1 to `lifetime_days`).
+    #[serde(default = "default_renew_after_days")]
+    pub renew_after_days: u32,
+    /// How many days a token may outlive the paid-up date (0 to 31).
+    #[serde(default)]
+    pub grace_days: u32,
+}
+
+fn default_licence_key_file() -> PathBuf {
+    PathBuf::from(DEFAULT_LICENCE_KEY_FILE)
+}
+
+fn default_lifetime_days() -> u32 {
+    30
+}
+
+fn default_renew_after_days() -> u32 {
+    7
+}
+
+impl LicenceConfig {
+    /// Seconds in a day.
+    const DAY: i64 = 24 * 60 * 60;
+
+    /// The longest a token is valid, in seconds.
+    pub fn lifetime_secs(&self) -> i64 {
+        i64::from(self.lifetime_days) * Self::DAY
+    }
+
+    /// After how long a device should renew, in seconds.
+    pub fn renew_after_secs(&self) -> i64 {
+        i64::from(self.renew_after_days) * Self::DAY
+    }
+
+    /// How long a token may outlive the paid-up date, in seconds.
+    pub fn grace_secs(&self) -> i64 {
+        i64::from(self.grace_days) * Self::DAY
+    }
+}
+
+/// Whether `id` is a valid `licence.key_id`.
+pub fn is_key_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
 
 /// `[relay]` table: the iroh relay through which devices (Input Show and later products) reach
@@ -1190,6 +1266,9 @@ impl Config {
         }
         resolve(&mut self.two_factor.key_file);
         self.two_factor.config_dir = Some(base_dir.to_path_buf());
+        if let Some(licence) = self.licence.as_mut() {
+            resolve(&mut licence.key_file);
+        }
         for file in [
             self.logging.file.as_mut(),
             self.relay.tls_cert.as_mut(),
@@ -1306,6 +1385,44 @@ impl Config {
 
         // [wechat]
         self.validate_wechat(&mut reject);
+
+        // [licence]
+        if let Some(licence) = &self.licence {
+            if licence.key_file.as_os_str().is_empty() {
+                reject("licence.key_file", "must not be empty".to_owned());
+            }
+            if !is_key_id(&licence.key_id) {
+                reject(
+                    "licence.key_id",
+                    format!(
+                        "{:?} is not a key ID: 1 to 64 of a-z, 0-9, '.' and '-', starting with a \
+                         letter or digit",
+                        licence.key_id
+                    ),
+                );
+            }
+            if !(1..=366).contains(&licence.lifetime_days) {
+                reject(
+                    "licence.lifetime_days",
+                    format!("must be 1 to 366, got {}", licence.lifetime_days),
+                );
+            }
+            if !(1..=licence.lifetime_days.max(1)).contains(&licence.renew_after_days) {
+                reject(
+                    "licence.renew_after_days",
+                    format!(
+                        "must be 1 to lifetime_days ({}), got {}",
+                        licence.lifetime_days, licence.renew_after_days
+                    ),
+                );
+            }
+            if licence.grace_days > 31 {
+                reject(
+                    "licence.grace_days",
+                    format!("must be 0 to 31, got {}", licence.grace_days),
+                );
+            }
+        }
 
         // [oauth.*]
         validate_oauth(&self.oauth.google, "google", &mut reject);
@@ -1871,6 +1988,31 @@ impl Config {
                  the configuration directory",
                 key.display()
             ));
+        }
+        if let Some(licence) = &self.licence {
+            let key = &licence.key_file;
+            let db_dir = self
+                .db
+                .path
+                .parent()
+                .filter(|dir| self.db.backend == Backend::Sqlite && !dir.as_os_str().is_empty())
+                .filter(|dir| self.two_factor.config_dir.as_deref() != Some(*dir));
+            let in_data_dir = !self.storage.data_dir.as_os_str().is_empty()
+                && key.starts_with(&self.storage.data_dir);
+            if in_data_dir || db_dir.is_some_and(|dir| key.starts_with(dir)) {
+                warnings.push(format!(
+                    "licence.key_file {} lies in the data or database directory: a copy of it \
+                     would let anyone sign licences; keep it in the configuration directory",
+                    key.display()
+                ));
+            }
+            if self.server.base_url.scheme() != "https" {
+                warnings.push(
+                    "[licence] is set, but server.base_url is not https: licences are issued \
+                     by the account API (POST /gono/v1/licence), which needs an https origin"
+                        .to_owned(),
+                );
+            }
         }
         if let Some(url) = self
             .db
@@ -2782,6 +2924,76 @@ mod tests {
         config.db.path = PathBuf::from("/etc/gono-cloud/gono-cloud.db");
         config.two_factor.key_file = PathBuf::from("/etc/gono-cloud/two-factor.key");
         assert!(config.warnings().iter().all(|w| !w.contains("two_factor")));
+    }
+
+    #[test]
+    fn the_licence_table_has_defaults_checks_and_warnings() {
+        assert!(parse(MINIMAL).licence.is_none());
+        let mut config = parse(&format!(
+            "{MINIMAL}\n[licence]\nkey_id = \"cloud-2026-12\"\n"
+        ));
+        let licence = config.licence.clone().unwrap();
+        assert_eq!(licence.key_file, Path::new("licence.key"));
+        assert_eq!(
+            (
+                licence.lifetime_days,
+                licence.renew_after_days,
+                licence.grace_days
+            ),
+            (30, 7, 0)
+        );
+        assert_eq!(licence.lifetime_secs(), 30 * 86_400);
+        assert_eq!(licence.renew_after_secs(), 7 * 86_400);
+        assert_eq!(licence.grace_secs(), 0);
+        assert!(issue_keys(&config).is_empty());
+        config.resolve_relative_paths(Path::new("/etc/gono-cloud"));
+        assert_eq!(
+            config.licence.as_ref().unwrap().key_file,
+            Path::new("/etc/gono-cloud/licence.key")
+        );
+        assert!(
+            config.warnings().iter().all(|w| !w.contains("licence")),
+            "{:?}",
+            config.warnings()
+        );
+        // Next to the data, or served from a plain HTTP origin.
+        config.licence.as_mut().unwrap().key_file = config.storage.data_dir.join("licence.key");
+        config.server.base_url = Url::parse("http://cloud.example.com/").unwrap();
+        let warnings: Vec<String> = config
+            .warnings()
+            .into_iter()
+            .filter(|w| w.contains("licence"))
+            .collect();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+
+        // A key ID is required, and every number has its range.
+        assert!(
+            Config::from_toml(&format!("{MINIMAL}\n[licence]\n")).is_err(),
+            "key_id is required"
+        );
+        let bad = parse(&format!(
+            "{MINIMAL}\n[licence]\nkey_id = \"Cloud 2026\"\nkey_file = \"\"\n\
+             lifetime_days = 0\nrenew_after_days = 8\ngrace_days = 40\n"
+        ));
+        assert_eq!(
+            issue_keys(&bad),
+            [
+                "licence.key_file",
+                "licence.key_id",
+                "licence.lifetime_days",
+                "licence.renew_after_days",
+                "licence.grace_days"
+            ]
+        );
+        let renew_later = parse(&format!(
+            "{MINIMAL}\n[licence]\nkey_id = \"k\"\nlifetime_days = 7\nrenew_after_days = 8\n"
+        ));
+        assert_eq!(issue_keys(&renew_later), ["licence.renew_after_days"]);
+        assert!(is_key_id("cloud-2026-12"));
+        assert!(is_key_id("0.test"));
+        assert!(!is_key_id("-cloud"));
+        assert!(!is_key_id(""));
+        assert!(!is_key_id(&"a".repeat(65)));
     }
 
     #[test]

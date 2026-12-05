@@ -223,6 +223,29 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         None
     };
 
+    // Licences are issued by the account service, with the key of `[licence]`. A configured key
+    // that cannot be read stops the start.
+    let licences = match &connect {
+        Some(_) => crate::account_api::Licences::from_config(
+            &config,
+            &gono_server_connect::origin(base_url),
+        )?
+        .map(Arc::new),
+        None => None,
+    };
+    if let (Some(licences), Some(licence)) = (&licences, &config.licence) {
+        warn_if_readable_by_others(&licence.key_file, "licence.key_file");
+        tracing::info!(
+            key_id = licences.key.kid(),
+            public_key = %licences.key.public_key_hex(),
+            "licences issued at /gono/v1/licence"
+        );
+    } else if config.licence.is_some() {
+        tracing::warn!(
+            "[licence] is set, but the account service is off: it needs an https server.base_url"
+        );
+    }
+
     // The relay serves devices beside the HTTP server. A relay that cannot start stops the
     // start, like any other configuration error; one that fails later is logged and leaves the
     // file server running.
@@ -416,6 +439,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         oauth,
         terms_url: config.sign_in.terms_url.clone().map(Arc::new),
         restores: Default::default(),
+        licences,
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));
     // The mini program's subscription messages, while a template is configured.

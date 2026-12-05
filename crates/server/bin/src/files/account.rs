@@ -8,6 +8,7 @@
 //! | `GET /account/s3` | S3: the user's buckets and access keys (see [`s3`]). |
 //! | `GET /account/direct` | Direct connections: the devices registered for remote access. |
 //! | `GET /account/relay` | Relay: its address, the rate it reads the account's devices at, those connected to it now and the sessions they reported (see [`relay`]). |
+//! | `GET /account/products` | Products: the licence-only products, with the account's entitlement, seats and devices of each (see [`products`]). |
 //! | `POST /account/display-name` | Change the display name. |
 //! | `POST /account/password` | Change the web login password (needs the current one). The other browser sessions end; this one stays. |
 //! | `POST /account/username` | Change the username of an account made by a sign-up, until a device or app signed in to it (once a day). |
@@ -22,6 +23,7 @@
 //! | `POST /account/devices/<endpoint id>/revoke` | Revoke it, and the devices it introduced that are ticked. |
 //! | `POST /account/devices/<endpoint id>/sign-out` | Stop remote access for a device that stays in use: sign it out (protocol 9.4). |
 //! | `POST /account/devices/<endpoint id>/pairing` | Let the device send pairing requests for an hour. |
+//! | `POST /account/devices/<endpoint id>/remove` | Sign out a device of a licence-only product, freeing its seat (see [`products`]). |
 //! | `POST /account/two-factor/start` | Start enrolling two-step verification (needs confirming it is you). |
 //! | `GET /account/two-factor` | The QR code and key of the enrolment, and the form for its first code. |
 //! | `POST /account/two-factor/confirm` | Turn it on with the first code; the recovery codes follow once. The other browser sessions end; this one stays. |
@@ -46,6 +48,8 @@
 //! connectivity is off) a notice that says so. Both are pages, answered with `200`. The relay
 //! tab belongs to direct connections, which admit the account's devices to the relay already,
 //! at the limited rate; the tab says whether the relay service raises that to the full rate.
+//! The products tab is the exception: it belongs to no service, and is listed only while this
+//! server issues licences ([`products::offered`]).
 //!
 //! The forms of a tab need its service as well: without it they answer the tab's notice with
 //! `403`, and so does the confirmation page of a device's revocation. While the server does
@@ -68,6 +72,7 @@
 
 pub(crate) mod email;
 pub(crate) mod methods;
+pub(crate) mod products;
 pub(crate) mod relay;
 pub(crate) mod s3;
 
@@ -90,7 +95,7 @@ use gono_server_core::{
     audit::{self, Actor},
     db,
     devices::{self, Device, EndpointId, RevokedBy},
-    password, products,
+    password,
     services::Service,
     two_factor::{self, TurnedOff},
     users, web_sessions,
@@ -129,16 +134,19 @@ pub enum Tab {
     Direct,
     /// The relay, as the account's devices use it.
     Relay,
+    /// The licence-only products: entitlements, seats and devices.
+    Products,
 }
 
 impl Tab {
     /// Every tab, in the order of the tab bar.
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Overview,
         Self::Webdav,
         Self::S3,
         Self::Direct,
         Self::Relay,
+        Self::Products,
     ];
 
     /// Where the tab lives: [`OVERVIEW`], `/account/webdav`, ...
@@ -149,6 +157,7 @@ impl Tab {
             Self::S3 => format!("{ACCOUNT}/s3"),
             Self::Direct => format!("{ACCOUNT}/direct"),
             Self::Relay => format!("{ACCOUNT}/relay"),
+            Self::Products => format!("{ACCOUNT}/products"),
         }
     }
 
@@ -162,12 +171,12 @@ impl Tab {
         web::see_other(&format!("{}?done={done}", self.path()), &[])
     }
 
-    /// The service the tab needs, `None` for the overview. The relay tab needs direct
-    /// connections: they admit the account's devices to the relay already, at the limited
-    /// rate, and the tab says whether the relay service raises it.
+    /// The service the tab needs, `None` for the overview and the products. The relay tab
+    /// needs direct connections: they admit the account's devices to the relay already, at the
+    /// limited rate, and the tab says whether the relay service raises it.
     fn service(self) -> Option<Service> {
         match self {
-            Self::Overview => None,
+            Self::Overview | Self::Products => None,
             Self::Webdav => Some(Service::Webdav),
             Self::S3 => Some(Service::S3),
             Self::Direct | Self::Relay => Some(Service::Direct),
@@ -182,6 +191,7 @@ impl Tab {
             Self::S3 => t.svc_s3,
             Self::Direct => t.svc_direct,
             Self::Relay => t.svc_relay,
+            Self::Products => t.account_products,
         }
     }
 
@@ -338,11 +348,18 @@ struct AccountFrame {
 }
 
 impl AccountFrame {
-    fn new(visitor: &Visitor, tab: Tab, notice: Option<String>, error: Option<String>) -> Self {
+    fn new(
+        state: &AppState,
+        visitor: &Visitor,
+        tab: Tab,
+        notice: Option<String>,
+        error: Option<String>,
+    ) -> Self {
         let t = visitor.t();
         Self {
             tabs: Tab::ALL
                 .into_iter()
+                .filter(|each| *each != Tab::Products || products::offered(state))
                 .map(|each| TabLink {
                     href: each.path(),
                     label: each.label(t),
@@ -457,6 +474,15 @@ struct RelayPage {
     relay: relay::RelayView,
 }
 
+/// `account/products.html`.
+#[derive(Template)]
+#[template(path = "account/products.html")]
+struct ProductsPage {
+    chrome: Chrome,
+    frame: AccountFrame,
+    products: Vec<products::ProductBlock>,
+}
+
 /// `account/off.html`: a tab the visitor cannot use, with the notice that says why.
 #[derive(Template)]
 #[template(path = "account/off.html")]
@@ -516,6 +542,7 @@ page!(
     S3Page,
     DirectPage,
     RelayPage,
+    ProductsPage,
     OffPage,
     CreatedPage,
     RevokePage,
@@ -597,10 +624,10 @@ fn off_page(
 
 /// For the forms of `tab`: `Err` with the tab's notice and `403` while the account lacks the
 /// tab's service. While this server does not offer it, the handlers answer `404` themselves.
-fn needs_service(visitor: &Visitor, tab: Tab) -> Result<(), Box<Response>> {
+fn needs_service(state: &AppState, visitor: &Visitor, tab: Tab) -> Result<(), Box<Response>> {
     match tab.service() {
         Some(service) if !visitor.user.services.has(service) => {
-            let frame = AccountFrame::new(visitor, tab, None, None);
+            let frame = AccountFrame::new(state, visitor, tab, None, None);
             let lead = visitor.t().account_not_enabled;
             Err(Box::new(off_page(
                 visitor,
@@ -658,7 +685,7 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
     };
     let error = error.or(failed);
     let chrome = visitor.chrome(Nav::Account);
-    let frame = AccountFrame::new(visitor, tab, notice, error);
+    let frame = AccountFrame::new(state, visitor, tab, notice, error);
     // Without direct connections, the tab still lists the registered devices so that a lost
     // one can be revoked; every other tab of a service that is off shows only the notice.
     let off = unavailable(state, visitor, tab);
@@ -748,6 +775,18 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
             ),
             Ok(None) => off_page(visitor, frame, not_offered, StatusCode::OK),
             Err(err) => internal(visitor, "relay", &err),
+        },
+        Tab::Products => match products::view(state, visitor, now).await {
+            Ok(Some(products)) => web::render(
+                status,
+                &ProductsPage {
+                    chrome,
+                    frame,
+                    products,
+                },
+            ),
+            Ok(None) => off_page(visitor, frame, not_offered, StatusCode::OK),
+            Err(err) => internal(visitor, "products", &err),
         },
     }
 }
@@ -1222,7 +1261,7 @@ async fn remote_rows(
         .devices_with_presence(visitor.user.user_id)
         .await?
         .into_iter()
-        .filter(|(device, _)| products::is_remote(&device.product))
+        .filter(|(device, _)| gono_server_core::products::is_remote(&device.product))
         .collect();
     let applied = devices::applied(&state.db, visitor.user.user_id).await?;
     let rows = listed
@@ -1330,7 +1369,7 @@ async fn own_device(
         return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     }
     if action == DeviceAction::Manage {
-        needs_service(visitor, Tab::Direct)?;
+        needs_service(state, visitor, Tab::Direct)?;
     }
     let not_found = || Box::new(super::not_found(visitor));
     let key = EndpointId::parse(hex).ok_or_else(not_found)?;
@@ -1338,7 +1377,8 @@ async fn own_device(
         Ok(Some(device))
             if device.user_id == visitor.user.user_id
                 && !device.is_revoked()
-                && (action == DeviceAction::Revoke || products::is_remote(&device.product)) =>
+                && (action == DeviceAction::Revoke
+                    || gono_server_core::products::is_remote(&device.product)) =>
         {
             Ok(device)
         }
@@ -1527,6 +1567,7 @@ fn notice(state: &AppState, t: &'static Text, tab: Tab, done: &str) -> Option<St
         (Tab::Direct, "device-revoked") => t.notice_device_revoked,
         (Tab::Direct, "device-signed-out") => t.notice_device_signed_out,
         (Tab::Direct, "pairing") => t.notice_pairing_open,
+        (Tab::Products, "device-removed") => t.notice_device_removed,
         _ => return None,
     };
     Some(text.to_owned())
@@ -1612,6 +1653,16 @@ pub async fn relay_tab(
     Query(query): Query<DoneQuery>,
 ) -> Response {
     show(&state, &headers, &uri, query, Tab::Relay).await
+}
+
+/// `GET /account/products`.
+pub async fn products_tab(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(query): Query<DoneQuery>,
+) -> Response {
+    show(&state, &headers, &uri, query, Tab::Products).await
 }
 
 /// `GET /account`.
@@ -1937,7 +1988,7 @@ pub async fn create_app_password(
         Ok(visitor) => visitor,
         Err(response) => return *response,
     };
-    if let Err(response) = needs_service(&visitor, Tab::Webdav) {
+    if let Err(response) = needs_service(&state, &visitor, Tab::Webdav) {
         return *response;
     }
     let Some(files) = state.files.clone() else {
@@ -2026,7 +2077,7 @@ pub async fn revoke_app_password(
         Ok(visitor) => visitor,
         Err(response) => return *response,
     };
-    if let Err(response) = needs_service(&visitor, Tab::Webdav) {
+    if let Err(response) = needs_service(&state, &visitor, Tab::Webdav) {
         return *response;
     }
     // Only the user's own: the query names the owner.

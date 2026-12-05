@@ -164,6 +164,7 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{ACCOUNT}/s3"), get(account::s3_tab))
         .route(&format!("{ACCOUNT}/direct"), get(account::direct_tab))
         .route(&format!("{ACCOUNT}/relay"), get(account::relay_tab))
+        .route(&format!("{ACCOUNT}/products"), get(account::products_tab))
         .route(
             &format!("{ACCOUNT}/display-name"),
             post(account::set_display_name),
@@ -216,6 +217,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             &format!("{ACCOUNT}/devices/{{id}}/sign-out"),
             post(account::stop_remote_access),
+        )
+        .route(
+            &format!("{ACCOUNT}/devices/{{id}}/remove"),
+            post(account::products::remove_device),
         )
         .route(
             &format!("{ACCOUNT}/two-factor"),

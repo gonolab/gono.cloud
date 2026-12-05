@@ -48,7 +48,7 @@ use crate::{
 /// How long a close frame may take to send.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn json(status: u16, value: &serde_json::Value) -> Response {
+pub(crate) fn json(status: u16, value: &serde_json::Value) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = (status, serde_json::to_vec(value).unwrap_or_default()).into_response();
     response.headers_mut().insert(
@@ -68,7 +68,7 @@ fn bad_request(message: &str) -> Response {
     )
 }
 
-fn connect_of(state: &AppState) -> Result<Arc<Connect>, Box<Response>> {
+pub(crate) fn connect_of(state: &AppState) -> Result<Arc<Connect>, Box<Response>> {
     state
         .connect
         .clone()
@@ -143,7 +143,7 @@ pub async fn poll(State(state): State<AppState>, body: Bytes) -> Response {
 }
 
 /// The device an authenticated request comes from, or the answer that refuses it.
-async fn device_login(
+pub(crate) async fn device_login(
     state: &AppState,
     connect: &Connect,
     peer: SocketAddr,
@@ -499,6 +499,7 @@ mod tests {
             oauth: None,
             terms_url: None,
             restores: Default::default(),
+            licences: None,
         };
         let app = crate::app::router(state.clone());
         tokio::spawn(async move {
@@ -544,6 +545,22 @@ mod tests {
             let status = response.status();
             let body = response.into_body().collect().await.unwrap().to_bytes();
             (status, String::from_utf8_lossy(&body).into_owned())
+        }
+
+        /// A request without a body, authenticated with `authorization`.
+        async fn call(
+            &self,
+            method: &str,
+            path: String,
+            authorization: String,
+        ) -> (StatusCode, String) {
+            self.send(
+                method,
+                &path,
+                &[("Authorization", &authorization)],
+                String::new(),
+            )
+            .await
         }
 
         /// Starts a registration of `key` as a Desk Show device; returns the answer and the
@@ -898,6 +915,154 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    /// The account API on a server without the relay, as Input Show uses it.
+    #[tokio::test]
+    async fn the_account_api_issues_licences_by_seat_and_removes_devices() {
+        use gono_protocol::account::{
+            AccountInfo, IssuedLicence, TooManyDevices, licence::split, paths as account,
+        };
+        use gono_server_core::{
+            audit::Actor,
+            entitlements::{self, LicenceSettings, NewGrant, Plan, Source},
+            licence::LicenceKey,
+        };
+
+        let mut f = fixture_on(false, true, false).await;
+        f.state.licences = Some(Arc::new(crate::account_api::Licences {
+            key: LicenceKey::from_seed("test-1", &[42; 32]),
+            settings: LicenceSettings {
+                issuer: f.origin(),
+                lifetime: 30 * 86_400,
+                renew_after: 7 * 86_400,
+                grace: 0,
+            },
+        }));
+        let first = f.register_as(&key(1), "Mac", "input-show").await;
+        let second = f.register_as(&key(2), "PC", "input-show").await;
+        let basic =
+            |password: &str| format!("Basic {}", STANDARD.encode(format!("alice:{password}")));
+        let (first, second) = (basic(&first), basic(&second));
+
+        // Credentials are required.
+        let (status, _) = f.send("GET", account::ACCOUNT, &[], String::new()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // No entitlement yet.
+        let (status, body) = f
+            .call("GET", account::ACCOUNT.to_owned(), first.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let info: AccountInfo = serde_json::from_str(&body).unwrap();
+        assert_eq!(info.username, "alice");
+        assert_eq!(info.product, "input-show");
+        assert_eq!(info.entitlement, None);
+        assert_eq!((info.seats.taken, info.seats.limit), (0, 5));
+        assert_eq!(info.devices.len(), 2);
+        assert!(info.devices[0].this_device && !info.devices[1].this_device);
+        assert!(info.devices[0].last_seen_at.is_some(), "the call was seen");
+        assert!(info.licences_offered);
+        assert_eq!(info.licence, None);
+        let (status, body) = f
+            .call("POST", account::LICENCE.to_owned(), first.clone())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("not_entitled"), "{body}");
+
+        // One seat: the first device takes it, the second is refused with the list.
+        entitlements::grant(
+            &f.state.db,
+            f.alice,
+            &NewGrant {
+                product: "input-show",
+                plan: Plan::Month,
+                source: Source::Admin,
+                source_ref: "",
+                actor: Actor::Cli,
+                client_ip: None,
+            },
+            db::unix_now(),
+        )
+        .await
+        .unwrap();
+        entitlements::set_seats(
+            &f.state.db,
+            f.alice,
+            "input-show",
+            1,
+            Actor::Cli,
+            db::unix_now(),
+        )
+        .await
+        .unwrap();
+        let (status, body) = f
+            .call("POST", account::LICENCE.to_owned(), first.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let issued: IssuedLicence = serde_json::from_str(&body).unwrap();
+        assert!(issued.renew_after < issued.expires_at);
+        let licence = split(&issued.token).unwrap().licence;
+        assert_eq!(licence.issuer, f.origin());
+        assert_eq!(licence.device.to_hex(), DeviceIdOf(&key(1)).hex());
+        assert_eq!(licence.expires_at, issued.expires_at);
+        let (status, body) = f
+            .call("POST", account::LICENCE.to_owned(), second.clone())
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let refused: TooManyDevices = serde_json::from_str(&body).unwrap();
+        assert_eq!(refused.error, "too_many_devices");
+        assert_eq!((refused.seats.taken, refused.seats.limit), (1, 1));
+        assert_eq!(refused.devices.len(), 2);
+        assert!(refused.devices[0].licensed_until.is_some());
+        assert!(refused.devices[1].this_device);
+
+        // The account names this device's token, and its entitlement.
+        let (_, body) = f
+            .call("GET", account::ACCOUNT.to_owned(), first.clone())
+            .await;
+        let info: AccountInfo = serde_json::from_str(&body).unwrap();
+        assert_eq!(info.licence.as_ref().unwrap().token, issued.token);
+        let entitlement = info.entitlement.unwrap();
+        assert_eq!(entitlement.plan, "month");
+        assert!(entitlement.active);
+        assert_eq!((info.seats.taken, info.seats.limit), (1, 1));
+
+        // The second device removes the first, which frees the seat at once.
+        let devices = |hex: String| format!("{}/{hex}", account::DEVICES);
+        for (target, by) in [
+            (DeviceIdOf(&key(2)).hex(), second.clone()),
+            ("not-a-key".to_owned(), second.clone()),
+            (DeviceIdOf(&key(9)).hex(), second.clone()),
+        ] {
+            let (status, body) = f.call("DELETE", devices(target), by).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        }
+        let (status, _) = f
+            .call("DELETE", devices(DeviceIdOf(&key(1)).hex()), second.clone())
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = f
+            .call("GET", account::ACCOUNT.to_owned(), first.clone())
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "signed out");
+        let (status, body) = f
+            .call("POST", account::LICENCE.to_owned(), second.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // A server without [licence] issues none.
+        f.state.licences = None;
+        let (status, body) = f
+            .call("POST", account::LICENCE.to_owned(), second.clone())
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("not_offered"), "{body}");
+        let (_, body) = f.call("GET", account::ACCOUNT.to_owned(), second).await;
+        let info: AccountInfo = serde_json::from_str(&body).unwrap();
+        assert!(!info.licences_offered);
+        // Its token is still listed until it expires: devices check it offline.
+        assert!(info.licence.is_some());
     }
 
     #[tokio::test]

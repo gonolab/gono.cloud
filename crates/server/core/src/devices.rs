@@ -35,6 +35,7 @@ use crate::{
     app_passwords,
     audit::{self, Actor, Record},
     db::{self, Flag, Pool, Tx},
+    entitlements,
     error::{Error, Result},
     products::{self, Class},
     wechat::{self, Message},
@@ -479,6 +480,10 @@ pub(crate) async fn register(
             .bind(old_password)
             .execute(&mut **tx)
             .await?;
+        if moved {
+            // A licence is for one product: the device leaves its seat of the old one.
+            entitlements::release_in(tx, existing.id).await?;
+        }
         let device = get_in(tx, existing.id).await?;
         if moved && products::is_remote(&device.product) {
             append_event(
@@ -668,6 +673,20 @@ pub async fn list(pool: &Pool, user_id: i64) -> Result<Vec<Device>> {
         "SELECT {COLUMNS} FROM devices WHERE user_id = ? ORDER BY id"
     )))
     .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(Device::from).collect())
+}
+
+/// The registered devices of `user_id` of `product` (neither revoked nor signed out), oldest
+/// first.
+pub async fn list_active(pool: &Pool, user_id: i64, product: &str) -> Result<Vec<Device>> {
+    let rows: Vec<DeviceRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM devices \
+         WHERE user_id = ? AND product = ? AND app_password_id IS NOT NULL ORDER BY id"
+    )))
+    .bind(user_id)
+    .bind(product)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(Device::from).collect())
@@ -909,6 +928,7 @@ pub async fn revoke(
                 .execute(&mut *tx)
                 .await?;
         }
+        entitlements::release_in(&mut tx, id).await?;
         // Kept after the account is deleted, which removes the entry (protocol 9.1).
         sqlx::query(tx.backend().pick(
             "INSERT OR IGNORE INTO revoked_keys (endpoint_id, revoked_at) VALUES (?, ?)",
@@ -997,6 +1017,8 @@ pub async fn leave(pool: &Pool, id: i64, actor: Actor, now: i64) -> Result<Optio
         .bind(device.app_password_id)
         .execute(&mut *tx)
         .await?;
+    // Signing out frees the device's seat at once.
+    entitlements::release_in(&mut tx, id).await?;
     audit::record_in(
         &mut tx,
         &Record::new(device.user_id, "device.removed", actor).device(device.endpoint_id),

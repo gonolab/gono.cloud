@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use gono_server_core::{
     audit::Actor,
     db,
+    entitlements::{self, NewGrant, Plan, Source},
     identities::{self, How, Unbound, Which},
-    password,
+    password, products,
     services::Service,
     storage::DataLayout,
     two_factor::{self, TurnedOff},
@@ -17,7 +18,7 @@ use gono_server_core::{
 
 use super::{
     open_database,
-    output::{format_time, print_table},
+    output::{format_optional_time, format_time, print_table},
 };
 use crate::{
     cli::{ServiceList, UserCommand},
@@ -152,6 +153,12 @@ pub async fn run(config_path: &Path, command: UserCommand) -> anyhow::Result<()>
             }
             Ok(())
         }
+        UserCommand::Entitlement {
+            username,
+            product,
+            grant,
+            seats,
+        } => entitlement(&pool, &config, &username, &product, grant, seats).await,
         UserCommand::SetDisplayName {
             username,
             display_name,
@@ -261,6 +268,126 @@ fn yes_no(value: bool) -> String {
 }
 
 /// `user services`: prints the services of `username`, or turns some on and others off.
+/// `user entitlement`: grants or sets seats first, then shows the entitlement, the product's
+/// devices and the grants.
+async fn entitlement(
+    pool: &db::Pool,
+    config: &gono_server_core::Config,
+    username: &gono_server_core::Username,
+    product: &str,
+    grant: Option<Plan>,
+    seats: Option<i64>,
+) -> anyhow::Result<()> {
+    let user = users::get(pool, username).await?;
+    if products::find(product).is_none() {
+        let known: Vec<&str> = products::PRODUCTS.iter().map(|p| p.slug).collect();
+        bail!(
+            "the server does not know the product {product:?}; it knows {}",
+            known.join(", ")
+        );
+    }
+    let now = db::unix_now();
+    if let Some(plan) = grant {
+        let (entitlement, grant) = entitlements::grant(
+            pool,
+            user.id,
+            &NewGrant {
+                product,
+                plan,
+                source: Source::Admin,
+                source_ref: "",
+                actor: Actor::Cli,
+                client_ip: None,
+            },
+            now,
+        )
+        .await?;
+        println!(
+            "Granted {username} a {} of {product} from {}: paid up until {}.",
+            plan.as_str(),
+            format_time(grant.starts_at),
+            format_time(entitlement.paid_until)
+        );
+    }
+    if let Some(seats) = seats {
+        if entitlements::set_seats(pool, user.id, product, seats, Actor::Cli, now)
+            .await?
+            .is_none()
+        {
+            bail!("{username} has no entitlement to {product}: grant one first");
+        }
+        println!("{username} has {seats} seats of {product} now.");
+    }
+    let view = entitlements::product_view(pool, user.id, product, now).await?;
+    let Some(entitlement) = &view.entitlement else {
+        println!("{username} has no entitlement to {product}.");
+        return Ok(());
+    };
+    let grace = config
+        .licence
+        .as_ref()
+        .map_or(0, gono_server_core::config::LicenceConfig::grace_secs);
+    let state = if entitlement.is_active(now, grace) {
+        "active"
+    } else {
+        "lapsed"
+    };
+    println!("Product:    {product}");
+    println!("Plan:       {}", entitlement.plan.as_str());
+    println!(
+        "Paid until: {} ({state})",
+        format_time(entitlement.paid_until)
+    );
+    println!(
+        "Seats:      {} of {} taken",
+        view.seats_taken, view.seats_limit
+    );
+    println!("Account ID: {} (in its licences)", entitlement.account_ref);
+    println!();
+    if view.devices.is_empty() {
+        println!("No device of {product} is registered.");
+    } else {
+        let rows: Vec<Vec<String>> = view
+            .devices
+            .iter()
+            .map(|entry| {
+                vec![
+                    entry.device.endpoint_id.short(),
+                    entry.device.name.clone(),
+                    entry.device.platform.clone(),
+                    format_optional_time(entry.licensed_until, "-"),
+                    format_optional_time(entry.device.last_seen_at, "never"),
+                ]
+            })
+            .collect();
+        print_table(
+            &["DEVICE", "NAME", "PLATFORM", "LICENSED UNTIL", "LAST SEEN"],
+            &rows,
+        );
+    }
+    println!();
+    let rows: Vec<Vec<String>> = entitlements::grants(pool, user.id, product)
+        .await?
+        .into_iter()
+        .map(|grant| {
+            vec![
+                format_time(grant.granted_at),
+                grant.plan,
+                format_time(grant.starts_at),
+                format_time(grant.ends_at),
+                if grant.source_ref.is_empty() {
+                    grant.source
+                } else {
+                    format!("{} {}", grant.source, grant.source_ref)
+                },
+                grant.actor,
+            ]
+        })
+        .collect();
+    print_table(&["GRANTED", "PLAN", "FROM", "UNTIL", "SOURCE", "BY"], &rows);
+    Ok(())
+}
+
 async fn services(
     pool: &db::Pool,
     username: &gono_server_core::Username,

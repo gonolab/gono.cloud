@@ -135,6 +135,7 @@ fn help_lists_every_subcommand() {
         "user",
         "app-password",
         "device",
+        "licence",
         "s3",
         "rescan",
     ] {
@@ -1052,6 +1053,133 @@ async fn the_two_step_key_is_created_once_and_its_loss_stops_serve() {
     assert!(text(&reset.stdout).contains("Reset the two-step verification of admin"));
     let again = run(&mut instance.command(&["user", "reset-two-factor", "admin"]));
     assert!(text(&again.stdout).contains("has no two-step verification"));
+}
+
+#[test]
+fn the_licence_key_is_made_once_and_entitlements_are_granted() {
+    let instance = Instance::new();
+    assert!(instance.init().status.success());
+    let shown = |args: &[&str]| {
+        let output = run(&mut instance.command(args));
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let refused = |args: &[&str]| {
+        let output = run(&mut instance.command(args));
+        assert!(!output.status.success(), "{}", text(&output.stdout));
+        text(&output.stderr)
+    };
+
+    // Without [licence] there is no key to make.
+    assert!(refused(&["licence", "keygen"]).contains("[licence]"));
+    assert!(shown(&["config", "check"]).contains("no licences issued"));
+    let mut config = std::fs::read_to_string(instance.config()).unwrap();
+    config.push_str("\n[licence]\nkey_id = \"test-1\"\n");
+    std::fs::write(instance.config(), config).unwrap();
+    assert!(refused(&["licence", "public-key"]).contains("licence keygen"));
+
+    let made = shown(&["licence", "keygen"]);
+    assert!(made.contains("key_id:     test-1"), "{made}");
+    let public_key = made
+        .lines()
+        .find_map(|line| line.strip_prefix("public_key: "))
+        .unwrap()
+        .to_owned();
+    assert_eq!(public_key.len(), 64);
+    assert!(public_key.bytes().all(|b| b.is_ascii_hexdigit()));
+    let key = instance.dir.path().join("licence.key");
+    assert_eq!(std::fs::read(&key).unwrap().len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&key).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640, "{mode:o}");
+    }
+    // Never replaced; printed again on request.
+    assert!(refused(&["licence", "keygen"]).contains("never replaced"));
+    assert!(shown(&["licence", "public-key"]).contains(&public_key));
+    let check = shown(&["config", "check"]);
+    assert!(
+        check.contains("test-1") && !check.contains("(missing)"),
+        "{check}"
+    );
+
+    // Entitlements.
+    let none = shown(&["user", "entitlement", "admin", "--product", "input-show"]);
+    assert!(
+        none.contains("admin has no entitlement to input-show"),
+        "{none}"
+    );
+    let granted = shown(&[
+        "user",
+        "entitlement",
+        "admin",
+        "--product",
+        "input-show",
+        "--grant",
+        "year",
+    ]);
+    assert!(
+        granted.contains("Granted admin a year of input-show"),
+        "{granted}"
+    );
+    assert!(granted.contains("(active)"), "{granted}");
+    assert!(granted.contains("0 of 5 taken"), "{granted}");
+    assert!(granted.contains("No device of input-show"), "{granted}");
+    assert!(
+        granted
+            .lines()
+            .any(|line| line.contains("year") && line.contains("admin") && line.ends_with("cli")),
+        "{granted}"
+    );
+    let seats = shown(&[
+        "user",
+        "entitlement",
+        "admin",
+        "--product",
+        "input-show",
+        "--seats",
+        "3",
+    ]);
+    assert!(seats.contains("0 of 3 taken"), "{seats}");
+    assert!(
+        refused(&["user", "entitlement", "admin", "--product", "other"])
+            .contains("does not know the product")
+    );
+    assert!(
+        refused(&[
+            "user",
+            "entitlement",
+            "admin",
+            "--product",
+            "input-show",
+            "--grant",
+            "week"
+        ])
+        .contains("not a plan")
+    );
+    assert!(
+        refused(&[
+            "user",
+            "entitlement",
+            "admin",
+            "--product",
+            "desk-show",
+            "--seats",
+            "2"
+        ])
+        .contains("grant one first")
+    );
+
+    // A configured key that is gone stops serve: products trust no other.
+    std::fs::remove_file(&key).unwrap();
+    let serve = run(&mut instance.command(&["serve"]));
+    assert!(!serve.status.success());
+    let logs = format!("{}{}", text(&serve.stdout), text(&serve.stderr));
+    assert!(
+        logs.contains("licence.key_file") && logs.contains("licence keygen"),
+        "{logs}"
+    );
 }
 
 #[tokio::test]

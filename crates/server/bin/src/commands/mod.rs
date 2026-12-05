@@ -4,6 +4,7 @@ pub mod app_password;
 pub mod config_check;
 pub mod device;
 pub mod init;
+pub mod licence;
 pub(crate) mod output;
 pub mod relay;
 pub mod rescan;

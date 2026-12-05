@@ -8,6 +8,10 @@
 //!   starting with [`key::STATEMENT_PREFIX`].
 //! - [`Origin`]: the checks that bind every URL the server names, and every statement the
 //!   device signs, to the origin the user entered.
+//! - The account API on [`Server`] (`docs/account-api.md`): [`Server::account`],
+//!   [`Server::licence`], [`Server::remove_device`] and [`Server::sign_out`], with the
+//!   device's [`Credentials`].
+//! - [`licence`]: checking licence tokens offline against the server's public keys.
 //!
 //! gono-connect builds on this crate for products with remote access, and re-exports its
 //! registration API. A product without remote access (a licence-only one) uses it directly.
@@ -19,12 +23,17 @@
 //! device IDs are read as bytes, and the server checked their keys when the devices
 //! registered.
 
+mod account;
 pub mod key;
+pub mod licence;
 mod origin;
 mod register;
 #[cfg(feature = "webpki-roots")]
 mod tls;
 
+pub use account::LicenceAnswer;
+/// The documents of the account API (`docs/account-api.md`).
+pub use gono_protocol::account as account_api;
 pub use gono_protocol::connect as protocol;
 pub use key::DeviceKey;
 pub use origin::Origin;
@@ -81,7 +90,29 @@ pub enum Error {
     /// The signing callback of a [`DeviceKey`] failed.
     #[error("the device key could not sign: {0}")]
     Sign(String),
+    /// The server no longer takes the device's credential (`401` on an account call): the
+    /// device was signed out, removed by another device of the account, or revoked, or the
+    /// account was disabled. The device deletes its credential and licence token.
+    #[error("the device is signed out")]
+    SignedOut,
 }
 
 /// Result alias of this crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rustls::{ClientConfig, RootCertStore};
+
+    /// A TLS configuration for tests on loopback over plain HTTP, also without
+    /// `webpki-roots`.
+    pub(crate) fn tls() -> ClientConfig {
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("ring supports the default protocol versions")
+            .with_root_certificates(RootCertStore::empty())
+            .with_no_client_auth()
+    }
+}

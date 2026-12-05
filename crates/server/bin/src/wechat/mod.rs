@@ -6,12 +6,14 @@
 //! | `POST /gono/v1/wechat/session` | Exchanges the mini program's sign-in code with WeChat: a session for a bound openid, a signup token otherwise. |
 //! | `POST /gono/v1/wechat/bind` | Binds the openid of a signup token to the account of a bind ticket from the account page, and opens a session. |
 //! | `POST /gono/v1/wechat/bind/preview` | The account `bind` would bind to, after `bind`'s checks, changing nothing. |
-//! | `GET /gono/v1/wechat/account` | The name and services of the session's account (`Authorization: Bearer <session>`), which services this server offers, and since when the WeChat is bound. |
+//! | `GET /gono/v1/wechat/account` | The name and services of the session's account (`Authorization: Bearer <session>`), which services this server offers, since when the WeChat is bound, and a summary of each licence-only product (`products`). |
 //! | `POST /gono/v1/wechat/logout` | Ends the session. |
 //! | `GET /gono/v1/wechat/devices` | The devices of the session's account, as the account page lists them: active, signed out and revoked. |
 //! | `GET /gono/v1/wechat/devices/<endpoint id>` | One of them, with the devices it introduced (its approvals), which revoking it can take along. |
 //! | `POST /gono/v1/wechat/devices/<endpoint id>/sign-out` | Stops remote access for the device (protocol 9.4), with a fresh code of the account's WeChat. |
 //! | `POST /gono/v1/wechat/devices/<endpoint id>/revoke` | Revokes the device and the introduced devices ticked with it (protocol 9.1, 9.2), with a fresh code. |
+//! | `GET /gono/v1/wechat/products/<product>` | A licence-only product of the session's account: its entitlement, seats and registered devices (`GET /gono/v1/wechat/account` has a summary of each in `products`). |
+//! | `POST /gono/v1/wechat/products/<product>/devices/<endpoint id>/remove` | Signs out a device of the product, freeing its seat, with a fresh code. |
 //! | `POST /gono/v1/wechat/unbind` | Unbinds the WeChat from the account (every session of it ends), with a fresh code; never its last way in. |
 //! | `POST /gono/v1/wechat/signup` | With `[wechat] allow_signup`: creates an account (no service, no password, a generated username) for the WeChat of a signup token, and opens a session. |
 //! | `POST /gono/v1/wechat/account` | Changes the display name, and the username of an account made by a sign-up until a device or app signed in to it. |
@@ -68,7 +70,8 @@
 //!   mini program behind one address (a carrier's NAT) do not lock each other out. `account`
 //!   and `logout` cost a token only for a bearer token that is no session, and are refused for
 //!   those only, as device authentication is.
-//! - **Actions on the account** (`devices/<id>/sign-out`, `devices/<id>/revoke`, `unbind`)
+//! - **Actions on the account** (`devices/<id>/sign-out`, `devices/<id>/revoke`,
+//!   `products/<product>/devices/<id>/remove`, `unbind`)
 //!   need, beside the session, a fresh
 //!   code of `wx.login()` from the WeChat bound to the account, on a phone ([`fresh_code_of`]):
 //!   it stands in for the second step that the account page asks for (protocol 10). Each
@@ -104,6 +107,7 @@ use gono_server_core::{
     config::{MessageState, WeChatConfig, WeChatTemplates, verify_file_name},
     db,
     devices::{self, Device, EndpointId},
+    entitlements::{self, ProductView},
     identities::{self, Provider},
     products,
     services::Service,
@@ -612,6 +616,14 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
                 post(revoke_device).fallback(not_found),
             )
             .route(
+                &format!("{API_PATH}/products/{{product}}"),
+                get(show_product).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/devices/{{endpoint_id}}/remove"),
+                post(remove_product_device).fallback(not_found),
+            )
+            .route(
                 &format!("{API_PATH}/unbind"),
                 post(unbind).fallback(not_found),
             )
@@ -759,6 +771,18 @@ fn account_json(state: &AppState, account: &Account) -> serde_json::Value {
         "has_password": account.has_password,
         "can_change_username": account.can_change_username,
     })
+}
+
+/// `200` with [`account_json`] and the summary of the licence-only products (`products`), as
+/// `GET account` and `POST account` answer. The answers that hand over a session leave
+/// `products` out.
+async fn account_with_products(state: &AppState, account: &Account) -> Response {
+    let mut body = account_json(state, account);
+    match products_json(state, account.user_id).await {
+        Ok(products) => body["products"] = products,
+        Err(err) => return database(&err, "read the account's products"),
+    }
+    json(StatusCode::OK, &body)
 }
 
 /// The answer that hands over a new session.
@@ -1042,7 +1066,7 @@ pub async fn account(
         Err(()) => return wechat.refused(client),
     };
     match store::lookup(&state.db, &wechat.app_id, token, db::unix_now()).await {
-        Ok(Lookup::Live(account)) => json(StatusCode::OK, &account_json(&state, &account)),
+        Ok(Lookup::Live(account)) => account_with_products(&state, &account).await,
         Ok(Lookup::Expired) => not_signed_in("session_expired"),
         Ok(Lookup::Disabled) => error(StatusCode::FORBIDDEN, "account_disabled"),
         Ok(Lookup::Unknown) => wechat.refused(client),
@@ -1227,6 +1251,173 @@ pub async fn show_device(
         fields.insert("introduced".into(), introduced.into());
     }
     json(StatusCode::OK, &entry)
+}
+
+/// The summary of a licence-only product for the account: `product`, its `name`, the
+/// `entitlement` (`plan`, `paid_until`, `active`; `null` without one) and the `seats`
+/// (`taken`, `limit`).
+fn product_summary(
+    state: &AppState,
+    product: &str,
+    view: &ProductView,
+    now: i64,
+) -> serde_json::Value {
+    let grace = crate::account_api::grace(state);
+    serde_json::json!({
+        "product": product,
+        "name": products::name(product, true),
+        "entitlement": view
+            .entitlement
+            .as_ref()
+            .map(|e| crate::account_api::entitlement(e, grace, now)),
+        "seats": crate::account_api::seats(view),
+    })
+}
+
+/// `products` of `GET /gono/v1/wechat/account`: a summary of every licence-only product
+/// ([`product_summary`]), whether the account has an entitlement to it or not.
+async fn products_json(
+    state: &AppState,
+    user_id: i64,
+) -> gono_server_core::Result<serde_json::Value> {
+    let now = db::unix_now();
+    let mut summaries = Vec::new();
+    for product in products::licence_only() {
+        let view = entitlements::product_view(&state.db, user_id, product, now).await?;
+        summaries.push(product_summary(state, product, &view, now));
+    }
+    Ok(summaries.into())
+}
+
+/// The licence-only product `slug`, or `not_found`.
+fn licence_only_product(slug: &str) -> Result<&'static str, Box<Response>> {
+    products::licence_only()
+        .find(|product| *product == slug)
+        .ok_or_else(|| Box::new(error(StatusCode::NOT_FOUND, "not_found")))
+}
+
+/// `GET /gono/v1/wechat/products/<product>`: the product's page at once: [`product_summary`],
+/// whether the server issues licences, and the account's registered devices of the product
+/// (`endpoint_id`, `short_id`, `name`, `platform`, `platform_name`, `version`,
+/// `registered_at`, `last_seen_at`, `licensed_until` while the device holds a seat). Only
+/// licence-only products have such a page; others are `not_found`.
+pub async fn show_product(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+) -> Response {
+    let wechat = match wechat_of(&state) {
+        Ok(wechat) => wechat,
+        Err(response) => return *response,
+    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let account = match session_account(&state, &wechat, client, &headers).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+    let product = match licence_only_product(&slug) {
+        Ok(product) => product,
+        Err(response) => return *response,
+    };
+    let now = db::unix_now();
+    let view = match entitlements::product_view(&state.db, account.user_id, product, now).await {
+        Ok(view) => view,
+        Err(err) => return database(&err, "read a product of the account"),
+    };
+    let mut body = product_summary(&state, product, &view, now);
+    let devices: Vec<serde_json::Value> = view
+        .devices
+        .iter()
+        .map(|entry| {
+            let device = &entry.device;
+            serde_json::json!({
+                "endpoint_id": device.endpoint_id.to_hex(),
+                "short_id": device.endpoint_id.short(),
+                "name": device.name,
+                "platform": device.platform,
+                "platform_name": crate::login_flow::platform_name(&device.platform),
+                "version": device.version,
+                "registered_at": device.registered_at,
+                "last_seen_at": device.last_seen_at,
+                "licensed_until": entry.licensed_until,
+            })
+        })
+        .collect();
+    body["devices"] = devices.into();
+    body["licences_offered"] = state.licences.is_some().into();
+    json(StatusCode::OK, &body)
+}
+
+/// `POST /gono/v1/wechat/products/<product>/devices/<endpoint id>/remove` `{code, platform}`:
+/// signs out a registered device of the account and licence-only product, with a fresh code
+/// of the account's WeChat, as the account page's "Remove" does. Its seat is free at once; its
+/// token stays valid until it expires. A device that is not a registered device of the account
+/// and product (signed out already, revoked, another account's) is `not_found`.
+pub async fn remove_product_device(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::extract::Path((slug, hex)): axum::extract::Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let wechat = match wechat_of(&state) {
+        Ok(wechat) => wechat,
+        Err(response) => return *response,
+    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let account = match session_account(&state, &wechat, client, &headers).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+    if let Err(response) = wechat.admit_action(client, account.user_id) {
+        return *response;
+    }
+    let response = async {
+        let request: CodeRequest = match parse(body) {
+            Ok(request) => request,
+            Err(response) => return *response,
+        };
+        let product = match licence_only_product(&slug) {
+            Ok(product) => product,
+            Err(response) => return *response,
+        };
+        let not_found = || error(StatusCode::NOT_FOUND, "not_found");
+        let Some(key) = EndpointId::parse(&hex) else {
+            return not_found();
+        };
+        let device = match devices::find(&state.db, key).await {
+            Ok(Some(device))
+                if device.user_id == account.user_id
+                    && device.product == product
+                    && device.is_active() =>
+            {
+                device
+            }
+            Ok(_) => return not_found(),
+            Err(err) => return database(&err, "find a device"),
+        };
+        if let Err(response) = fresh_code_of(&state, &wechat, client, &request, &account).await {
+            return *response;
+        }
+        let Some(connect) = &state.connect else {
+            return not_found();
+        };
+        match connect.sign_out(&device, Actor::MiniProgram).await {
+            Ok(_) => {
+                tracing::info!(
+                    %client,
+                    user = %account.username,
+                    device = %device.endpoint_id.short(),
+                    "device removed in the mini program"
+                );
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(err) => database(&err, "remove a device"),
+        }
+    }
+    .await;
+    wechat.charge(client, response)
 }
 
 /// `POST /gono/v1/wechat/logout`.
@@ -1806,7 +1997,7 @@ pub async fn rename(
     }
     // Read again through the session, as `account` would.
     match store::lookup(&state.db, &wechat.app_id, token, now).await {
-        Ok(Lookup::Live(account)) => json(StatusCode::OK, &account_json(&state, &account)),
+        Ok(Lookup::Live(account)) => account_with_products(&state, &account).await,
         Ok(Lookup::Expired | Lookup::Unknown) => not_signed_in("not_signed_in"),
         Ok(Lookup::Disabled) => error(StatusCode::FORBIDDEN, "account_disabled"),
         Err(err) => failed(&err),

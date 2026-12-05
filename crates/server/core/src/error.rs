@@ -220,6 +220,11 @@ pub enum Error {
     /// configuration) is not JSON.
     #[error("the {0} of a bucket must be JSON")]
     InvalidJson(&'static str),
+
+    /// An entitlement cannot be granted or changed as asked: a product the server does not
+    /// know, or seats out of range.
+    #[error("invalid entitlement: {0}")]
+    InvalidEntitlement(&'static str),
 }
 
 /// Errors raised while loading or validating the configuration file.

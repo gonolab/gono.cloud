@@ -107,7 +107,10 @@ there:
 - The device is in no directory. Registering, signing out and revoking it append no events,
   send no `device.*` messages, and queue no WeChat mini program messages.
 - The account page and the mini program's device list (`docs/wechat-miniprogram.md`) leave
-  these devices out; the product's own pages show them.
+  these devices out; the account page's Products tab and the mini program's product page show
+  them.
+- What such a device asks of its account (entitlement, seats, licence tokens) is the account
+  API, `docs/account-api.md`.
 
 **Device caps** (15). The remote products of an account share one cap of 50 devices; each
 licence-only product has a cap of 50 of its own.
@@ -1497,6 +1500,7 @@ clipboard, no screen, no file names, and no addresses published by devices.
 | `device.renamed`, `device.settings` | 6.3 | device or user | old and new values |
 | `device.revoked` | 9.2 | user, admin, CLI, mini program | device; the devices it introduced that were revoked along with it |
 | `device.removed` | 9.4 | device, user, mini program | — |
+| `entitlement.granted`, `entitlement.seats_changed`, `licence.issued` | `docs/account-api.md` 5 | admin, CLI; device | product, plan, seats, ... |
 | `device.connected` | Control connection from an address the device did not use last time | device | client IP |
 | `device.flapping` | 5.1 | — | device, the client IPs involved |
 | `connect.requested` | 7.2 | device | target, service, purpose, outcome (allowed or error code) |

@@ -481,7 +481,7 @@ async fn s3_visitor(
     csrf: &str,
 ) -> Result<Visitor, Box<Response>> {
     let visitor = form_visitor(state, headers, uri, csrf).await?;
-    needs_service(&visitor, Tab::S3)?;
+    needs_service(state, &visitor, Tab::S3)?;
     Ok(visitor)
 }
 

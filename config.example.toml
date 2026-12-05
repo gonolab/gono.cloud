@@ -187,6 +187,19 @@ allowed_endpoints = []
 # released. Two-step verification still works for accounts that turn it on. Default: false.
 # require_two_factor = true
 
+# [licence]
+# The licence key that signs the licence tokens of licence-only products such as Input Show
+# (docs/account-api.md). Without this table the server issues no licences. Make the key once
+# with `gono-cloud licence keygen` and back it up with this file, apart from the database:
+# products build its public key in, by key_id, and trust no other key. `serve` refuses to start
+# while key_file does not exist. A key is never replaced: a new key gets a new key_id and a new
+# key_file.
+# key_id = "cloud-2026-12"        # [a-z0-9][a-z0-9.-]{0,63}
+# key_file = "licence.key"        # relative to this file. Default: "licence.key"
+# lifetime_days = 30              # the longest a token is valid, 1 to 366. Default: 30
+# renew_after_days = 7            # when devices ask for the next token. Default: 7
+# grace_days = 0                  # how long a token may outlive the paid-up date, 0 to 31
+
 [s3]
 # The S3-compatible API: S3 clients and applications upload files with an access key, and files
 # can be published for anonymous download. A bucket is a folder of its owner's tree, so files

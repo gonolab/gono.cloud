@@ -22,8 +22,9 @@
 //! - notify_push, when `notify_push.enabled`: the WebSocket at `/push/ws` and the pre-auth
 //!   endpoint `/index.php/apps/notify_push/pre_auth`: see [`crate::notify_push`].
 //! - The account service under `/gono/v1/` when `server.base_url` is HTTPS: device
-//!   registration and signing out; with the relay enabled, remote connectivity as well (the
-//!   control channel). See [`crate::connect`].
+//!   registration and signing out (see [`crate::connect`]) and the account API with its
+//!   licences (see [`crate::account_api`]); with the relay enabled, remote connectivity as well
+//!   (the control channel).
 //! - The web admin UI under `admin.path`, when `admin.enabled`: see [`crate::admin`].
 //! - The web file UI under `/apps/files/`, when `files_ui.enabled`: see [`crate::files`]; the
 //!   sign-in page `/login`, `/logout`, the theme switch and the assets of every HTML page:
@@ -71,6 +72,7 @@ use tower_http::compression::{CompressionLayer, Predicate};
 use url::Url;
 
 use crate::{
+    account_api,
     admin::{self, Admin},
     auth::{AuthOutcome, Authenticator, basic_challenge},
     client_ip::client_ip,
@@ -114,6 +116,9 @@ pub struct AppState {
     /// The account service (device registration and signing out), when `server.base_url` is
     /// HTTPS; with the relay enabled, remote connectivity as well ([`AppState::remote`]).
     pub connect: Option<Arc<gono_server_connect::Connect>>,
+    /// The licence key and its settings, when `[licence]` is configured
+    /// ([`crate::account_api`]). Without it the account API issues no licences.
+    pub licences: Option<Arc<account_api::Licences>>,
     /// What the account page and the admin UI show of the S3 API, when `s3.enabled`.
     pub s3: Option<Arc<S3Ui>>,
     /// Outgoing mail, when `smtp.enabled`: the codes that bind email addresses and reset
@@ -265,6 +270,15 @@ pub fn router(state: AppState) -> Router {
                     .layer(axum::extract::DefaultBodyLimit::max(wechat::MAX_BODY_BYTES)),
             )
             .route(paths::DEVICE, axum::routing::delete(connect::sign_out));
+        // The account API (`docs/account-api.md`).
+        use gono_protocol::account::paths as account;
+        router = router
+            .route(account::ACCOUNT, get(account_api::account))
+            .route(account::LICENCE, post(account_api::licence))
+            .route(
+                &format!("{}/{{endpoint_id}}", account::DEVICES),
+                axum::routing::delete(account_api::remove_device),
+            );
     }
     if state.remote().is_some() {
         use gono_protocol::connect::paths;
@@ -671,6 +685,7 @@ mod tests {
             oauth: None,
             terms_url: None,
             restores: Default::default(),
+            licences: None,
         };
         Fixture {
             dir,

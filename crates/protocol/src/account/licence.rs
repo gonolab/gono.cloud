@@ -1,0 +1,263 @@
+//! Licence tokens (`docs/account-api.md`, "Licence tokens"): the server's signed word that a
+//! device of an account may use a product's paid features until a time.
+//!
+//! The construction is the one of the connect protocol's signed statements (protocol 2.3) with
+//! a context of its own:
+//!
+//! - the payload is a [`Licence`] as UTF-8 JSON, serialized once by the server;
+//! - the signature is Ed25519 by the server's licence key over
+//!   `"gono-licence v1" ‖ 0x00 ‖ payload` ([`signed_bytes`]);
+//! - the token is `base64url(payload) "." base64url(signature)`, without padding.
+//!
+//! There is no algorithm header to trust: the algorithm is Ed25519, and the key ID (`kid`)
+//! sits inside the signed payload. The context keeps a token from being taken for any other
+//! statement, and any other statement from being taken for a token.
+//!
+//! This crate has no Ed25519 implementation: [`sign_with`] takes the signature from a callback
+//! (the server signs with ring), and [`split`] only takes a token apart. `gono-account`'s
+//! `licence` module verifies tokens.
+//!
+//! **The verifier's rule.** A device is licensed while `now < expires_at`. The server sets
+//! `expires_at` to the earlier of `issued_at` plus the token lifetime and `paid_until` plus its
+//! grace period, so a token never outlives what was paid for. `plan` and `paid_until` are for
+//! display.
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+
+use crate::connect::DeviceId;
+
+/// The signature context: the signed bytes start with it and a zero byte.
+pub const CONTEXT: &str = "gono-licence v1";
+
+/// The payload version this crate reads and writes ([`Licence::v`]).
+pub const VERSION: u32 = 1;
+
+/// The largest payload, in bytes. A payload is about 330 bytes.
+pub const MAX_PAYLOAD_BYTES: usize = 2048;
+
+/// The length of an Ed25519 signature.
+pub const SIGNATURE_BYTES: usize = 64;
+
+/// The payload of a licence token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Licence {
+    /// The payload version, [`VERSION`]. A verifier refuses others.
+    pub v: u32,
+    /// The ID of the key that signed it: verifiers hold the public keys by ID, so keys can
+    /// rotate.
+    pub kid: String,
+    /// The server origin that issued it, `https://cloud.example.com`.
+    pub issuer: String,
+    /// The product it licenses.
+    pub product: String,
+    /// The account, as an opaque ID of the account and product: random, never derived from
+    /// the account's name, email address or phone number. Paired devices see it.
+    pub account: String,
+    /// The device it was issued to, as its key (64 lowercase hex digits). A peer compares it
+    /// with the key the device authenticated with.
+    pub device: DeviceId,
+    /// The plan of the account's latest grant: `month`, `quarter` or `year`.
+    pub plan: String,
+    /// The account is paid up until then, UNIX seconds.
+    pub paid_until: i64,
+    /// When the server issued it, UNIX seconds.
+    pub issued_at: i64,
+    /// The device is licensed until then (exclusive), UNIX seconds.
+    pub expires_at: i64,
+    /// The token's own ID.
+    pub id: String,
+}
+
+impl Licence {
+    /// Whether it licenses its device at `now` (UNIX seconds): `now < expires_at`.
+    pub fn is_live(&self, now: i64) -> bool {
+        now < self.expires_at
+    }
+}
+
+/// Why a token is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LicenceError {
+    /// Not a token: not two base64url parts, too large, or not a payload.
+    #[error("malformed licence token")]
+    Malformed,
+    /// Another payload version than [`VERSION`].
+    #[error("licence token of version {0}")]
+    UnsupportedVersion(u32),
+    /// Signed by a key the verifier does not hold (its `kid`).
+    #[error("licence token signed by an unknown key {0:?}")]
+    UnknownKey(String),
+    /// The signature does not hold.
+    #[error("bad licence token signature")]
+    BadSignature,
+    /// Issued by another server than the one the verifier trusts.
+    #[error("licence token of another issuer {0:?}")]
+    WrongIssuer(String),
+    /// Issued for another product.
+    #[error("licence token for another product {0:?}")]
+    WrongProduct(String),
+    /// Issued to another device.
+    #[error("licence token of another device")]
+    WrongDevice,
+    /// Expired: `now` is not before `expires_at`.
+    #[error("licence token expired at {0}")]
+    Expired(i64),
+}
+
+/// The bytes a signature covers: [`CONTEXT`] ‖ 0x00 ‖ `payload`.
+pub fn signed_bytes(payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(CONTEXT.len() + 1 + payload.len());
+    bytes.extend_from_slice(CONTEXT.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// Serializes `licence` and has `sign` sign it: `sign` gets [`signed_bytes`] of the payload
+/// and returns the Ed25519 signature of the licence key over them. Returns the token.
+pub fn sign_with<E>(
+    licence: &Licence,
+    sign: impl FnOnce(&[u8]) -> Result<[u8; SIGNATURE_BYTES], E>,
+) -> Result<String, E> {
+    let payload = serde_json::to_vec(licence).unwrap_or_default();
+    let signature = sign(&signed_bytes(&payload))?;
+    Ok(format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(&payload),
+        URL_SAFE_NO_PAD.encode(signature)
+    ))
+}
+
+/// A token taken apart, its signature not yet verified. Nothing in it may be acted on before
+/// the signature holds: read `licence.kid` to find the key, then verify `signature` over
+/// [`signed_bytes`] of `payload`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unverified {
+    /// The payload as it was signed.
+    pub payload: Vec<u8>,
+    /// The signature.
+    pub signature: [u8; SIGNATURE_BYTES],
+    /// The payload, parsed.
+    pub licence: Licence,
+}
+
+/// Takes `token` apart without verifying it: [`LicenceError::Malformed`] unless it is two
+/// base64url parts without padding, a payload of at most [`MAX_PAYLOAD_BYTES`] that parses,
+/// and a signature of 64 bytes; [`LicenceError::UnsupportedVersion`] for another `v`.
+pub fn split(token: &str) -> Result<Unverified, LicenceError> {
+    // Base64 grows by 4/3; refuse oversized input before decoding it.
+    if token.len() > (MAX_PAYLOAD_BYTES + SIGNATURE_BYTES) / 3 * 4 + 8 {
+        return Err(LicenceError::Malformed);
+    }
+    let (payload, signature) = token.split_once('.').ok_or(LicenceError::Malformed)?;
+    let payload = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| LicenceError::Malformed)?;
+    if payload.len() > MAX_PAYLOAD_BYTES {
+        return Err(LicenceError::Malformed);
+    }
+    let signature: [u8; SIGNATURE_BYTES] = URL_SAFE_NO_PAD
+        .decode(signature)
+        .ok()
+        .and_then(|signature| signature.try_into().ok())
+        .ok_or(LicenceError::Malformed)?;
+    // The version first, so that a later payload that no longer parses as this one is
+    // reported as what it is.
+    #[derive(Deserialize)]
+    struct Version {
+        v: u32,
+    }
+    let Version { v } = serde_json::from_slice(&payload).map_err(|_| LicenceError::Malformed)?;
+    if v != VERSION {
+        return Err(LicenceError::UnsupportedVersion(v));
+    }
+    let licence = serde_json::from_slice(&payload).map_err(|_| LicenceError::Malformed)?;
+    Ok(Unverified {
+        payload,
+        signature,
+        licence,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn licence() -> Licence {
+        Licence {
+            v: VERSION,
+            kid: "cloud-2026-12".to_owned(),
+            issuer: "https://cloud.example.com".to_owned(),
+            product: "input-show".to_owned(),
+            account: "a_7Q2M9X4K8B1R5T3V".to_owned(),
+            device: "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+                .parse()
+                .unwrap(),
+            plan: "year".to_owned(),
+            paid_until: 1_830_297_600,
+            issued_at: 1_764_892_800,
+            expires_at: 1_767_484_800,
+            id: "l_Xq3MZb7RkT0aVd9L".to_owned(),
+        }
+    }
+
+    #[test]
+    fn tokens_are_payload_and_signature_and_come_apart_again() {
+        let mut signed = Vec::new();
+        let token = sign_with(&licence(), |bytes| {
+            signed = bytes.to_vec();
+            Ok::<_, ()>([7; SIGNATURE_BYTES])
+        })
+        .unwrap();
+        assert!(signed.starts_with(b"gono-licence v1\0{\"v\":1,"));
+        let parts = split(&token).unwrap();
+        assert_eq!(parts.licence, licence());
+        assert_eq!(parts.signature, [7; SIGNATURE_BYTES]);
+        assert_eq!(signed_bytes(&parts.payload), signed);
+        assert!(!token.contains('='));
+        assert!(token.len() < 600, "{}", token.len());
+        assert!(parts.licence.is_live(1_767_484_799));
+        assert!(!parts.licence.is_live(1_767_484_800));
+    }
+
+    #[test]
+    fn malformed_tokens_and_other_versions_are_refused() {
+        let token = sign_with(&licence(), |_| Ok::<_, ()>([7; SIGNATURE_BYTES])).unwrap();
+        let (payload, signature) = token.split_once('.').unwrap();
+        for bad in [
+            "",
+            ".",
+            payload,
+            &format!("{payload}.{signature}="),
+            &format!("{payload}.{}", &signature[..10]),
+            &format!("{payload}.{signature}.{signature}"),
+            &format!("{}.{signature}", URL_SAFE_NO_PAD.encode(b"{\"v\":1}")),
+            &format!("{}.{signature}", URL_SAFE_NO_PAD.encode(b"[]")),
+            &format!("{}.{signature}", "A".repeat(4000)),
+        ] {
+            assert_eq!(split(bad), Err(LicenceError::Malformed), "{bad}");
+        }
+        let later = URL_SAFE_NO_PAD.encode(b"{\"v\":2,\"anything\":true}");
+        assert_eq!(
+            split(&format!("{later}.{signature}")),
+            Err(LicenceError::UnsupportedVersion(2))
+        );
+    }
+
+    #[test]
+    fn unknown_payload_fields_are_ignored() {
+        let mut value = serde_json::to_value(licence()).unwrap();
+        value["later"] = "field".into();
+        let payload = serde_json::to_vec(&value).unwrap();
+        let token = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(&payload),
+            URL_SAFE_NO_PAD.encode([0; SIGNATURE_BYTES])
+        );
+        let parts = split(&token).unwrap();
+        assert_eq!(parts.licence, licence());
+        // The signature covers the payload as sent, unknown fields included.
+        assert_eq!(parts.payload, payload);
+    }
+}

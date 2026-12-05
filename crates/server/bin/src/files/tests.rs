@@ -98,6 +98,7 @@ async fn fixture_with(files: bool) -> Fixture {
         oauth: None,
         terms_url: None,
         restores: Default::default(),
+        licences: None,
     };
     Fixture {
         _dir: dir,
@@ -1357,6 +1358,158 @@ async fn remote_access_stops_for_a_device_without_revoking_it() {
         page.contains(&format!("/account/devices/{hex}/revoke")),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn the_products_tab_shows_the_subscription_and_removes_devices() {
+    use gono_server_core::{
+        audit::Actor,
+        devices,
+        entitlements::{self, LicenceSettings, NewGrant, Plan, Source},
+        licence::LicenceKey,
+    };
+
+    let mut f = fixture().await;
+    let alice = users::get(&f.state.db, &Username::new("alice").unwrap())
+        .await
+        .unwrap()
+        .id;
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    // Without licences, the tab is not listed and says the server does not offer it.
+    let overview = browser.get("/account/").await.text();
+    assert!(!overview.contains("/account/products"), "{overview}");
+    let page = browser.get("/account/products").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.text().contains("does not offer this service"));
+
+    // The account service without the relay, and licences.
+    let connect = gono_server_connect::Connect::new(
+        f.state.db.clone(),
+        gono_server_connect::ConnectConfig {
+            base_url: ORIGIN.parse().unwrap(),
+            relay_url: None,
+            audit_retention_secs: 3600,
+            require_two_factor: false,
+        },
+    )
+    .await
+    .unwrap();
+    f.state.connect = Some(connect);
+    f.state.licences = Some(Arc::new(crate::account_api::Licences {
+        key: LicenceKey::from_seed("test-1", &[42; 32]),
+        settings: LicenceSettings {
+            issuer: ORIGIN.to_owned(),
+            lifetime: 30 * 86_400,
+            renew_after: 7 * 86_400,
+            grace: 0,
+        },
+    }));
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    let laptop = register_device_as(&f.state, alice, 1, "Laptop", "input-show").await;
+    let desk = register_device_as(&f.state, alice, 2, "Desk", "input-show").await;
+    let home = register_device(&f.state, alice, 3, "Home PC").await;
+
+    let overview = browser.get("/account/").await.text();
+    assert!(
+        overview.contains("href=\"/account/products\""),
+        "{overview}"
+    );
+    let page = browser.get("/account/products").await.text();
+    assert!(page.contains("Input Show"), "{page}");
+    assert!(page.contains("No subscription"), "{page}");
+    assert!(page.contains("0 of 5 devices"), "{page}");
+    assert!(page.contains("Laptop") && page.contains("Desk"), "{page}");
+    // A device of a remote product is on the direct connections tab, not here.
+    assert!(!page.contains("Home PC"), "{page}");
+
+    // A year, and a seat for the laptop.
+    let now = db::unix_now();
+    entitlements::grant(
+        &f.state.db,
+        alice,
+        &NewGrant {
+            product: "input-show",
+            plan: Plan::Year,
+            source: Source::Admin,
+            source_ref: "",
+            actor: Actor::Cli,
+            client_ip: None,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO licences (device_id, user_id, product, token_id, kid, token, seated_at, \
+         issued_at, expires_at) VALUES (?, ?, 'input-show', 'l_0000000000000001', 'test-1', 't', \
+         ?, ?, ?)",
+    )
+    .bind(laptop.id)
+    .bind(alice)
+    .bind(now)
+    .bind(now)
+    .bind(now + 86_400)
+    .execute(&f.state.db)
+    .await
+    .unwrap();
+    let page = browser.get("/account/products").await;
+    let csrf = page.csrf();
+    let text = page.text();
+    assert!(text.contains("Yearly, paid until"), "{text}");
+    assert!(text.contains("1 of 5 devices"), "{text}");
+    assert!(text.contains("Seat taken, licence until"), "{text}");
+    assert!(text.contains("No seat"), "{text}");
+    let remove = |device: &devices::Device| {
+        format!("/account/devices/{}/remove", device.endpoint_id.to_hex())
+    };
+    assert!(text.contains(&remove(&laptop)), "{text}");
+
+    // Refused: a forged form, a device of a remote product, another account's device.
+    let forged = browser.post(&remove(&laptop), &[("csrf", "forged")]).await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    let remote = browser.post(&remove(&home), &[("csrf", &csrf)]).await;
+    assert_eq!(remote.status, StatusCode::NOT_FOUND);
+    let layout = DataLayout::new(f._dir.path().join("data"));
+    let hash = password::hash(&SecretString::from("bob password".to_owned())).unwrap();
+    let bob = users::create(
+        &f.state.db,
+        &NewUser {
+            username: &Username::new("bob").unwrap(),
+            display_name: "Bob",
+            password_hash: &hash,
+            is_admin: false,
+            services: gono_server_core::services::Services::ALL,
+        },
+        |id| layout.create_user(id),
+    )
+    .await
+    .unwrap();
+    let bobs = register_device_as(&f.state, bob, 4, "Bob's", "input-show").await;
+    let other = browser.post(&remove(&bobs), &[("csrf", &csrf)]).await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
+    for device in [&laptop, &home, &bobs] {
+        let entry = devices::get(&f.state.db, device.id).await.unwrap().unwrap();
+        assert!(entry.is_active(), "{}", device.name);
+    }
+
+    // The laptop goes, and its seat with it.
+    let removed = browser.post(&remove(&laptop), &[("csrf", &csrf)]).await;
+    assert_eq!(removed.location(), "/account/products?done=device-removed");
+    let entry = devices::get(&f.state.db, laptop.id).await.unwrap().unwrap();
+    assert!(entry.is_signed_out() && !entry.is_revoked());
+    let page = browser
+        .get("/account/products?done=device-removed")
+        .await
+        .text();
+    assert!(page.contains("its seat is free"), "{page}");
+    assert!(page.contains("0 of 5 devices"), "{page}");
+    assert!(!page.contains("Laptop") && page.contains("Desk"), "{page}");
+    assert!(page.contains(&remove(&desk)), "{page}");
+    // Signed out already: nothing to remove.
+    let again = browser.post(&remove(&laptop), &[("csrf", &csrf)]).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
 }
 
 /// Decodes RFC 4648 base32 (spaces allowed), the key the enrolment page shows.

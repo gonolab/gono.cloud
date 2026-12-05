@@ -14,6 +14,9 @@
 //! - [`devices`]: the directory of devices registered for remote access, its event log and
 //!   its approvals.
 //! - [`audit`]: the audit log of remote access.
+//! - [`entitlements`]: what accounts are entitled to per product, the grants, and the
+//!   licences their devices hold.
+//! - [`licence`]: the server's licence key and the tokens it signs.
 //! - [`two_factor`]: two-step verification of accounts.
 //! - [`locks`]: persistent WebDAV locks.
 //! - [`uploads`]: chunked upload sessions.
@@ -40,8 +43,10 @@ pub mod db;
 pub mod devices;
 pub mod direct_downloads;
 pub mod email;
+pub mod entitlements;
 pub mod error;
 pub mod identities;
+pub mod licence;
 pub mod locks;
 pub mod login_flows;
 pub mod meta;

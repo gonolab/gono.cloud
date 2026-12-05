@@ -124,6 +124,11 @@ impl From<gono_account::Error> for Error {
             Account::Http(message) => Self::Http(message),
             Account::Server { status, code } => Self::Server { status, code },
             Account::RegistrationGone => Self::RegistrationGone,
+            // The account API's 401; this crate makes none of those calls.
+            Account::SignedOut => Self::Server {
+                status: 401,
+                code: String::new(),
+            },
             // Not reached: this crate signs with a seed (iroh's key), which cannot fail.
             Account::Sign(message) => Self::Http(message),
         }

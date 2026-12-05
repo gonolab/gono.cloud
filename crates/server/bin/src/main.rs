@@ -1,5 +1,6 @@
 //! `gono-cloud`: command line entry point of Gono Cloud.
 
+mod account_api;
 mod admin;
 mod app;
 mod auth;
@@ -66,6 +67,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::User(command) => commands::user::run(config, command).await,
         Command::AppPassword(command) => commands::app_password::run(config, command).await,
         Command::Device(command) => commands::device::run(config, command).await,
+        Command::Licence(command) => commands::licence::run(config, command),
         Command::S3(command) => commands::s3::run(config, command).await,
         Command::Rescan(args) => commands::rescan::run(config, args).await,
     }

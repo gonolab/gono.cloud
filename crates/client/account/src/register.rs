@@ -130,6 +130,16 @@ impl Server {
         self.origin.as_str()
     }
 
+    /// The HTTP client, bound to the origin's TLS settings.
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// `path` on the origin.
+    pub(crate) fn url(&self, path: &str) -> Url {
+        self.origin.join(path)
+    }
+
     /// The discovery document (protocol 3), checked: its version is the one this crate
     /// speaks ([`Error::UnsupportedVersion`]), it names this origin ([`Error::WrongServer`]),
     /// and its login and WebSocket URLs are on it ([`Error::Url`]).
@@ -216,7 +226,7 @@ fn flow_lifetime(expires_at: i64, server_now: Option<i64>) -> Duration {
 }
 
 /// Reads the body of `response`, at most [`MAX_BODY_BYTES`].
-async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+pub(crate) async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
     let too_large = || Error::Http(format!("the answer is larger than {MAX_BODY_BYTES} bytes"));
     if response
         .content_length()
@@ -239,7 +249,9 @@ async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
 }
 
 /// The body of a successful answer, or the error it names.
-async fn json_body<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> Result<T> {
+pub(crate) async fn json_body<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+) -> Result<T> {
     let status = response.status().as_u16();
     let body = read_body(response).await?;
     if (200..300).contains(&status) {
