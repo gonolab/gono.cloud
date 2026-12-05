@@ -565,7 +565,7 @@ texts! {
     product_seats: "{} of {} devices", "已用 {} 台，共 {} 台";
     no_product_devices: "No device has signed in yet.", "还没有设备登录。";
     product_licence: "Licence", "许可证";
-    product_licensed_until: "Seat taken, licence until {}", "占用席位，许可证至 {}";
+    product_licensed_until: "Holds a seat, licensed until {}", "占用席位，许可至 {}";
     product_no_seat: "No seat", "未占用席位";
     remove_device: "Remove", "移除";
     notice_device_removed: "Removed: the device is signed out and its seat is free. It stops when it next checks in, at the latest when its licence runs out.", "已移除：这台设备已退出登录，席位已释放。它会在下次联网校验时停止使用，最迟在许可证到期时。";

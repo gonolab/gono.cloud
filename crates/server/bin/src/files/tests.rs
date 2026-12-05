@@ -1459,7 +1459,7 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     let text = page.text();
     assert!(text.contains("Yearly, paid until"), "{text}");
     assert!(text.contains("1 of 5 devices"), "{text}");
-    assert!(text.contains("Seat taken, licence until"), "{text}");
+    assert!(text.contains("Holds a seat, licensed until"), "{text}");
     assert!(text.contains("No seat"), "{text}");
     let remove = |device: &devices::Device| {
         format!("/account/devices/{}/remove", device.endpoint_id.to_hex())

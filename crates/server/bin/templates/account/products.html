@@ -11,14 +11,12 @@
     <div class="empty">{{ chrome.t.no_product_devices }}</div>
     {%- else %}
     <div class="table-wrap"><table>
-      <thead><tr><th>{{ chrome.t.name }}</th><th>{{ chrome.t.device_id }}</th><th>{{ chrome.t.product_licence }}</th><th>{{ chrome.t.last_used }}</th><th class="end"></th></tr></thead>
+      <thead><tr><th>{{ chrome.t.relay_device }}</th><th>{{ chrome.t.product_licence }}</th><th class="end"></th></tr></thead>
       <tbody>
       {%- for device in product.devices %}
-        <tr><td><b>{{ device.name }}</b><div class="muted small nowrap">{{ device.what }}</div></td>
-          <td><code>{{ device.short }}</code></td>
-          <td>{% if device.seated %}{{ device.licence }}{% else %}<span class="muted">{{ device.licence }}</span>{% endif %}</td>
-          <td>{{ device.last_seen }}</td>
-          <td class="end"><form method="post" action="/account/devices/{{ device.hex }}/remove"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn danger sm" type="submit">{{ chrome.t.remove_device }}</button></form></td></tr>
+        <tr><td><div class="who"><b>{{ device.name }}</b><span class="mono">{{ device.short }}</span><span class="muted small">{{ device.what }}</span></div></td>
+          <td>{% if device.seated %}{{ device.licence }}{% else %}<span class="muted">{{ device.licence }}</span>{% endif %}<div class="muted small">{{ device.last_seen }}</div></td>
+          <td class="end"><form method="post" action="/account/devices/{{ device.hex }}/remove"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn sm" type="submit">{{ chrome.t.remove_device }}</button></form></td></tr>
       {%- endfor %}
       </tbody>
     </table></div>
