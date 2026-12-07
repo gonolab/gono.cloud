@@ -167,3 +167,102 @@ async fn the_redeem_link_leads_to_the_redeem_form() {
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert_eq!(reply.location(), "/account/products#redeem-code");
 }
+
+/// A device flow of Input Show, and its page with `continue` set to `next` (encoded).
+async fn device_flow(f: &Fixture, next: &str) -> (String, String) {
+    use gono_server_core::{
+        devices::{EndpointId, NewDevice},
+        login_flows,
+    };
+    use secrecy::ExposeSecret as _;
+    let new = NewDevice {
+        endpoint_id: EndpointId([8; 32]),
+        product: "input-show".to_owned(),
+        platform: "windows".to_owned(),
+        name: "Desk".to_owned(),
+        version: String::new(),
+    };
+    let (flow, _) = login_flows::create_device(&f.state.db, &new, db::unix_now())
+        .await
+        .unwrap()
+        .unwrap();
+    let page = format!("/login/v2/flow/{}", flow.login_token.expose_secret());
+    let encoded: String = url::form_urlencoded::byte_serialize(next.as_bytes()).collect();
+    let with_continue = format!("{page}?continue={encoded}");
+    (page, with_continue)
+}
+
+#[tokio::test]
+async fn a_device_sign_in_goes_on_to_its_continue_page() {
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    let (_, page) = device_flow(&f, "/account/purchase/input-show").await;
+    let mut browser = Browser::new(&f.state);
+    // Signed out: the sign-in form of the flow page comes back to it, `continue` and all.
+    let form = browser.get(&page).await;
+    assert_eq!(form.status, StatusCode::OK, "{}", form.text());
+    let csrf = form.field("name=\"csrf\" value=\"");
+    let signed_in = browser
+        .post(
+            &page,
+            &[
+                ("csrf", &csrf),
+                ("action", "login"),
+                ("user", "alice"),
+                ("password", super::ALICE_PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(
+        signed_in.status,
+        StatusCode::SEE_OTHER,
+        "{}",
+        signed_in.text()
+    );
+    assert_eq!(signed_in.location(), page);
+    let consent = browser.get(&page).await;
+    let csrf = consent.field("name=\"csrf\" value=\"");
+    let granted = browser
+        .post(&page, &[("csrf", &csrf), ("action", "grant")])
+        .await;
+    assert_eq!(granted.status, StatusCode::SEE_OTHER, "{}", granted.text());
+    assert_eq!(granted.location(), "/account/purchase/input-show");
+}
+
+#[tokio::test]
+async fn continue_is_a_local_path_and_used_after_grant_only() {
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    for wrong in [
+        "//evil.example/account",
+        "https://evil.example/",
+        "/\\evil.example",
+        "/account/\r\nSet-Cookie: x=1",
+        "account/products",
+        &format!("/{}", "a".repeat(1024)),
+    ] {
+        let (bare, page) = device_flow(&f, wrong).await;
+        let mut browser = Browser::new(&f.state);
+        browser.sign_in().await;
+        let consent = browser.get(&page).await;
+        assert_eq!(consent.status, StatusCode::OK, "{wrong:?}");
+        let csrf = consent.field("name=\"csrf\" value=\"");
+        let granted = browser
+            .post(&page, &[("csrf", &csrf), ("action", "grant")])
+            .await;
+        assert_eq!(granted.status, StatusCode::SEE_OTHER, "{wrong:?}");
+        // The flow page itself, which says that access was granted.
+        assert_eq!(granted.location(), bare, "{wrong:?}");
+    }
+
+    // Cancelling shows the usual page.
+    let (_, page) = device_flow(&f, "/account/purchase/input-show").await;
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    let consent = browser.get(&page).await;
+    let csrf = consent.field("name=\"csrf\" value=\"");
+    let denied = browser
+        .post(&page, &[("csrf", &csrf), ("action", "deny")])
+        .await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.text());
+}

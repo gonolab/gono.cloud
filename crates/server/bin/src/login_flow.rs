@@ -7,6 +7,14 @@
 //! | `GET .../login/v2/flow/<login token>` | The sign-in page, the consent page (when signed in), or the result. |
 //! | `POST .../login/v2/flow/<login token>` | The forms of those pages: `action` = `login`, `grant`, `deny` or `logout`. |
 //!
+//! **`continue`.** A product may open the flow page with `?continue=<path>`, a page of this
+//! server to go on to once the user grants access: 升级到 Pro on a desktop that is not signed in
+//! signs it in and opens the purchase page in one browser trip (`docs/account-api.md`, 8). Only
+//! a local path is taken ([`continue_path`]); anything else is ignored, and the page behaves as
+//! without it. Every detour of the page (the sign-in form, third-party sign-in, two-step
+//! verification and its enrolment) comes back to the page with it ([`here`]), and only `grant`
+//! uses it: `deny` and refusals show the usual pages.
+//!
 //! The pages need no JavaScript. Signing in uses the web login password, never an app
 //! password, and only creates a browser session ([`crate::web`]); the device gets nothing
 //! until the user presses "Grant access" on the consent page, which names the client. The
@@ -417,10 +425,37 @@ async fn device_refusal(
     }
 }
 
-/// Redirects to the page itself (Post/Redirect/Get), with extra `Set-Cookie` values.
+/// The longest `continue` path taken, in bytes.
+const MAX_CONTINUE_BYTES: usize = 1024;
+
+/// The page to go on to after `grant`: the `continue` query field of the flow page, decoded,
+/// if it is a local path (one leading `/`, not `//`, no `\` and no control characters, so no
+/// scheme or host) of at most [`MAX_CONTINUE_BYTES`].
+fn continue_path(uri: &Uri) -> Option<String> {
+    let query = uri.query()?;
+    let (_, value) = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(name, value)| name == "continue" && !value.is_empty())?;
+    (value.len() <= MAX_CONTINUE_BYTES)
+        .then(|| crate::site::local_path(&value).map(str::to_owned))
+        .flatten()
+}
+
+/// The flow page itself, with its `continue` if it has a valid one ([`continue_path`]): where
+/// its detours come back to.
+fn here(uri: &Uri) -> String {
+    match continue_path(uri) {
+        Some(path) => {
+            let encoded: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+            format!("{}?continue={encoded}", uri.path())
+        }
+        None => uri.path().to_owned(),
+    }
+}
+
+/// Redirects to the page itself ([`here`], Post/Redirect/Get), with extra `Set-Cookie` values.
 fn back_to(uri: &Uri, cookies: &[HeaderValue]) -> Response {
     let mut response = StatusCode::SEE_OTHER.into_response();
-    if let Ok(location) = HeaderValue::from_str(uri.path()) {
+    if let Ok(location) = HeaderValue::from_str(&here(uri)) {
         response.headers_mut().insert(header::LOCATION, location);
     }
     for cookie in cookies {
@@ -465,7 +500,7 @@ pub async fn page(
         None => login_page(
             &state,
             &headers,
-            uri.path(),
+            &here(&uri),
             StatusCode::OK,
             &flow.client_name,
             None,
@@ -501,26 +536,23 @@ pub async fn submit(
             return login_page(
                 &state,
                 &headers,
-                uri.path(),
+                &here(&uri),
                 StatusCode::FORBIDDEN,
                 &flow.client_name,
                 Some(t.form_expired_sign_in),
             );
         }
         let password = SecretString::from(form.password);
-        return match state
-            .web
-            .sign_in(client, &form.user, password, uri.path())
-            .await
-        {
+        let page = here(&uri);
+        return match state.web.sign_in(client, &form.user, password, &page).await {
             SignIn::SecondStep(cookie) => web::see_other(web::TWO_STEP_PATH, &[cookie]),
             SignIn::Ok(token) => {
                 let cookies = [
                     state.web.session_cookie(&token),
                     state.web.removal_cookie(CSRF_COOKIE),
                 ];
-                let next = crate::oauth::after_password(&state, &headers, uri.path());
-                if next == uri.path() {
+                let next = crate::oauth::after_password(&state, &headers, &page);
+                if next == page {
                     back_to(&uri, &cookies)
                 } else {
                     web::see_other(&next, &cookies)
@@ -529,7 +561,7 @@ pub async fn submit(
             SignIn::Invalid => login_page(
                 &state,
                 &headers,
-                uri.path(),
+                &page,
                 StatusCode::FORBIDDEN,
                 &flow.client_name,
                 Some(t.wrong_password),
@@ -545,7 +577,7 @@ pub async fn submit(
         return login_page(
             &state,
             &headers,
-            uri.path(),
+            &here(&uri),
             StatusCode::FORBIDDEN,
             &flow.client_name,
             Some(t.session_ended),
@@ -570,7 +602,7 @@ pub async fn submit(
     if form.action == "grant"
         && let Some(device) = &flow.device
         && let Some(refusal) =
-            device_refusal(&state, &headers, user.user_id, device, uri.path()).await
+            device_refusal(&state, &headers, user.user_id, device, &here(&uri)).await
     {
         return refusal;
     }
@@ -591,7 +623,10 @@ pub async fn submit(
                     client_name = flow.client_name,
                     "Login Flow v2 access granted"
                 );
-                back_to(&uri, &[])
+                match continue_path(&uri) {
+                    Some(path) => web::see_other(&path, &[]),
+                    None => back_to(&uri, &[]),
+                }
             }
             Err(err) => {
                 tracing::error!(error = %err, "cannot grant a Login Flow v2 sign-in");

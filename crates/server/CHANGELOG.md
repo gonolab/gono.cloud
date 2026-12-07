@@ -24,6 +24,9 @@ compatible within a major version: released clients keep working with newer serv
   browser it asks the user to open it in their browser. The products tab links to it, and
   `gono-cloud config check` shows what is sold.
 - `/account/redeem`, a short link to the redeem form on the products tab.
+- `continue` on the consent page of a device's sign-in (`/login/v2/flow/<token>?continue=<path>`):
+  once the user grants the device, the browser goes on to that page of the server, such as the
+  purchase page. Only a local path is taken, and every detour of the sign-in keeps it.
 - Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
 
 ## [3.3.0] - 2026-12-07
