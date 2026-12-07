@@ -61,6 +61,7 @@ pub mod path;
 pub mod products;
 pub mod rescan;
 pub mod s3;
+pub mod sales;
 pub mod sealing;
 pub mod secret;
 pub mod services;

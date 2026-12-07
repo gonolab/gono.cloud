@@ -10,6 +10,15 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+### Added
+
+- Prices of licence-only products (`[sales.<product>]`): a list price for each plan sold, and
+  a launch offer with lower prices between two dates. An account that pays a plan below its list
+  price keeps that price for the plan for good, after a lapse too.
+- A paid order grants its plan and locks its offer price in one transaction; an order whose
+  account was deleted while the payment was under way is kept as paid, for a refund.
+- Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
+
 ## [3.3.0] - 2026-12-07
 
 Signing in with a code mailed to the account's email address, and signing up with one; and

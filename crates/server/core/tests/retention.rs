@@ -46,6 +46,7 @@ fn order(user_id: i64) -> NewOrder<'static> {
         channel: "wechat_pay",
         amount: 9_900,
         currency: "CNY",
+        offer: false,
     }
 }
 

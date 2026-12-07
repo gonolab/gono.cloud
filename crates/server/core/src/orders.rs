@@ -5,19 +5,25 @@
 //!   channel's answer settles it ([`settle`]): paid, or closed unpaid; a paid order may be
 //!   refunded later. The grant of a paid order names it (`source = order`, `source_ref` its
 //!   id, [`crate::entitlements`]).
+//! - **Fulfilment.** [`fulfil`] marks a pending order paid and gives what it bought in the same
+//!   write transaction: a grant of its plan and, for an order below the list price, the lock of
+//!   that price ([`crate::sales`]).
 //! - **Retention.** Transaction records must be kept for three years at least from the
 //!   transaction's completion, so an order does not go with its account: `user_id` has no
 //!   foreign key (ids are never reused), and [`purge`], which the janitor runs, deletes the
 //!   orders of deleted accounts [`RETENTION_SECS`] after their last change. The orders of a
 //!   live account stay.
 
+use std::net::IpAddr;
+
 use sqlx::FromRow;
 
 use crate::{
+    audit::Actor,
     db::{self, Pool},
-    entitlements::Plan,
+    entitlements::{self, Entitlement, NewGrant, Plan, Source},
     error::{Error, Result},
-    products,
+    products, sales,
 };
 
 /// How long the orders of a deleted account are kept after their last change, in seconds
@@ -86,6 +92,9 @@ pub struct Order {
     pub amount: i64,
     /// ISO 4217 currency code, `CNY`.
     pub currency: String,
+    /// The amount is below the list price (a launch offer, or the account's locked price):
+    /// paying the order locks it for the account and the plan ([`crate::sales`]).
+    pub offer: bool,
     /// Where it stands.
     pub status: Status,
     /// When it was placed, UNIX seconds.
@@ -109,10 +118,12 @@ pub struct NewOrder<'a> {
     pub amount: i64,
     /// ISO 4217 currency code: three upper-case letters.
     pub currency: &'a str,
+    /// The amount is below the list price ([`crate::sales::Quote::is_offer`]).
+    pub offer: bool,
 }
 
-const COLUMNS: &str = "id, user_id, product, plan, channel, channel_ref, amount, currency, status, \
-                       created_at, updated_at";
+const COLUMNS: &str = "id, user_id, product, plan, channel, channel_ref, amount, currency, offer, \
+                       status, created_at, updated_at";
 
 #[derive(FromRow)]
 struct OrderRow {
@@ -124,6 +135,7 @@ struct OrderRow {
     channel_ref: Option<db::Text>,
     amount: i64,
     currency: db::Text,
+    offer: i64,
     status: db::Text,
     created_at: i64,
     updated_at: i64,
@@ -149,6 +161,7 @@ impl TryFrom<OrderRow> for Order {
             channel_ref: row.channel_ref.map(|text| text.0),
             amount: row.amount,
             currency: row.currency.0,
+            offer: row.offer != 0,
             status,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -184,7 +197,8 @@ pub async fn create(pool: &Pool, new: &NewOrder<'_>, now: i64) -> Result<Order> 
     let id = db::next_id(&mut tx, "orders").await?;
     sqlx::query(
         "INSERT INTO orders (id, user_id, product, plan, channel, channel_ref, amount, currency, \
-         status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'pending', ?, ?)",
+         offer, status, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 'pending', ?, ?)",
     )
     .bind(id)
     .bind(new.user_id)
@@ -193,6 +207,7 @@ pub async fn create(pool: &Pool, new: &NewOrder<'_>, now: i64) -> Result<Order> 
     .bind(new.channel)
     .bind(new.amount)
     .bind(new.currency)
+    .bind(i64::from(new.offer))
     .bind(now)
     .bind(now)
     .execute(&mut *tx)
@@ -207,6 +222,7 @@ pub async fn create(pool: &Pool, new: &NewOrder<'_>, now: i64) -> Result<Order> 
         channel_ref: None,
         amount: new.amount,
         currency: new.currency.to_owned(),
+        offer: new.offer,
         status: Status::Pending,
         created_at: now,
         updated_at: now,
@@ -248,6 +264,102 @@ pub async fn settle(
         == 1;
     tx.commit().await?;
     Ok(settled)
+}
+
+/// What [`fulfil`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fulfilment {
+    /// The order is paid now and its plan granted: the order and the entitlement afterwards.
+    Paid {
+        /// The order, paid.
+        order: Order,
+        /// The account's entitlement, with the order's plan added.
+        entitlement: Entitlement,
+        /// Paying it locked its price for the account and the plan.
+        locked: bool,
+    },
+    /// The order is paid now, but its account was deleted while the payment was under way:
+    /// nothing was granted, and the payment is to be refunded.
+    PaidWithoutAccount(Order),
+    /// The order was not pending (a channel that reports twice, or an order closed before):
+    /// nothing changed.
+    NotPending(Status),
+    /// No such order.
+    NotFound,
+}
+
+/// Marks pending order `id` paid, as its payment channel reported (`channel_ref`, the
+/// channel's id of the transaction), and gives what it bought in the same write transaction:
+/// a grant of its plan (`source = order`, `source_ref` the order id, written to the audit log
+/// with `client_ip`) and, for an order below the list price, the lock of its price
+/// ([`crate::sales`]) unless the account holds one for the plan. The caller checks first that
+/// the channel's report is genuine and that its amount is the order's.
+pub async fn fulfil(
+    pool: &Pool,
+    id: i64,
+    channel_ref: &str,
+    client_ip: Option<IpAddr>,
+    now: i64,
+) -> Result<Fulfilment> {
+    if channel_ref.is_empty() || channel_ref.len() > 128 {
+        return Err(Error::InvalidOrder(
+            "the channel's transaction id must be 1 to 128 bytes",
+        ));
+    }
+    let mut tx = db::begin_immediate(pool).await?;
+    let sql = format!("SELECT {COLUMNS} FROM orders WHERE id = ?");
+    let row: Option<OrderRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(mut order) = row.map(Order::try_from).transpose()? else {
+        return Ok(Fulfilment::NotFound);
+    };
+    if order.status != Status::Pending {
+        return Ok(Fulfilment::NotPending(order.status));
+    }
+    sqlx::query(
+        "UPDATE orders SET status = 'paid', channel_ref = ?, updated_at = ? \
+         WHERE id = ? AND status = 'pending'",
+    )
+    .bind(channel_ref)
+    .bind(now)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    order.status = Status::Paid;
+    order.channel_ref = Some(channel_ref.to_owned());
+    order.updated_at = now;
+    let account: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
+        .bind(order.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if account.is_none() {
+        tx.commit().await?;
+        return Ok(Fulfilment::PaidWithoutAccount(order));
+    }
+    let source_ref = order.id.to_string();
+    let (entitlement, _) = entitlements::grant_in(
+        &mut tx,
+        order.user_id,
+        &NewGrant {
+            product: &order.product,
+            plan: order.plan,
+            source: Source::Order,
+            source_ref: &source_ref,
+            actor: Actor::Server,
+            client_ip,
+        },
+        now,
+    )
+    .await?;
+    let locked = order.offer && sales::lock_in(&mut tx, &order, now).await?;
+    tx.commit().await?;
+    Ok(Fulfilment::Paid {
+        order,
+        entitlement,
+        locked,
+    })
 }
 
 /// Order `id`, if it exists.
