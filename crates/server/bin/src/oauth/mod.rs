@@ -617,6 +617,14 @@ pub fn sign_in_page(state: &AppState, next: &str) -> String {
     format!("/login?next={}", encode(next))
 }
 
+/// Whether `next` is a page of the admin UI, which signs in on a page of its own.
+pub fn is_admin_page(state: &AppState, next: &str) -> bool {
+    state
+        .admin
+        .as_ref()
+        .is_some_and(|admin| is_admin_path(admin.prefix(), next))
+}
+
 /// Whether `next` is a page of the admin UI under `prefix`.
 fn is_admin_path(prefix: &str, next: &str) -> bool {
     next == prefix || next.starts_with(&format!("{prefix}/"))
@@ -1370,11 +1378,12 @@ pub struct Button {
     pub link: bool,
 }
 
-/// The buttons of the providers this server offers on a sign-in page (WeChat, Google, GitHub),
-/// which go on to `next`.
+/// The buttons of the other ways in this server offers on a sign-in page (WeChat, an email
+/// code, Google, GitHub), which go on to `next`.
 pub fn sign_in_buttons(state: &AppState, t: &Text, next: &str) -> Vec<Button> {
     let mut buttons: Vec<Button> = crate::wechat::sign_in::sign_in_button(state, t, next)
         .into_iter()
+        .chain(crate::code_sign_in::sign_in_button(state, t, next))
         .collect();
     if let Some(oauth) = &state.oauth {
         for provider in oauth.providers() {

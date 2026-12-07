@@ -374,3 +374,10 @@ key_file = "two-factor.key"
 # The terms of use a sign-up accepts: the sign-up pages link them with a box to tick, and the
 # mini program sends the version the user accepted. Default: none.
 # terms_url = "https://cloud.example.com/terms.html"
+# Sign in on the web with a 6-digit code mailed to the account's email address. Needs [smtp]
+# and the web file UI. An account with two-step verification still gives its second step.
+# Default: false.
+# email_code = true
+# Let an address that no account has create one with such a code (needs email_code).
+# Default: false.
+# email_signup = true

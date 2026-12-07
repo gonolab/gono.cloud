@@ -719,22 +719,42 @@ pub async fn bind(
     })
 }
 
-/// Removes the address of `user_id`, ends the account's live codes and bumps `updated_at`.
-/// Returns the address it had, `None` if it had none (then nothing changed).
+/// Outcome of [`remove`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removed {
+    /// The address is removed; it was this one, which should hear of it.
+    Removed(String),
+    /// The account has no address (or does not exist); nothing changed.
+    NotBound,
+    /// The address is the account's last way in: it has no web login password and no identity
+    /// (`crate::identities`). Nothing changed.
+    LastSignIn,
+}
+
+/// Removes the address of `user_id`, ends the account's live codes and bumps `updated_at`,
+/// unless it is the account's last way in ([`Removed::LastSignIn`]).
 pub async fn remove(
     pool: &Pool,
     user_id: i64,
     client_ip: Option<IpAddr>,
     now: i64,
-) -> Result<Option<String>> {
+) -> Result<Removed> {
     let mut tx = db::begin_immediate(pool).await?;
-    let previous: Option<Option<Text>> = sqlx::query_scalar("SELECT email FROM users WHERE id = ?")
-        .bind(user_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(previous) = previous.flatten() else {
-        return Ok(None);
+    let row: Option<(Option<Text>, Flag, Flag)> = sqlx::query_as(
+        "SELECT email, (password_hash IS NOT NULL), \
+         EXISTS (SELECT 1 FROM external_identities i WHERE i.user_id = users.id) \
+         FROM users WHERE id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((Some(previous), has_password, has_identity)) = row else {
+        return Ok(Removed::NotBound);
     };
+    // Without a password or an identity, the address is the account's last way in.
+    if !has_password.0 && !has_identity.0 {
+        return Ok(Removed::LastSignIn);
+    }
     sqlx::query("UPDATE users SET email = NULL, updated_at = ? WHERE id = ?")
         .bind(now)
         .bind(user_id)
@@ -748,7 +768,7 @@ pub async fn remove(
     )
     .await?;
     tx.commit().await?;
-    Ok(Some(previous.0))
+    Ok(Removed::Removed(previous.0))
 }
 
 /// Outcome of [`reset_password`].

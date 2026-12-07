@@ -66,6 +66,9 @@ pub enum CreatedVia {
     Google,
     /// Its user signed up with GitHub.
     GitHub,
+    /// Its user signed up with a code mailed to the account's address
+    /// ([`crate::sign_in_codes`]).
+    Email,
 }
 
 impl CreatedVia {
@@ -77,6 +80,7 @@ impl CreatedVia {
             Self::WeChat => "wechat",
             Self::Google => "google",
             Self::GitHub => "github",
+            Self::Email => "email",
         }
     }
 
@@ -88,13 +92,17 @@ impl CreatedVia {
             "wechat" => Self::WeChat,
             "google" => Self::Google,
             "github" => Self::GitHub,
+            "email" => Self::Email,
             _ => return None,
         })
     }
 
-    /// Whether its user made it, by signing up with a third-party identity.
+    /// Whether its user made it, by signing up with a third-party identity or a code.
     pub fn is_self_service(self) -> bool {
-        matches!(self, Self::WeChat | Self::Google | Self::GitHub)
+        matches!(
+            self,
+            Self::WeChat | Self::Google | Self::GitHub | Self::Email
+        )
     }
 }
 
@@ -681,12 +689,13 @@ pub const SIGNUPS_PER_NET_PER_DAY: usize = 5;
 /// Accounts the whole server takes by sign-up in a day.
 pub const SIGNUPS_PER_DAY: i64 = 200;
 
-/// The prefix of the usernames generated for sign-ups with `via`: `wx`, `gg`, `gh`.
+/// The prefix of the usernames generated for sign-ups with `via`: `wx`, `gg`, `gh`, `em`.
 fn prefix(via: CreatedVia) -> &'static str {
     match via {
         CreatedVia::WeChat => "wx",
         CreatedVia::Google => "gg",
         CreatedVia::GitHub => "gh",
+        CreatedVia::Email => "em",
         CreatedVia::Admin | CreatedVia::Cli => "u",
     }
 }
@@ -736,30 +745,8 @@ pub async fn sign_up(
     let display_name = validate_display_name(display_name)?;
     let via = claims.provider.created_via();
     let mut tx = db::begin_immediate(pool).await?;
-    // The caps: per day for the server, and per client network.
-    let since = now - 24 * 60 * 60;
-    let recent: Vec<Option<String>> = sqlx::query_scalar(
-        "SELECT client_ip FROM audit_log WHERE kind = 'account.created' AND at > ? \
-         ORDER BY id DESC LIMIT ?",
-    )
-    .bind(since)
-    .bind(SIGNUPS_PER_DAY)
-    .fetch_all(&mut *tx)
-    .await?;
-    if i64::try_from(recent.len()).unwrap_or(i64::MAX) >= SIGNUPS_PER_DAY {
+    if signups_capped(&mut tx, client_ip, now).await? {
         return Ok(SignedUp::Limited);
-    }
-    if let Some(ip) = client_ip {
-        let net = crate::email::client_net(ip);
-        let same = recent
-            .iter()
-            .flatten()
-            .filter_map(|ip| ip.parse::<std::net::IpAddr>().ok())
-            .filter(|ip| crate::email::client_net(*ip) == net)
-            .count();
-        if same >= SIGNUPS_PER_NET_PER_DAY {
-            return Ok(SignedUp::Limited);
-        }
     }
     if crate::identities::find_in(&mut tx, claims.provider, &claims.realm, &claims.subject)
         .await?
@@ -818,6 +805,126 @@ pub async fn sign_up(
     prepare_storage(id)?;
     tx.commit().await?;
     Ok(SignedUp::Created(Box::new(user), identity))
+}
+
+/// Whether a sign-up from `client_ip` now is over a daily cap, inside `tx`: the server's
+/// [`SIGNUPS_PER_DAY`] or the client network's [`SIGNUPS_PER_NET_PER_DAY`]
+/// (`crate::email::client_net`), counted from the `account.created` records of sign-ups.
+async fn signups_capped(
+    tx: &mut db::Tx,
+    client_ip: Option<std::net::IpAddr>,
+    now: i64,
+) -> Result<bool> {
+    let since = now - 24 * 60 * 60;
+    let recent: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT client_ip FROM audit_log WHERE kind = 'account.created' AND at > ? \
+         ORDER BY id DESC LIMIT ?",
+    )
+    .bind(since)
+    .bind(SIGNUPS_PER_DAY)
+    .fetch_all(&mut **tx)
+    .await?;
+    if i64::try_from(recent.len()).unwrap_or(i64::MAX) >= SIGNUPS_PER_DAY {
+        return Ok(true);
+    }
+    let Some(ip) = client_ip else {
+        return Ok(false);
+    };
+    let net = crate::email::client_net(ip);
+    let same = recent
+        .iter()
+        .flatten()
+        .filter_map(|ip| ip.parse::<std::net::IpAddr>().ok())
+        .filter(|ip| crate::email::client_net(*ip) == net)
+        .count();
+    Ok(same >= SIGNUPS_PER_NET_PER_DAY)
+}
+
+/// Outcome of [`sign_up_with_email`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmailSignedUp {
+    /// The account, enabled, with the address, no service and no password.
+    Created(Box<User>),
+    /// The username is taken or retired.
+    UsernameTaken,
+    /// Another account has the address by now.
+    AddressTaken,
+    /// The daily cap of the client's network or of the server is reached.
+    Limited,
+}
+
+/// Creates the account of a sign-up with `email` (normalized: `crate::email::normalize_address`),
+/// an address the user just proved to receive mail at with a code
+/// ([`crate::sign_in_codes`]): `username`, `display_name`, the address, no web login password,
+/// no service, created via [`CreatedVia::Email`]. Records `account.created` with `via` (and the
+/// version of the terms the user accepted, if any) but never the address, under the caps of
+/// [`sign_up`], in one transaction. `prepare_storage` runs with the new id before the commit.
+#[allow(clippy::too_many_arguments)]
+pub async fn sign_up_with_email(
+    pool: &Pool,
+    email: &str,
+    username: &Username,
+    display_name: &str,
+    terms: Option<&str>,
+    client_ip: Option<std::net::IpAddr>,
+    now: i64,
+    prepare_storage: impl FnOnce(i64) -> Result<()>,
+) -> Result<EmailSignedUp> {
+    let display_name = validate_display_name(display_name)?;
+    let via = CreatedVia::Email;
+    let mut tx = db::begin_immediate(pool).await?;
+    if signups_capped(&mut tx, client_ip, now).await? {
+        return Ok(EmailSignedUp::Limited);
+    }
+    let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE email = ?")
+        .bind(email)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if taken.is_some() {
+        return Ok(EmailSignedUp::AddressTaken);
+    }
+    let id = match insert_account(
+        &mut tx,
+        username,
+        &display_name,
+        None,
+        false,
+        Services::NONE,
+        via,
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(Error::UserExists(_) | Error::UsernameRetired(_)) => {
+            return Ok(EmailSignedUp::UsernameTaken);
+        }
+        Err(err) => return Err(err),
+    };
+    sqlx::query("UPDATE users SET email = ? WHERE id = ?")
+        .bind(email)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let mut details = serde_json::json!({ "via": via.as_str() });
+    if let Some(terms) = terms {
+        details["terms"] = serde_json::Value::from(terms);
+    }
+    audit::record_in(
+        &mut tx,
+        &Record::new(id, "account.created", Actor::User)
+            .client_ip(client_ip)
+            .details(details),
+        now,
+    )
+    .await?;
+    let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?");
+    let user: User = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    prepare_storage(id)?;
+    tx.commit().await?;
+    Ok(EmailSignedUp::Created(Box::new(user)))
 }
 
 /// Whether account `user_id` may still change its username: it was made by a sign-up, and

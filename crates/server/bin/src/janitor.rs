@@ -10,7 +10,7 @@
 //! - expired direct download links ([`direct_downloads::purge_expired`]);
 //! - one-time codes of email addresses that ended (expired, used, replaced or tried too often)
 //!   a day after they were made: until then the limit of codes per day counts them
-//!   ([`email::purge`]);
+//!   ([`email::purge`]), and so do sign-in codes ([`sign_in_codes::purge`]);
 //! - expired WeChat bind tickets and mini program sessions, and subscription messages that
 //!   waited longer than an hour ([`wechat::purge_expired`]), whether or not `[wechat]` is on, and expired pending identities, the signup tokens of the
 //!   mini program among them ([`identities::purge_expired`]);
@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use gono_server_core::{
     audit::{self, Actor},
-    db, devices, direct_downloads, email, identities, login_flows, orders,
+    db, devices, direct_downloads, email, identities, login_flows, orders, sign_in_codes,
     storage::DataLayout,
     users, web_sessions, wechat,
 };
@@ -88,6 +88,11 @@ impl Janitor {
             Ok(0) => {}
             Ok(removed) => tracing::debug!(removed, "removed old email codes"),
             Err(err) => tracing::warn!(error = %err, "cannot clean up email codes"),
+        }
+        match sign_in_codes::purge(&self.db, now).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::debug!(removed, "removed old sign-in codes"),
+            Err(err) => tracing::warn!(error = %err, "cannot clean up sign-in codes"),
         }
         match wechat::purge_expired(&self.db, now).await {
             Ok(0) => {}

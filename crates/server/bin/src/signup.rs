@@ -7,6 +7,9 @@
 //! | `GET /login/signup`, `POST /login/signup` | Create an account with the identity waiting in this browser, while its provider's `allow_signup` is on. |
 //! | `POST /login/restore` | Undo the deletion of the account that just signed in during its cooling-off period, and sign it in. |
 //!
+//! A new account goes on to the page its sign-up started from (the consent page of a device
+//! that signs in, for one), or else to the account page.
+//!
 //! - **Accounts made here** have a generated username (the provider's prefix, `gg` or `gh`, and
 //!   8 random lower-case letters and digits; never a retired one), which the user may change here
 //!   and later on the account page until the account has an app password or a device; the
@@ -17,7 +20,7 @@
 //! - **Limits.** A client network signs up [`users::SIGNUPS_PER_NET_PER_DAY`] accounts a day at
 //!   most, and the server [`users::SIGNUPS_PER_DAY`].
 //! - **Undoing a deletion.** A sign-in of an account that waits for its deletion, with a bound
-//!   identity or with its web login password, opens no session: it leads to one page, which
+//!   identity, its web login password or a mailed code, opens no session: it leads to one page, which
 //!   says when the account goes and offers to undo it. The page's form is bound to the browser
 //!   by the [`RESTORE_COOKIE`] (in memory for 10 minutes), so only the browser that just signed
 //!   in can undo it. Undoing it signs in as that sign-in would have: after a password, an
@@ -78,6 +81,9 @@ pub enum SignedInWith {
     Identity,
     /// The web login password, after which two-step verification asks for its second step.
     Password,
+    /// A code mailed to the account's address ([`crate::code_sign_in`]), after which
+    /// two-step verification asks for its second step as well.
+    EmailCode,
 }
 
 /// A sign-in waiting on the page that undoes its account's deletion.
@@ -135,6 +141,8 @@ pub fn offered(state: &AppState, provider: Provider) -> bool {
 struct SignupPage {
     chrome: Chrome,
     csrf: String,
+    /// Where the form posts: [`SIGNUP_PATH`], or the sign-up of [`crate::code_sign_in`].
+    action: &'static str,
     lead: String,
     username: String,
     display_name: String,
@@ -184,17 +192,49 @@ fn form(
     status: StatusCode,
     error: Option<String>,
 ) -> Response {
-    let (csrf, cookie) = state.web.login_csrf(headers);
-    let chrome = Chrome::for_request(headers);
-    let t = chrome.t;
+    let t = Chrome::for_request(headers).t;
     let provider = pending.claims.provider;
     let lead = fill(t.signup_lead, &[provider.name(), &pending.claims.label]);
+    let fields = Fields {
+        action: SIGNUP_PATH,
+        lead,
+        username,
+        display_name,
+        next,
+    };
+    signup_form(state, headers, &fields, status, error)
+}
+
+/// What a sign-up form shows besides the terms and the error.
+pub(crate) struct Fields<'a> {
+    /// Where it posts.
+    pub action: &'static str,
+    /// The line under the heading: what the account is made with.
+    pub lead: String,
+    pub username: &'a str,
+    pub display_name: &'a str,
+    /// The local page to go on to.
+    pub next: &'a str,
+}
+
+/// Renders a sign-up form (`signup.html`) with the double-submit CSRF token of the sign-in
+/// pages and the server's terms.
+pub(crate) fn signup_form(
+    state: &AppState,
+    headers: &HeaderMap,
+    fields: &Fields<'_>,
+    status: StatusCode,
+    error: Option<String>,
+) -> Response {
+    let (csrf, cookie) = state.web.login_csrf(headers);
+    let chrome = Chrome::for_request(headers);
     let page = SignupPage {
         csrf,
-        lead,
-        username: username.to_owned(),
-        display_name: display_name.to_owned(),
-        next: next.to_owned(),
+        action: fields.action,
+        lead: fields.lead.clone(),
+        username: fields.username.to_owned(),
+        display_name: fields.display_name.to_owned(),
+        next: fields.next.to_owned(),
         terms: state.terms_url.as_ref().map(ToString::to_string),
         error,
         chrome,
@@ -205,11 +245,20 @@ fn form(
 }
 
 /// The local page `next` names, the file UI otherwise.
-fn local_next(next: &str) -> String {
+pub(crate) fn local_next(next: &str) -> String {
     site::local_path(next)
         .filter(|next| *next != "/login")
         .unwrap_or(FILES_HOME)
         .to_owned()
+}
+
+/// Where a new account goes: the page its sign-up started from, such as the consent page of a
+/// device that signs in, or else the account page, which greets it.
+pub(crate) fn after_signup(next: &str) -> String {
+    match site::local_path(next).filter(|next| *next != "/login" && *next != FILES_HOME) {
+        Some(next) => next.to_owned(),
+        None => format!("{}?done=signed-up", crate::files::account::OVERVIEW),
+    }
 }
 
 /// `GET /login/signup`.
@@ -337,13 +386,21 @@ pub async fn signup(
         return web::unavailable(Chrome::for_request(&headers));
     };
     web::see_other(
-        &format!("{}?done=signed-up", crate::files::account::OVERVIEW),
+        &after_signup(&next),
         &[
             state.web.session_cookie(&session),
             state.web.removal_cookie(CSRF_COOKIE),
             state.web.removal_cookie(PENDING_COOKIE),
         ],
     )
+}
+
+/// The first step a sign-in `with` was, for [`web::Web::start_session_after`].
+fn first_step(with: SignedInWith) -> web::FirstStep {
+    match with {
+        SignedInWith::EmailCode => web::FirstStep::EmailCode,
+        SignedInWith::Identity | SignedInWith::Password => web::FirstStep::Password,
+    }
 }
 
 /// The page of a sign-in of account `user_id` `with` an identity or its password, which waits
@@ -434,8 +491,12 @@ pub async fn restore(
     let next = format!("{}?done=restored", crate::files::account::OVERVIEW);
     let session = match with {
         SignedInWith::Identity => state.web.open_session(client, &user).await,
-        // A password alone signs in only without two-step verification.
-        SignedInWith::Password => match state.web.start_session(client, &user, &next).await {
+        // A password or a code alone signs in only without two-step verification.
+        SignedInWith::Password | SignedInWith::EmailCode => match state
+            .web
+            .start_session_after(client, &user, &next, first_step(with))
+            .await
+        {
             web::Started::Session(token) => Some(token),
             web::Started::SecondStep(cookie) => {
                 return web::see_other(

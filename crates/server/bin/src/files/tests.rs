@@ -98,6 +98,7 @@ async fn fixture_with(files: bool) -> Fixture {
         oauth: None,
         terms_url: None,
         restores: Default::default(),
+        code_sign_in: None,
         code_attempts: Default::default(),
         licences: None,
     };
@@ -3960,6 +3961,7 @@ async fn a_device_that_needs_two_step_verification_is_sent_to_the_overview_and_b
     );
 }
 
+mod code_sign_in;
 mod email;
 mod oauth;
 mod wechat;

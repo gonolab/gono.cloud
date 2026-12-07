@@ -272,7 +272,7 @@ async fn send_reset_code(
 }
 
 /// The page shown while a client asked for too many codes, with `Retry-After`.
-fn too_many_requests(chrome: Chrome, wait: std::time::Duration) -> Response {
+pub(crate) fn too_many_requests(chrome: Chrome, wait: std::time::Duration) -> Response {
     let t = chrome.t;
     let seconds = wait.as_secs().max(1).to_string();
     let mut response = Message::new(

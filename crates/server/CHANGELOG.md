@@ -10,6 +10,40 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+Signing in with a code mailed to the account's email address, and signing up with one. Migration
+7 applies when the server starts, and a 3.2.x server cannot start on the migrated database:
+**back up a MySQL database with `mysqldump` before upgrading**.
+
+### Added
+
+- **Signing in with an email code** (`docs/deployment.md`, "Signing in with an email code").
+  With `[sign_in] email_code = true` (it needs `[smtp]`), the sign-in page of the file UI and
+  the consent page of a device that signs in offer "Sign in with an email code" at
+  `/login/code`: a 6-digit code mailed to the address signs in to the account that has it, with
+  its second step if two-step verification is on, and confirms the session as a fresh Google or
+  WeChat sign-in does. Every address gets the same answer. Codes are bound to the browser that
+  asked by a cookie (`gono_code`), valid for 10 minutes and 5 tries, and limited per address,
+  client network and server; sign-ins are audited as `signed_in` with `method: "email_code"`
+  and the client's address only.
+- **Signing up with an email code.** With `[sign_in] email_signup = true` as well, an address
+  no account has leads from its code to the sign-up form (a generated `em…` username, a
+  display name and the terms), and the account gets the address and no password
+  (`created_via = 'email'`, "Self-service: email code" in the admin UI). Sign-ups share the
+  daily caps of the other sign-ups.
+- **Migration 7.** The database gains `sign_in_codes`, and `users.created_via` admits
+  `email`, `phone`, `huawei` and `apple`. On SQLite the `users` table is rebuilt in place
+  (keeping every row and what refers to it); on MySQL 8.0.16 and later its CHECK constraint is
+  replaced.
+
+### Changed
+
+- **An email address is a way in.** An account that has an address but no password may unbind
+  its last identity, and the account page refuses to remove the address of an account that has
+  neither a password nor an identity.
+- **A sign-up goes on to the page it started from.** An account created by signing up with
+  Google, GitHub or WeChat on a device's consent page comes back to that page, as its sign-in
+  would, instead of the account overview.
+
 ## [3.2.1] - 2026-12-07
 
 Signing in from a page of the account comes back to that page, so that a product's link

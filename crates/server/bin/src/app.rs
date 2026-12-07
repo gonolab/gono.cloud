@@ -130,6 +130,9 @@ pub struct AppState {
     pub wechat: Option<Arc<wechat::WeChat>>,
     /// Sign-in with Google and GitHub, when one of `[oauth.*]` is enabled ([`crate::oauth`]).
     pub oauth: Option<Arc<oauth::OAuth>>,
+    /// Signing in with a mailed code, when `[sign_in] email_code` is on
+    /// ([`crate::code_sign_in`]).
+    pub code_sign_in: Option<Arc<crate::code_sign_in::CodeSignIn>>,
     /// The terms a sign-up accepts (`[sign_in] terms_url`), if the server has terms.
     pub terms_url: Option<Arc<Url>>,
     /// The accounts that may undo their deletion in the browser that signed them in
@@ -326,6 +329,19 @@ pub fn router(state: AppState) -> Router {
             post(oauth::cancel_unbound),
         )
         .route(oauth::LINK_PATH, get(oauth::link_page).post(oauth::link))
+        // Without `[sign_in] email_code` (or `email_signup`, or `[smtp]`) these answer 404.
+        .route(
+            crate::code_sign_in::PATH,
+            get(crate::code_sign_in::page).post(crate::code_sign_in::send),
+        )
+        .route(
+            &format!("{}/verify", crate::code_sign_in::PATH),
+            post(crate::code_sign_in::verify),
+        )
+        .route(
+            &format!("{}/signup", crate::code_sign_in::PATH),
+            get(crate::code_sign_in::signup_page).post(crate::code_sign_in::signup),
+        )
         // Without `allow_signup` the sign-up page goes back to the sign-in page.
         .route(signup::SIGNUP_PATH, get(signup::page).post(signup::signup))
         .route(signup::RESTORE_PATH, post(signup::restore))
@@ -687,6 +703,7 @@ mod tests {
             mailer: None,
             wechat: None,
             oauth: None,
+            code_sign_in: None,
             terms_url: None,
             restores: Default::default(),
             code_attempts: Default::default(),

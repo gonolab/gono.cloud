@@ -549,6 +549,60 @@ What users see:
   asked, are removed a day after they were made. Mail is plain text in the language of the
   page (English or Chinese), and the only secret it carries is its code.
 
+### Signing in with an email code
+
+With mail working, the sign-in pages can also offer "Sign in with an email code": the user
+enters an email address, a 6-digit code goes to it, and the code signs in to the account that
+has the address. With `email_signup` an address no account has may create one with the code
+instead. Both are off by default; they need `[smtp]` (`config check` refuses `email_code`
+without it) and the web file UI:
+
+```toml
+[sign_in]
+email_code = true
+# Let an address that no account has create one (needs email_code):
+email_signup = true
+```
+
+- **Where.** The sign-in page of the file UI and the sign-in page of a device or app that signs
+  in (Login Flow, the consent page) link to `/login/code`; the admin UI's sign-in page does
+  not. The code page goes on to the page it came from, so a device's sign-in continues with its
+  consent page.
+- **Nothing to enumerate.** Whoever enters an address gets the same page, "if this address can
+  sign in here, a code was sent to it", and the server looks the address up only after
+  answering. Without `email_signup` only an address that an enabled account has (or one waiting
+  for its deletion) gets a code; with it so does an address no account has. The mail names no
+  account.
+- **Bound to the browser that asked**, like reset codes: a cookie (`gono_code`,
+  `__Host-gono_code` on HTTPS; 256 random bits, `HttpOnly`, `SameSite=Strict`, 21 minutes) whose
+  keyed digest the code's row holds. A stranger who enters someone's address has codes mailed to
+  its owner, but can neither try them nor end the owner's. Wrong codes count as failed sign-ins
+  of the client; a code takes 5 tries and is valid for 10 minutes.
+- **What a right code does.** An enabled account with the address signs in; with two-step
+  verification it still asks for its second step, as after the password. A sign-in by code
+  confirms the browser session for 5 minutes, as a fresh sign-in with Google or WeChat does, so
+  the account page's forms that need the password do not ask for it right after. An account
+  waiting for its deletion gets the page that undoes it; a disabled one is told so. An address
+  no account has leads to the sign-up form while `email_signup` is on (otherwise the page says
+  that no account uses the address): a generated username (`em` and 8 letters or digits) to keep
+  or change, a display name, and the terms of `terms_url` to accept, as for the other sign-ups.
+  The account gets the address, no password and no service (`created_via = 'email'`, "Self-service:
+  email code" in the admin UI), and may delete itself like other self-service accounts.
+- **The last way in.** An account without a password and without a bound identity signs in
+  only with its address: the account page refuses to remove it, and an identity of an account
+  with an address may be unbound. (An address also lets a password be set by a reset.)
+- **Limits.** One code a minute and five a day per address and client network, ten a day per
+  address from every network (the most code mails an address gets), thirty a day per client
+  network for every address, and 2000 a day for the server. Requests are also limited per
+  client address. Sign-ups share the daily caps of the other sign-ups: five accounts a day per
+  client network and 200 for the server.
+- **Audit.** A sign-in by code records `signed_in` with `method: "email_code"` and a sign-up
+  `account.created` with `via: "email"`, each with the client's address and never the email
+  address. Log lines name the account, never the address.
+- **Security.** Whoever controls the mailbox of an account's address can sign in with a code,
+  short of two-step verification; the same control already resets the password. To keep an
+  account out of this, remove its address or turn two-step verification on.
+
 ## WeChat
 
 With `[wechat]`, the users of a WeChat mini program bind their WeChat to their account and then
@@ -798,8 +852,9 @@ What users see:
   random letters and digits, changeable on the account page until a device or app signs in, once
   a day), the provider's name as the display name, no web login password and no service, like
   every account. A network signs up 5 accounts a day at most, the server 200. With
-  `[sign_in] terms_url`, the page links the terms and asks to accept them. The admin UI marks
-  such accounts ("Self-service: Google") and lists them under "Self-service"; administrators get
+  `[sign_in] terms_url`, the page links the terms and asks to accept them. The new account goes
+  on to the page its sign-in started from (a device's consent page, for one), or else to the
+  account page. The admin UI marks such accounts ("Self-service: Google") and lists them under "Self-service"; administrators get
   no notice. Such an account deletes itself on the account page, with or without a password
   ("Deleted accounts"): it is disabled at once, a sign-in within 7 days undoes it, and then the
   server deletes it with its files and devices as an administrator would. The admin UI shows the

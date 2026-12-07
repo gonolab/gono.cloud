@@ -49,6 +49,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         6,
         "594b18fad6d3273fc3c21b3aaca9235f3dc7025c3f7bf460b2179fb5830d7c7ee993c54573ed4b1bbc6b0b7c86108c04",
     ),
+    (
+        7,
+        "cea56e701aa68876dcb7479b4e9cf15e8710444b7b03db3532ea79fe32b7feb4597d994c80a7e5581ed010aea43d3a35",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -74,6 +78,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
         6,
         "fef5b8a32f6ff5ad26276ffa9aa95caf3b4433e4b222ab7a36ce7cac3bc0a264aa936f8a69062b51eb86ab2ca6414dec",
+    ),
+    (
+        7,
+        "5dd7ad8c9a9e94e6846d9388d6268e8d58fc821e60fcc4e99b1099c32d75fa0f2b56f1d86a6821d309073098a19539fb",
     ),
 ];
 
@@ -115,6 +123,7 @@ const TABLES: &[&str] = &[
     "s3_upload_parts",
     "s3_uploads",
     "settings",
+    "sign_in_codes",
     "two_factor",
     "upload_sessions",
     "users",
@@ -343,6 +352,103 @@ async fn migration_5_keeps_audit_records_of_deleted_accounts() {
     .unwrap();
     let indexes: Vec<&str> = indexes.iter().map(|name| &**name).collect();
     assert_eq!(indexes, ["audit_log_at", "audit_log_user_id"]);
+}
+
+#[tokio::test]
+async fn migration_7_rebuilds_users_without_losing_what_refers_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrator(Backend::of(&pool))
+        .run_to(6, &pool)
+        .await
+        .unwrap();
+    let alice = insert_user(&pool, "alice").await;
+    let bob = insert_user(&pool, "bob").await;
+    sqlx::query("UPDATE users SET email = 'alice@example.com', is_admin = 1 WHERE id = ?")
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let file = insert_file(&pool, alice, "Notes", true).await;
+    insert_file(&pool, bob, "Other", true).await;
+
+    db::migrate(&pool).await.unwrap();
+    // The accounts and what refers to them are all there.
+    let users: Vec<(i64, Text, Option<Text>, Flag)> =
+        sqlx::query_as("SELECT id, username, email, is_admin FROM users ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let users: Vec<(i64, &str, Option<&str>, bool)> = users
+        .iter()
+        .map(|(id, name, email, admin)| (*id, &**name, email.as_deref(), admin.0))
+        .collect();
+    assert_eq!(
+        users,
+        [
+            (alice, "alice", Some("alice@example.com"), true),
+            (bob, "bob", None, false)
+        ]
+    );
+    let owner: i64 = sqlx::query_scalar("SELECT owner_id FROM files WHERE id = ?")
+        .bind(file)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(owner, alice);
+    // Accounts made by every sign-in method of phase 5 fit.
+    for (n, via) in ["email", "phone", "huawei", "apple"]
+        .into_iter()
+        .enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO users (id, username, display_name, created_at, updated_at, created_via) \
+             VALUES (?, ?, 'x', 0, 0, ?)",
+        )
+        .bind(1000 + i64::try_from(n).unwrap())
+        .bind(format!("new{n}"))
+        .bind(via)
+        .execute(&pool)
+        .await
+        .unwrap_or_else(|err| panic!("created_via {via}: {err}"));
+    }
+    if is_sqlite() {
+        // The CHECK is still there, and foreign keys are enforced again.
+        assert!(
+            sqlx::query(
+                "INSERT INTO users (id, username, display_name, created_at, updated_at, \
+                 created_via) VALUES (2000, 'ldap', 'x', 0, 0, 'ldap')",
+            )
+            .execute(&pool)
+            .await
+            .is_err()
+        );
+        let on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(on, 1);
+        let broken: Vec<(Text,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(broken.is_empty(), "{broken:?}");
+    }
+    // Deleting an account still takes its files along.
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files WHERE owner_id = ?")
+        .bind(alice)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[tokio::test]

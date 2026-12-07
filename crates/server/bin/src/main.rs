@@ -6,6 +6,7 @@ mod app;
 mod auth;
 mod cli;
 mod client_ip;
+mod code_sign_in;
 mod codes;
 mod commands;
 mod connect;

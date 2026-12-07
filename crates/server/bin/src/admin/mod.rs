@@ -1141,6 +1141,7 @@ fn created_via(t: &Text, via: users::CreatedVia) -> String {
         CreatedVia::WeChat => fill(t.a_via_self, &[t.provider_wechat]),
         CreatedVia::Google => fill(t.a_via_self, &["Google"]),
         CreatedVia::GitHub => fill(t.a_via_self, &["GitHub"]),
+        CreatedVia::Email => fill(t.a_via_self, &[t.provider_email]),
     }
 }
 

@@ -115,6 +115,11 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
             .as_ref()
             .map_or_else(|| "(none)".to_owned(), ToString::to_string),
     ));
+    settings.push(("sign_in.email_code", config.sign_in.email_code.to_string()));
+    settings.push((
+        "sign_in.email_signup",
+        config.sign_in.email_signup.to_string(),
+    ));
     for (key, value) in settings {
         println!("  {key:<31} {value}");
     }

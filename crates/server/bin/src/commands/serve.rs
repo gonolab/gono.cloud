@@ -437,6 +437,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         mailer,
         wechat,
         oauth,
+        code_sign_in: config.sign_in.email_code.then(|| {
+            Arc::new(crate::code_sign_in::CodeSignIn::new(
+                config.sign_in.email_signup,
+            ))
+        }),
         terms_url: config.sign_in.terms_url.clone().map(Arc::new),
         restores: Default::default(),
         code_attempts: Default::default(),

@@ -380,7 +380,7 @@ async fn replacing_and_removing_report_the_previous_address() {
     let before = updated_at(&pool, alice).await;
     assert_eq!(
         email::remove(&pool, alice, None, before + 5).await.unwrap(),
-        Some("second@example.com".to_owned())
+        email::Removed::Removed("second@example.com".to_owned())
     );
     assert_eq!(email::address(&pool, alice).await.unwrap(), None);
     assert_eq!(updated_at(&pool, alice).await, before + 5);
@@ -391,7 +391,7 @@ async fn replacing_and_removing_report_the_previous_address() {
     );
     assert_eq!(
         email::remove(&pool, alice, None, before + 6).await.unwrap(),
-        None,
+        email::Removed::NotBound,
         "nothing to remove"
     );
     assert_eq!(updated_at(&pool, alice).await, before + 5);

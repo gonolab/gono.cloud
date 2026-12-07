@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `POST /account/email` | Mail a code to a new address (needs confirming it is you). The overview then shows the form for the code. |
 //! | `POST /account/email/confirm` | Make the address of the code the account's. |
-//! | `POST /account/email/remove` | Remove the address (needs confirming it is you). |
+//! | `POST /account/email/remove` | Remove the address (needs confirming it is you), unless it is the account's last way in. |
 //!
 //! The address is a recovery credential: whoever has it can reset the password. Adding,
 //! replacing and removing it therefore need confirming it is you (the current password, checked
@@ -30,7 +30,7 @@ use axum::{
 };
 use gono_server_core::{
     db,
-    email::{self, Bind, CodeFor, Key, NewCode, Purpose},
+    email::{self, Bind, CodeFor, Key, NewCode, Purpose, Removed},
 };
 use serde::Deserialize;
 
@@ -255,7 +255,7 @@ pub async fn remove(
     }
     let user_id = visitor.user.user_id;
     match email::remove(&state.db, user_id, Some(client), db::unix_now()).await {
-        Ok(Some(previous)) => {
+        Ok(Removed::Removed(previous)) => {
             state.web.end_pending_sign_ins(user_id);
             tracing::info!(%client, user = %visitor.user.username, "email address removed");
             let message = mail::address_removed(
@@ -266,7 +266,11 @@ pub async fn remove(
             mail::send_later(&mailer, previous, message, "a removed email address");
             Tab::Overview.done("email-removed")
         }
-        Ok(None) => Tab::Overview.back(),
+        Ok(Removed::NotBound) => Tab::Overview.back(),
+        Ok(Removed::LastSignIn) => {
+            let message = visitor.t().err_last_sign_in.to_owned();
+            show_error(&state, &visitor, Tab::Overview, message).await
+        }
         Err(err) => internal(&visitor, "remove an email address", &err),
     }
 }

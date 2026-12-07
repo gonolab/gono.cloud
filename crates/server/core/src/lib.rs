@@ -27,6 +27,7 @@
 //! - [`web_sessions`]: browser sessions of the server's HTML pages.
 //! - [`direct_downloads`]: links that let media players stream a file without credentials.
 //! - [`email`]: email addresses of accounts and the one-time codes that prove them.
+//! - [`sign_in_codes`]: one-time codes that sign in with an email address, or sign up with it.
 //! - [`identities`]: third-party identities of accounts (WeChat, Google, GitHub), the rule of
 //!   the last way in, and the identities waiting to be bound.
 //! - [`wechat`]: the WeChat mini program: the tickets that bind its users' identities and its
@@ -64,6 +65,7 @@ pub mod sealing;
 pub mod secret;
 pub mod services;
 pub mod settings;
+pub mod sign_in_codes;
 pub mod stats;
 pub mod storage;
 pub mod two_factor;

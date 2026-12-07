@@ -101,7 +101,7 @@ pub struct Config {
     pub sign_in: SignInConfig,
 }
 
-/// `[sign_in]` table: settings of every third-party sign-in.
+/// `[sign_in]` table: settings of every sign-in method beyond the password.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SignInConfig {
@@ -109,6 +109,12 @@ pub struct SignInConfig {
     /// (with a box to tick), and whose text the mini program shows. Unset (or empty): no terms.
     #[serde(deserialize_with = "empty_url_is_none")]
     pub terms_url: Option<Url>,
+    /// Sign in on the web with a code mailed to the account's address
+    /// (`crate::sign_in_codes`). Needs `[smtp]` and the web file UI. Off by default.
+    pub email_code: bool,
+    /// An address that no account has may create one with such a code (`email_code` must be
+    /// on). Off by default.
+    pub email_signup: bool,
 }
 
 /// An optional URL where an empty string means none.
@@ -1467,6 +1473,18 @@ impl Config {
                 format!("must be an http or https URL, got {:?}", url.scheme()),
             );
         }
+        if self.sign_in.email_code && !self.smtp.enabled {
+            reject(
+                "sign_in.email_code",
+                "needs [smtp] enabled: the codes are mailed".to_owned(),
+            );
+        }
+        if self.sign_in.email_signup && !self.sign_in.email_code {
+            reject(
+                "sign_in.email_signup",
+                "needs sign_in.email_code: an address signs up with a mailed code".to_owned(),
+            );
+        }
 
         if issues.is_empty() {
             Ok(())
@@ -2109,6 +2127,14 @@ impl Config {
                     relay.bind
                 ));
             }
+        }
+
+        if self.sign_in.email_code && !self.files_ui.enabled {
+            warnings.push(
+                "sign_in.email_code is true, but the sign-in pages belong to the web file UI \
+                 that files_ui.enabled turns off: nobody can sign in with a mailed code"
+                    .to_owned(),
+            );
         }
 
         let smtp = &self.smtp;
@@ -3442,6 +3468,38 @@ mod tests {
         let mut off = with_smtp("port = 587");
         off.files_ui.enabled = false;
         assert!(off.warnings().is_empty());
+    }
+
+    #[test]
+    fn email_code_sign_in_needs_smtp_and_sign_up_needs_it() {
+        let off = parse(MINIMAL).sign_in;
+        assert!(!off.email_code && !off.email_signup);
+        let with = |smtp: &str, sign_in: &str| {
+            parse(&format!(
+                "{MINIMAL}\n[smtp]\n{smtp}\n[sign_in]\n{sign_in}\n"
+            ))
+        };
+        assert_eq!(
+            issue_keys(&with("", "email_code = true")),
+            ["sign_in.email_code"]
+        );
+        assert_eq!(
+            issue_keys(&with(SMTP, "email_signup = true")),
+            ["sign_in.email_signup"]
+        );
+        let on = with(SMTP, "email_code = true\nemail_signup = true");
+        assert!(issue_keys(&on).is_empty());
+        assert!(on.sign_in.email_code && on.sign_in.email_signup);
+        let mut no_pages = on;
+        no_pages.files_ui.enabled = false;
+        assert!(
+            no_pages
+                .warnings()
+                .iter()
+                .any(|warning| warning.starts_with("sign_in.email_code")),
+            "{:?}",
+            no_pages.warnings()
+        );
     }
 
     /// Parses `MINIMAL` with a `[wechat]` table holding `body`.

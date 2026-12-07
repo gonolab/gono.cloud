@@ -203,6 +203,23 @@ texts! {
     reset_wrong: "That code is not right, has expired, or was asked for in another browser. Ask for a new one if you need it.", "验证码不正确、已过期，或是在另一个浏览器中获取的。如有需要请重新获取。";
     reset_no_request: "This browser has not asked for a code in the last few minutes. A code works only in the browser window where it was asked for.", "这个浏览器最近没有获取过验证码。验证码只能在获取它的那个浏览器窗口中使用。";
     reset_ask_again: "Ask for a code", "获取验证码";
+    code_button: "Sign in with an email code", "邮箱验证码登录";
+    code_title: "Sign in with an email code", "邮箱验证码登录";
+    code_lead: "Enter the email address of your account. A 6-digit code that signs you in is mailed to it.", "请输入账号绑定的邮箱。我们会把 6 位登录验证码发到这个邮箱。";
+    code_lead_signup: "Enter your email address. A 6-digit code is mailed to it: it signs you in, or creates an account if the address has none yet.", "请输入你的邮箱。我们会把 6 位验证码发到这个邮箱：用它登录；如果这个邮箱还没有账号，可以用它新建账号。";
+    code_address: "Email address", "邮箱";
+    code_sent: "If {} can sign in here, a code was sent to it. Enter it here, in this browser window, within 10 minutes.", "如果 {} 可以在这里登录，验证码已发到该邮箱。请在 10 分钟内在这个浏览器窗口中输入。";
+    code_resend: "Send a new code", "重新发送验证码";
+    code_other_address: "Use another address", "换一个邮箱";
+    err_code_address: "Enter a valid email address.", "请输入有效的邮箱地址。";
+    code_wrong: "That code is not right. Check the mail and try again.", "验证码不正确，请核对邮件后重试。";
+    code_expired: "No code waits for this address in this browser: it expired, was used, took too many tries, or was asked for in another browser. Ask for a new one.", "这个浏览器里没有等待使用的验证码：它可能已过期、已使用、尝试次数过多，或是在另一个浏览器中获取的。请重新获取。";
+    code_disabled: "This account is disabled. Contact your administrator.", "这个账号已停用，请联系管理员。";
+    code_no_account: "No account uses this address", "没有账号使用这个邮箱";
+    code_no_account_lead: "The address is yours, but no account here uses it, and this server does not create accounts with an email address. Sign in another way and add the address on your account page.", "邮箱确实属于你，但这里没有账号使用它，而且本服务器不支持用邮箱新建账号。请用其他方式登录，然后在账户页添加这个邮箱。";
+    code_signup_expired: "Creating the account waits 10 minutes after the code, and that time has passed. Ask for a new code.", "验证码通过后，新建账号只等待 10 分钟，已经超时了。请重新获取验证码。";
+    signup_lead_email: "With the email address {}.", "用邮箱 {} 新建。";
+    signup_address_taken: "Another account has this address now. Sign in with a code instead.", "这个邮箱已被另一个账号使用。请改用验证码登录。";
     back_to_sign_in: "Back to sign-in", "返回登录";
     too_many_requests_lead: "There were too many requests from your network. Try again in {} seconds.", "你的网络请求次数过多，请 {} 秒后再试。";
 
@@ -714,6 +731,7 @@ texts! {
     methods_unbind: "Unbind", "解除";
     methods_no_two_step: "Signing in with these asks for no two-step verification.", "用这些方式登录时不需要两步验证。";
     provider_wechat: "WeChat", "微信";
+    provider_email: "email code", "邮箱验证码";
     unbind_title: "Unbind {}?", "解除绑定{}？";
     unbind_lead: "You can no longer sign in here with it.", "以后不能再用它登录这里。";
     unbind_wechat_lead: "The mini program signs out on every phone, and this WeChat no longer signs in to the account.", "小程序会在所有手机上退出，这个微信以后也不能再登录这个账号。";
@@ -1121,6 +1139,8 @@ texts! {
     // Mail (plain text; lines stay short, so that mail programs show them as written)
     mail_bind_subject: "Gono Cloud: confirm your email address", "Gono Cloud：确认你的邮箱";
     mail_bind_text: "Your code to add this email address to an account at\n{}:\n\n    {}\n\nEnter it on the account page within 10 minutes. If you did not\nask for it, ignore this mail: without the code, nothing changes.\n", "把这个邮箱添加到\n{}\n上的账号所需的验证码：\n\n    {}\n\n请在 10 分钟内在账户页输入。如果不是你本人操作，请忽略这封邮件：\n没有验证码，什么都不会改变。\n";
+    mail_code_subject: "Gono Cloud: your sign-in code", "Gono Cloud：登录验证码";
+    mail_code_text: "Your code to sign in at\n{}:\n\n    {}\n\nEnter it within 10 minutes in the browser window where you asked\nfor it: it works in no other browser. If you did not ask for it,\nignore this mail: without the code, nobody signs in.\n", "登录\n{}\n所需的验证码：\n\n    {}\n\n请在 10 分钟内，在获取验证码的那个浏览器窗口中输入，在其他浏览器中无效。\n如果不是你本人操作，请忽略这封邮件：没有验证码，谁也无法登录。\n";
     mail_reset_subject: "Gono Cloud: reset your password", "Gono Cloud：重置密码";
     mail_reset_text: "Your code to reset the web login password of the account {}\nat {}:\n\n    {}\n\nEnter it within 10 minutes in the browser window where you asked\nfor it ({}/login/reset): it works in no other browser.\nTwo-step verification stays as it is. If you did not ask for it,\nignore this mail: your password stays as it is.\n", "账号 {}（{}）\n重置网页登录密码所需的验证码：\n\n    {}\n\n请在 10 分钟内，在获取验证码的那个浏览器窗口中输入（{}/login/reset），\n在其他浏览器中无效。\n两步验证不受影响。如果不是你本人操作，请忽略这封邮件，你的密码不会改变。\n";
     mail_reset_done_subject: "Gono Cloud: your password was reset", "Gono Cloud：你的密码已重置";

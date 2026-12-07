@@ -498,6 +498,7 @@ mod tests {
             oauth: None,
             terms_url: None,
             restores: Default::default(),
+            code_sign_in: None,
             code_attempts: Default::default(),
             licences: None,
         };

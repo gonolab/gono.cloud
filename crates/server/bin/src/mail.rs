@@ -207,6 +207,17 @@ pub fn bind_code(lang: Lang, base_url: &Url, code: &str) -> Composed {
     }
 }
 
+/// A code that signs in with the address it is sent to, or signs up with it
+/// ([`crate::code_sign_in`]). It names no account: whether one has the address is found out
+/// when the code is entered.
+pub fn sign_in_code(lang: Lang, base_url: &Url, code: &str) -> Composed {
+    let t = lang.t();
+    Composed {
+        subject: t.mail_code_subject.to_owned(),
+        text: fill(t.mail_code_text, &[&origin(base_url), code]),
+    }
+}
+
 /// The code that resets the password of `username`, sent to its address.
 pub fn reset_code(lang: Lang, base_url: &Url, username: &str, code: &str) -> Composed {
     let t = lang.t();

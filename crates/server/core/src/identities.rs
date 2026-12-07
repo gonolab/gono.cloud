@@ -7,8 +7,10 @@
 //!   and reused). It belongs to one account at most, and an account has one identity per
 //!   provider and realm at most (two unique keys); changing one means unbinding it first.
 //! - **Ways in.** An account signs in with its web login password, with any of its identities,
-//!   or with both, and always keeps at least one of them: [`unbind`] refuses to take the last
-//!   identity of an account without a password ([`Unbound::LastSignIn`]). Every identity row
+//!   or with a code mailed to its email address, and always keeps at least one of them:
+//!   [`unbind`] refuses to take the last identity of an account without a password or an
+//!   address ([`Unbound::LastSignIn`]); an address also lets a password be set by a reset, so it
+//!   counts while the server sends mail or not. Every identity row
 //!   counts, also one of a realm the server no longer offers (a WeChat AppID changed since);
 //!   an administrator can always set a password.
 //! - **One WeChat, several realms.** The mini program and the products' phone apps are realms of
@@ -840,13 +842,15 @@ async fn same_wechat_in(tx: &mut Tx, user_id: i64, id: i64) -> Result<Vec<Identi
 }
 
 /// Whether account `user_id` keeps a way in without the identities `without`: a web login
-/// password or another identity.
-async fn keeps_a_way_in(tx: &mut Tx, user_id: i64, without: &[i64]) -> Result<bool> {
-    let has_password: Option<Flag> =
-        sqlx::query_scalar("SELECT (password_hash IS NOT NULL) FROM users WHERE id = ?")
-            .bind(user_id)
-            .fetch_optional(&mut **tx)
-            .await?;
+/// password, an email address (a mailed code signs in, or resets the password), or another
+/// identity.
+pub(crate) async fn keeps_a_way_in(tx: &mut Tx, user_id: i64, without: &[i64]) -> Result<bool> {
+    let has_password: Option<Flag> = sqlx::query_scalar(
+        "SELECT (password_hash IS NOT NULL OR email IS NOT NULL) FROM users WHERE id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await?;
     match has_password {
         None => return Ok(false),
         Some(Flag(true)) => return Ok(true),

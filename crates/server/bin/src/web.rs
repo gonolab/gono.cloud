@@ -113,6 +113,12 @@ pub const TWO_STEP_PATH: &str = "/login/two-step";
 /// HTTPS requires that path, and keeps other hosts of the site from planting a value they know.
 pub const RESET_COOKIE: &str = "gono_reset";
 
+/// Cookie binding sign-in codes to the browser that asked for them
+/// (`gono_server_core::sign_in_codes::Binding`, [`crate::code_sign_in`]): a random value of
+/// [`RESET_CHARS`] characters, set when a code is asked for and kept while the address it
+/// proved waits for its sign-up. `HttpOnly`, `SameSite=Strict`, `Path=/`.
+pub const CODE_COOKIE: &str = "gono_code";
+
 /// Cookie binding a sign-in with Google or GitHub to the browser that started it
 /// ([`crate::oauth`]): `HttpOnly`, `SameSite=Lax` (the provider's redirect back is a navigation
 /// from another site, which must carry it), for the 10 minutes a sign-in may take.
@@ -135,6 +141,9 @@ const RESET_CHARS: usize = 43;
 /// How long the [`RESET_COOKIE`] lives, in seconds: a minute longer than a code, so that it
 /// outlives the code made right after it is set.
 const RESET_COOKIE_SECS: u32 = email::CODE_TTL_SECS as u32 + 60;
+
+/// How long the [`CODE_COOKIE`] lives, in seconds: a code, and the sign-up form after it.
+const CODE_COOKIE_SECS: u32 = 2 * email::CODE_TTL_SECS as u32 + 60;
 
 /// How long a sign-in waits for its second step, in seconds.
 const TWO_STEP_TTL_SECS: i64 = 5 * 60;
@@ -362,6 +371,15 @@ pub enum PasswordReset {
     Unavailable,
 }
 
+/// The first step of a sign-in that may still need its second ([`Web::start_session_after`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstStep {
+    /// The web login password.
+    Password,
+    /// A code mailed to the account's address ([`crate::code_sign_in`]).
+    EmailCode,
+}
+
 /// Outcome of [`Web::start_session`].
 #[derive(Debug)]
 pub enum Started {
@@ -423,6 +441,8 @@ pub struct Web {
     /// Requests for password reset codes per client: each takes a token, as Login Flow starts
     /// do, because asking is not a failure but sends mail.
     reset_requests: RateLimiter,
+    /// Requests for sign-in codes per client, as for reset codes.
+    code_requests: RateLimiter,
     /// `scheme://host[:port]` of the public origin.
     origin: String,
     /// Mark cookies `Secure` (the public origin is HTTPS).
@@ -486,6 +506,7 @@ impl Web {
             pool,
             limiter,
             reset_requests: RateLimiter::new(),
+            code_requests: RateLimiter::new(),
             origin: base_url.origin().ascii_serialization(),
             secure: base_url.scheme() == "https",
             two_factor_key: None,
@@ -512,10 +533,32 @@ impl Web {
     /// two-step verification: then the sign-in waits for its code at [`TWO_STEP_PATH`] and
     /// continues to `next` (a local path).
     pub async fn start_session(&self, client: IpAddr, user: &User, next: &str) -> Started {
+        self.start_session_after(client, user, next, FirstStep::Password)
+            .await
+    }
+
+    /// [`Web::start_session`] after the `first` step of a sign-in: a session opened after a
+    /// mailed code is confirmed for [`CONFIRM_TTL_SECS`], like one after a third-party
+    /// sign-in, since the code proved the account's address just now; two-step verification
+    /// still asks for its second step.
+    pub async fn start_session_after(
+        &self,
+        client: IpAddr,
+        user: &User,
+        next: &str,
+        first: FirstStep,
+    ) -> Started {
         match two_factor::is_enrolled(&self.pool, user.id).await {
             Ok(true) => {}
             Ok(false) => {
-                let Some(token) = self.open_session(client, user).await else {
+                let token = match first {
+                    FirstStep::Password => self.open_session(client, user).await,
+                    FirstStep::EmailCode => {
+                        self.open_confirmed_session(client, user, "email_code")
+                            .await
+                    }
+                };
+                let Some(token) = token else {
                     return Started::Unavailable;
                 };
                 // An enrolment that committed between the check above and the new session
@@ -941,6 +984,7 @@ impl Web {
                 CSRF_COOKIE,
                 TWO_STEP_COOKIE,
                 RESET_COOKIE,
+                CODE_COOKIE,
                 OAUTH_COOKIE,
                 PENDING_COOKIE,
                 WECHAT_COOKIE,
@@ -1026,6 +1070,7 @@ impl Web {
             if [
                 CSRF_COOKIE,
                 RESET_COOKIE,
+                CODE_COOKIE,
                 WECHAT_COOKIE,
                 crate::signup::RESTORE_COOKIE,
             ]
@@ -1057,6 +1102,24 @@ impl Web {
             .reset_cookie_value(headers)
             .unwrap_or_else(|| secret::random_token(RESET_CHARS).expose_secret().to_owned());
         let cookie = self.cookie_header(RESET_COOKIE, &value, "Strict", Some(RESET_COOKIE_SECS));
+        (value, cookie)
+    }
+
+    /// The value of the request's [`CODE_COOKIE`], if it carries a well-formed one.
+    pub fn code_cookie_value(&self, headers: &HeaderMap) -> Option<String> {
+        cookie(headers, &self.cookie_name(CODE_COOKIE)).filter(|value| {
+            value.len() == RESET_CHARS && value.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    }
+
+    /// The value to bind a new sign-in code to, and the `Set-Cookie` value that keeps it for
+    /// [`CODE_COOKIE_SECS`] from now: the browser's own value if it has one, as with
+    /// [`Web::reset_cookie`], a fresh random one otherwise.
+    pub fn code_cookie(&self, headers: &HeaderMap) -> (String, HeaderValue) {
+        let value = self
+            .code_cookie_value(headers)
+            .unwrap_or_else(|| secret::random_token(RESET_CHARS).expose_secret().to_owned());
+        let cookie = self.cookie_header(CODE_COOKIE, &value, "Strict", Some(CODE_COOKIE_SECS));
         (value, cookie)
     }
 
@@ -1147,6 +1210,16 @@ impl Web {
             return Err(wait);
         }
         self.reset_requests.record_failure(client);
+        Ok(())
+    }
+
+    /// Lets `client` ask for a sign-in code, and counts the request, as
+    /// [`Web::allow_reset_request`] does for reset codes.
+    pub fn allow_code_request(&self, client: IpAddr) -> Result<(), Duration> {
+        if let Some(wait) = self.code_requests.check(client) {
+            return Err(wait);
+        }
+        self.code_requests.record_failure(client);
         Ok(())
     }
 
@@ -1260,10 +1333,22 @@ impl Web {
         user: &User,
         provider: gono_server_core::identities::Provider,
     ) -> Option<SecretString> {
+        self.open_confirmed_session(client, user, provider.as_str())
+            .await
+    }
+
+    /// Opens a session for `user`, who just signed in by `method`, confirmed for
+    /// [`CONFIRM_TTL_SECS`]. Returns the cookie token.
+    async fn open_confirmed_session(
+        &self,
+        client: IpAddr,
+        user: &User,
+        method: &str,
+    ) -> Option<SecretString> {
         match web_sessions::create_with_id(&self.pool, user.id, db::unix_now()).await {
             Ok((session_id, token)) => {
                 self.confirm_session(session_id, user.id);
-                tracing::info!(%client, user = %user.username, method = provider.as_str(), "web sign-in");
+                tracing::info!(%client, user = %user.username, method, "web sign-in");
                 Some(token)
             }
             Err(err) => {
