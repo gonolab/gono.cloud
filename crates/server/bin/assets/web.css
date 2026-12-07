@@ -685,6 +685,18 @@ dl.facts { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin
 dl.facts dt { color: var(--text-muted); }
 dl.facts dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
 .bullets { margin: 0 0 18px; padding-inline-start: 18px; }
+/* A command to copy into a terminal. */
+.command {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-input);
+  background: var(--panel-alt);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .secret {
   padding: 16px 18px;
   border: 1px solid var(--line);

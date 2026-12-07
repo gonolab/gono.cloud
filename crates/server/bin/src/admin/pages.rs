@@ -24,6 +24,7 @@ page!(
     DeletePage,
     RevokeDevicePage,
     RelayPage,
+    CodesPage,
 );
 
 /// What every page of the signed-in admin UI shows around its content.
@@ -39,6 +40,10 @@ pub struct Frame {
     pub relay_tab: bool,
     /// Highlight "Relay" in the navigation.
     pub on_relay: bool,
+    /// Show "Codes" in the navigation: the server issues licences.
+    pub codes_tab: bool,
+    /// Highlight "Codes" in the navigation.
+    pub on_codes: bool,
     /// CSRF token of the session, for every form.
     pub csrf: String,
     /// Server version.
@@ -366,6 +371,9 @@ pub struct UserPage {
     pub remote: Option<Vec<RemoteDeviceRow>>,
     /// The account's S3 buckets and access keys; `None` when the S3 API is off.
     pub s3: Option<super::s3::UserS3>,
+    /// The account's subscriptions to the licence-only products; `None` while the server
+    /// issues no licences.
+    pub products: Option<Vec<super::entitlements::ProductPanel>>,
 }
 
 /// One device registered for remote access.
@@ -407,6 +415,22 @@ pub struct CreatedPage {
     pub scopes: Vec<ScopeChip>,
     pub expiry: String,
     pub server: String,
+}
+
+/// `admin/codes.html`: the batches of activation codes.
+#[derive(Template)]
+#[template(path = "admin/codes.html")]
+pub struct CodesPage {
+    pub chrome: Chrome,
+    pub frame: Frame,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    /// The server issues licences, so that codes are redeemed on the account page and by
+    /// devices.
+    pub offered: bool,
+    pub batches: Vec<super::codes::BatchRow>,
+    /// The code looked up, and what became of it.
+    pub looked_up: Option<super::codes::LookedUp>,
 }
 
 /// `admin/delete.html`.

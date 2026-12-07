@@ -18,6 +18,7 @@
 //! - [`entitlements`]: what accounts are entitled to per product, the grants, and the
 //!   licences their devices hold.
 //! - [`licence`]: the server's licence key and the tokens it signs.
+//! - [`codes`]: activation codes, in batches, each granting a plan of a product once.
 //! - [`orders`]: what accounts bought, kept three years after the account is deleted.
 //! - [`two_factor`]: two-step verification of accounts.
 //! - [`locks`]: persistent WebDAV locks.
@@ -40,6 +41,7 @@
 
 pub mod app_passwords;
 pub mod audit;
+pub mod codes;
 pub mod config;
 pub mod db;
 pub mod devices;

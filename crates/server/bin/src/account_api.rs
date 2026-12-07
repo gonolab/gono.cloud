@@ -5,6 +5,7 @@
 //! | `GET /gono/v1/account` | The account as the device's product sees it: entitlement, seats, the product's devices, this device's token. |
 //! | `POST /gono/v1/licence` | A licence token for the device: `200`, `403 not_entitled`, `409 too_many_devices` with the devices, `404 not_offered` without `[licence]`. |
 //! | `DELETE /gono/v1/devices/<endpoint id>` | Signs out another device of the account and licence-only product, freeing its seat. |
+//! | `POST /gono/v1/codes/redeem` | Redeems an activation code for the account ([`crate::codes`]). |
 //!
 //! Every call authenticates as `DELETE /gono/v1/device` does: HTTP Basic with the account's
 //! username and the device's app password, failures counted by the shared limiter. The routes
@@ -84,13 +85,13 @@ fn error(status: u16, code: &str) -> Response {
 }
 
 /// The answer to a database failure.
-fn unavailable(err: &gono_server_core::Error, what: &str) -> Response {
+pub(crate) fn unavailable(err: &gono_server_core::Error, what: &str) -> Response {
     tracing::error!(error = %err, "account API: cannot {what}");
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
 /// The device of an authenticated request, recorded as seen, with its client address.
-async fn caller(
+pub(crate) async fn caller(
     state: &AppState,
     peer: SocketAddr,
     headers: &HeaderMap,

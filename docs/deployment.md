@@ -1095,9 +1095,10 @@ sudo systemctl restart gono-cloud
 - **Back the key up** with the configuration, apart from the database. Products trust no other
   key, so losing it means new builds of every product. To rotate it, make a new key with a new
   `key_id` and `key_file` and switch once the products trust both ([account-api.md](account-api.md)
-  4.3).
+  5.3).
 - **Entitlements** say until when an account has paid for a product, and how many of its
-  devices may hold a licence at once (5 seats by default). Grant them with the CLI:
+  devices may hold a licence at once (5 seats by default). Grant them on the account's page of
+  the admin UI, or with the CLI:
 
   ```sh
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product input-show --grant year
@@ -1107,6 +1108,20 @@ sudo systemctl restart gono-cloud
 
   A grant adds 1, 3 or 12 calendar months (`month`, `quarter`, `year`) from the later of now and
   the paid-up date; the last command shows the entitlement, the devices and the grants.
+- **Activation codes** grant a plan to whoever redeems them, in the product, on the account
+  page or in the mini program ([account-api.md](account-api.md) 4). Make them in batches; the
+  codes are printed once, as CSV, and the server keeps only their hashes:
+
+  ```sh
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes create --product input-show --plan year --count 100 --batch launch-2026 > launch-2026.csv
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes list
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes show 7K3QD-M9X2P-4HTVA-0BWRE
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes disable launch-2026
+  ```
+
+  Keep the CSV file as safe as the codes are valuable: they never expire. `disable` refuses a
+  batch's unused codes (a leaked file) until `enable`. The admin UI's Codes tab lists the
+  batches, disables and enables them, and looks a code up.
 - **Tokens** are valid for `lifetime_days` (30 by default), never past the paid-up date plus
   `grace_days`; devices ask for the next one after `renew_after_days` (7). A device removed on
   the account page or in the mini program frees its seat at once, and keeps working until its

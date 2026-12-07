@@ -9,8 +9,8 @@
 //! - [`Origin`]: the checks that bind every URL the server names, and every statement the
 //!   device signs, to the origin the user entered.
 //! - The account API on [`Server`] (`docs/account-api.md`): [`Server::account`],
-//!   [`Server::licence`], [`Server::remove_device`] and [`Server::sign_out`], with the
-//!   device's [`Credentials`].
+//!   [`Server::licence`], [`Server::redeem_code`], [`Server::remove_device`] and
+//!   [`Server::sign_out`], with the device's [`Credentials`].
 //! - [`licence`]: checking licence tokens offline against the server's public keys.
 //!
 //! gono-connect builds on this crate for products with remote access, and re-exports its
@@ -31,7 +31,7 @@ mod register;
 #[cfg(feature = "webpki-roots")]
 mod tls;
 
-pub use account::LicenceAnswer;
+pub use account::{LicenceAnswer, RedeemAnswer};
 /// The documents of the account API (`docs/account-api.md`).
 pub use gono_protocol::account as account_api;
 pub use gono_protocol::connect as protocol;

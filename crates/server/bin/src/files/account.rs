@@ -1552,7 +1552,8 @@ pub async fn allow_pairing(
 pub struct DoneQuery {
     done: Option<String>,
     next: Option<String>,
-    /// What went wrong on a round trip to a provider ([`methods::failure`]).
+    /// What went wrong on a round trip to a provider ([`methods::failure`]) or with an
+    /// activation code ([`products::failure`]).
     failed: Option<String>,
 }
 
@@ -1574,6 +1575,7 @@ fn notice(state: &AppState, t: &'static Text, tab: Tab, done: &str) -> Option<St
         (Tab::Direct, "device-signed-out") => t.notice_device_signed_out,
         (Tab::Direct, "pairing") => t.notice_pairing_open,
         (Tab::Products, "device-removed") => t.notice_device_removed,
+        (Tab::Products, "code-redeemed") => t.notice_code_redeemed,
         _ => return None,
     };
     Some(text.to_owned())
@@ -1596,11 +1598,11 @@ async fn show(
         .done
         .as_deref()
         .and_then(|done| notice(state, visitor.t(), tab, done));
-    let failed = query
-        .failed
-        .as_deref()
-        .filter(|_| tab == Tab::Overview)
-        .and_then(|failed| methods::failure(visitor.t(), failed));
+    let failed = query.failed.as_deref().and_then(|failed| match tab {
+        Tab::Overview => methods::failure(visitor.t(), failed),
+        Tab::Products => products::failure(visitor.t(), failed),
+        _ => None,
+    });
     let options = PageOptions {
         tab,
         notice,

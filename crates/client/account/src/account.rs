@@ -9,6 +9,12 @@
 //!     LicenceAnswer::TooManyDevices(refusal) => offer_removal(refusal.devices),
 //! }
 //! server.remove_device(&credentials, &other).await?;       // frees its seat
+//! match server.redeem_code(&credentials, typed).await? {
+//!     RedeemAnswer::Redeemed(redeemed) => show(redeemed.entitlement), // then ask for a licence
+//!     RedeemAnswer::Invalid => say_check_the_code(),
+//!     RedeemAnswer::Used { .. } => say_used(),
+//!     RedeemAnswer::RateLimited { retry_after } => wait(retry_after),
+//! }
 //! server.sign_out(&credentials).await?;                    // this device
 //! ```
 //!
@@ -17,8 +23,13 @@
 //! another device, or revoked) is [`Error::SignedOut`]: the device deletes its credential and
 //! its token, and registers again if the user wants.
 
+use std::time::Duration;
+
 use gono_protocol::{
-    account::{AccountInfo, IssuedLicence, TooManyDevices, errors, paths},
+    account::{
+        AccountInfo, CodeUsed, IssuedLicence, RedeemCode, RedeemedCode, TooManyDevices, errors,
+        paths,
+    },
     connect::{DeviceId, paths::DEVICE},
 };
 
@@ -38,6 +49,30 @@ pub enum LicenceAnswer {
     /// Other devices hold every seat (`409 too_many_devices`): the app can offer to remove one
     /// of `devices` ([`Server::remove_device`]).
     TooManyDevices(TooManyDevices),
+}
+
+/// The answer of [`Server::redeem_code`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedeemAnswer {
+    /// The code was redeemed for the account: its plan was added to the entitlement of its
+    /// product, which may be another product than the device's. A device of the product asks
+    /// for a licence next ([`Server::licence`]).
+    Redeemed(RedeemedCode),
+    /// No such code, or its batch was disabled (`404 code_invalid`): the user checks what
+    /// they typed.
+    Invalid,
+    /// The code was redeemed before (`409 code_used`); `by_this_account` when it was this
+    /// account, as after a repeated request whose first answer got lost.
+    Used {
+        /// This account redeemed it.
+        by_this_account: bool,
+    },
+    /// Too many failed attempts of the account or its address (`429 rate_limited`): try again
+    /// after `retry_after`, when the server said.
+    RateLimited {
+        /// The server's `Retry-After`.
+        retry_after: Option<Duration>,
+    },
 }
 
 impl Server {
@@ -92,6 +127,52 @@ impl Server {
             .await
             .map_err(|err| Error::Http(err.to_string()))?;
         no_content(signed_in(response)?).await
+    }
+
+    /// `POST /gono/v1/codes/redeem`: redeems the activation code `code`, as the user typed it,
+    /// for the account.
+    pub async fn redeem_code(&self, credentials: &Credentials, code: &str) -> Result<RedeemAnswer> {
+        let request = RedeemCode {
+            code: code.to_owned(),
+        };
+        let response = self
+            .authorized(reqwest::Method::POST, paths::REDEEM, credentials)?
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(&request).unwrap_or_default())
+            .send()
+            .await
+            .map_err(|err| Error::Http(err.to_string()))?;
+        let response = signed_in(response)?;
+        match response.status() {
+            reqwest::StatusCode::CONFLICT => {
+                let body = read_body(response).await?;
+                match serde_json::from_slice::<CodeUsed>(&body) {
+                    Ok(used) if used.error == errors::CODE_USED => Ok(RedeemAnswer::Used {
+                        by_this_account: used.by_this_account,
+                    }),
+                    _ => Err(Error::Server {
+                        status: 409,
+                        code: String::new(),
+                    }),
+                }
+            }
+            reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+                    .map(Duration::from_secs);
+                Ok(RedeemAnswer::RateLimited { retry_after })
+            }
+            _ => match json_body(response).await {
+                Ok(redeemed) => Ok(RedeemAnswer::Redeemed(redeemed)),
+                Err(Error::Server { status: 404, code }) if code == errors::CODE_INVALID => {
+                    Ok(RedeemAnswer::Invalid)
+                }
+                Err(err) => Err(err),
+            },
+        }
     }
 
     /// `DELETE /gono/v1/device`: signs this device out. The device then deletes its
@@ -173,7 +254,20 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                // The head, then as much body as its content-length says.
+                let complete = |request: &[u8]| {
+                    let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        return false;
+                    };
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    request.len() >= end + 4 + length
+                };
+                while !complete(&request) {
                     let read = socket.read(&mut buffer).await.unwrap();
                     if read == 0 {
                         break;
@@ -247,6 +341,11 @@ mod tests {
             "a_later_field": "ignored",
         });
         let issued = serde_json::json!({ "token": "a.b", "expires_at": 9, "renew_after": 5 });
+        let redeemed = serde_json::json!({
+            "product": "input-show",
+            "plan": "year",
+            "entitlement": { "plan": "year", "paid_until": 200, "active": true },
+        });
         let too_many = serde_json::json!({
             "error": "too_many_devices",
             "seats": { "taken": 1, "limit": 1 },
@@ -263,6 +362,16 @@ mod tests {
             ("401 Unauthorized", String::new()),
             ("401 Unauthorized", String::new()),
             ("204 No Content", String::new()),
+            ("200 OK", redeemed.to_string()),
+            ("404 Not Found", r#"{"error":"code_invalid"}"#.to_owned()),
+            (
+                "409 Conflict",
+                r#"{"error":"code_used","by_this_account":true}"#.to_owned(),
+            ),
+            (
+                "429 Too Many Requests\r\nretry-after: 42",
+                r#"{"error":"rate_limited"}"#.to_owned(),
+            ),
         ])
         .await;
         let client = Server::with_tls(&origin, crate::tests::tls()).unwrap();
@@ -301,6 +410,33 @@ mod tests {
         // Signing out a credential the server no longer takes is done already.
         client.sign_out(&credentials).await.unwrap();
         client.sign_out(&credentials).await.unwrap();
+        let RedeemAnswer::Redeemed(answer) = client
+            .redeem_code(&credentials, "abcde-fghjk-mnpqr-stvwx")
+            .await
+            .unwrap()
+        else {
+            panic!("expected a redeemed code");
+        };
+        assert_eq!(
+            (answer.product.as_str(), answer.entitlement.paid_until),
+            ("input-show", 200)
+        );
+        assert_eq!(
+            client.redeem_code(&credentials, "x").await.unwrap(),
+            RedeemAnswer::Invalid
+        );
+        assert_eq!(
+            client.redeem_code(&credentials, "x").await.unwrap(),
+            RedeemAnswer::Used {
+                by_this_account: true
+            }
+        );
+        assert_eq!(
+            client.redeem_code(&credentials, "x").await.unwrap(),
+            RedeemAnswer::RateLimited {
+                retry_after: Some(Duration::from_secs(42))
+            }
+        );
 
         let requests = server.await.unwrap();
         let lines: Vec<&str> = requests
@@ -320,7 +456,16 @@ mod tests {
                 "GET /gono/v1/account HTTP/1.1",
                 "DELETE /gono/v1/device HTTP/1.1",
                 "DELETE /gono/v1/device HTTP/1.1",
+                "POST /gono/v1/codes/redeem HTTP/1.1",
+                "POST /gono/v1/codes/redeem HTTP/1.1",
+                "POST /gono/v1/codes/redeem HTTP/1.1",
+                "POST /gono/v1/codes/redeem HTTP/1.1",
             ]
+        );
+        assert!(
+            requests[10].ends_with(r#"{"code":"abcde-fghjk-mnpqr-stvwx"}"#),
+            "{}",
+            requests[10]
         );
         // alice:secret-password
         assert!(

@@ -98,6 +98,7 @@ async fn fixture_with(files: bool) -> Fixture {
         oauth: None,
         terms_url: None,
         restores: Default::default(),
+        code_attempts: Default::default(),
         licences: None,
     };
     Fixture {
@@ -1358,30 +1359,11 @@ async fn remote_access_stops_for_a_device_without_revoking_it() {
     );
 }
 
-#[tokio::test]
-async fn the_products_tab_shows_the_subscription_and_removes_devices() {
-    use gono_server_core::{
-        audit::Actor,
-        devices,
-        entitlements::{self, LicenceSettings, NewGrant, Plan, Source},
-        licence::LicenceKey,
-    };
+/// Turns on the account service without the relay, and licences, as `serve` does with
+/// `[connect]` and `[licence]`: the products tab and activation codes.
+async fn offer_products(f: &mut Fixture) {
+    use gono_server_core::{entitlements::LicenceSettings, licence::LicenceKey};
 
-    let mut f = fixture().await;
-    let alice = users::get(&f.state.db, &Username::new("alice").unwrap())
-        .await
-        .unwrap()
-        .id;
-    let mut browser = Browser::new(&f.state);
-    browser.sign_in().await;
-    // Without licences, the tab is not listed and says the server does not offer it.
-    let overview = browser.get("/account/").await.text();
-    assert!(!overview.contains("/account/products"), "{overview}");
-    let page = browser.get("/account/products").await;
-    assert_eq!(page.status, StatusCode::OK);
-    assert!(page.text().contains("does not offer this service"));
-
-    // The account service without the relay, and licences.
     let connect = gono_server_connect::Connect::new(
         f.state.db.clone(),
         gono_server_connect::ConnectConfig {
@@ -1402,6 +1384,31 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
             grace: 0,
         },
     }));
+}
+
+#[tokio::test]
+async fn the_products_tab_shows_the_subscription_and_removes_devices() {
+    use gono_server_core::{
+        audit::Actor,
+        devices,
+        entitlements::{self, NewGrant, Plan, Source},
+    };
+
+    let mut f = fixture().await;
+    let alice = users::get(&f.state.db, &Username::new("alice").unwrap())
+        .await
+        .unwrap()
+        .id;
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    // Without licences, the tab is not listed and says the server does not offer it.
+    let overview = browser.get("/account/").await.text();
+    assert!(!overview.contains("/account/products"), "{overview}");
+    let page = browser.get("/account/products").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.text().contains("does not offer this service"));
+
+    offer_products(&mut f).await;
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
     let laptop = register_device_as(&f.state, alice, 1, "Laptop", "input-show").await;
@@ -1507,6 +1514,115 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     // Signed out already: nothing to remove.
     let again = browser.post(&remove(&laptop), &[("csrf", &csrf)]).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_products_tab_redeems_activation_codes() {
+    use gono_server_core::{
+        audit::Actor,
+        codes::{self, Code, NewBatch},
+        entitlements::Plan,
+    };
+
+    let mut f = fixture().await;
+    let (_, made) = codes::create(
+        &f.state.db,
+        &NewBatch {
+            name: "launch",
+            product: "input-show",
+            plan: Plan::Quarter,
+            size: 2,
+            actor: Actor::Cli,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    let code = made[0].grouped();
+
+    // Not without the products tab.
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+    let refused = browser
+        .post("/account/codes/redeem", &[("csrf", &csrf), ("code", &code)])
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+
+    offer_products(&mut f).await;
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    let page = browser.get("/account/products").await;
+    let csrf = page.csrf();
+    let text = page.text();
+    assert!(text.contains("action=\"/account/codes/redeem\""), "{text}");
+    assert!(text.contains("No subscription"), "{text}");
+    let forged = browser
+        .post(
+            "/account/codes/redeem",
+            &[("csrf", "forged"), ("code", &code)],
+        )
+        .await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+
+    // Typed with spaces in lower case.
+    let typed = code.replace('-', " ").to_ascii_lowercase();
+    let redeemed = browser
+        .post(
+            "/account/codes/redeem",
+            &[("csrf", &csrf), ("code", &typed)],
+        )
+        .await;
+    assert_eq!(redeemed.location(), "/account/products?done=code-redeemed");
+    let text = browser
+        .get("/account/products?done=code-redeemed")
+        .await
+        .text();
+    assert!(text.contains("Code redeemed."), "{text}");
+    assert!(text.contains("Quarterly, paid until"), "{text}");
+
+    // Each refusal says why.
+    let wrong = Code::generate().grouped();
+    for (typed, failed, says) in [
+        (
+            code.as_str(),
+            "code-used-yours",
+            "You redeemed this code already",
+        ),
+        ("", "code-invalid", "does not exist"),
+        (wrong.as_str(), "code-invalid", "does not exist"),
+    ] {
+        let answer = browser
+            .post("/account/codes/redeem", &[("csrf", &csrf), ("code", typed)])
+            .await;
+        let location = format!("/account/products?failed={failed}");
+        assert_eq!(answer.location(), location);
+        let text = browser.get(&location).await.text();
+        assert!(text.contains(says), "{text}");
+    }
+    // Eight more wrong codes make ten, and the next attempt waits.
+    for _ in 0..8 {
+        browser
+            .post(
+                "/account/codes/redeem",
+                &[("csrf", &csrf), ("code", &wrong)],
+            )
+            .await;
+    }
+    let limited = browser
+        .post(
+            "/account/codes/redeem",
+            &[("csrf", &csrf), ("code", &made[1].grouped())],
+        )
+        .await;
+    assert_eq!(
+        limited.location(),
+        "/account/products?failed=code-rate-limited"
+    );
+    let text = browser
+        .get("/account/products?failed=code-rate-limited")
+        .await
+        .text();
+    assert!(text.contains("Try again in a few minutes"), "{text}");
 }
 
 /// Decodes RFC 4648 base32 (spaces allowed), the key the enrolment page shows.

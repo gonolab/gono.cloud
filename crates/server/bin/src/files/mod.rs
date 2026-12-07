@@ -223,6 +223,10 @@ pub fn routes() -> Router<AppState> {
             post(account::products::remove_device),
         )
         .route(
+            &format!("{ACCOUNT}/codes/redeem"),
+            post(account::products::redeem_code),
+        )
+        .route(
             &format!("{ACCOUNT}/two-factor"),
             get(account::two_factor_page),
         )

@@ -439,6 +439,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         oauth,
         terms_url: config.sign_in.terms_url.clone().map(Arc::new),
         restores: Default::default(),
+        code_attempts: Default::default(),
         licences,
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));

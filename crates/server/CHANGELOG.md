@@ -10,6 +10,30 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+### Added
+
+- **Activation codes** (`docs/account-api.md` 4). A code grants one plan (`month`, `quarter`,
+  `year`) of one licence-only product to the account that redeems it, once; codes never
+  expire, and one that is not redeemed may be passed on. They are 20 characters of Crockford's
+  base32 in groups of five, typed loosely (case, hyphens and spaces do not matter; `I`, `L` and
+  `O` read as `1`, `1` and `0`), and stored as SHA-256 only. `gono-cloud codes create
+  --product P --plan PLAN --count N --batch NAME` makes a batch of up to 10,000 and prints its
+  codes once, as CSV; `codes list`, `codes show CODE`, `codes disable NAME` (refuses the
+  batch's unused codes) and `codes enable NAME` manage them. Devices redeem with
+  `POST /gono/v1/codes/redeem` (`200` with the product, the plan and the entitlement;
+  `404 code_invalid`, `409 code_used` with `by_this_account`, `429 rate_limited` with
+  `Retry-After`), the account page on its Products tab, and the WeChat mini program with
+  `POST /gono/v1/wechat/codes/redeem` and its session alone. A redemption adds a grant with
+  source `code` and the batch's name in the same transaction that marks the code used. Failed
+  attempts count against the account (10, then one every 5 minutes) and the client's address
+  (30, then one a minute), shared by the three. The database gains `code_batches` and `codes`
+  (migration 6, applied when the server starts). `gono-account` gains `Server::redeem_code`.
+- **Subscriptions and codes in the admin UI.** While the server issues licences, the page of an
+  account shows each licence-only product with its subscription, seats and grants, and grants a
+  plan or sets the seats; the new Codes tab (`<admin.path>/codes`) lists the batches with how
+  many codes were redeemed, disables and enables them, and looks a code up (sent with a POST,
+  so that it stays out of URLs). Batches are made with the CLI only.
+
 ## [3.1.0] - 2026-12-07
 
 Products of their own and licences: Input Show joins as a licence-only product whose devices

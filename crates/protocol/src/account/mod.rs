@@ -5,6 +5,8 @@
 //! - [`AccountInfo`]: `GET /gono/v1/account`, the account as the device's product sees it.
 //! - [`IssuedLicence`]: `POST /gono/v1/licence`, a licence token for the device, or
 //!   [`TooManyDevices`] when the account's seats are taken.
+//! - [`RedeemCode`] and [`RedeemedCode`]: `POST /gono/v1/codes/redeem`, an activation code
+//!   redeemed for the account.
 //! - [`licence`]: the token format, which devices check offline.
 //!
 //! Like the connect protocol, the API is only ever extended: fields are added, never changed
@@ -26,6 +28,8 @@ pub mod paths {
     /// signs it out. A device signs itself out with `DELETE /gono/v1/device`
     /// ([`crate::connect::paths::DEVICE`]).
     pub const DEVICES: &str = "/gono/v1/devices";
+    /// Redeems an activation code for the account (`POST`).
+    pub const REDEEM: &str = "/gono/v1/codes/redeem";
 }
 
 /// The plans an entitlement can come from: a grant adds one, three or twelve calendar months.
@@ -48,6 +52,12 @@ pub mod errors {
     pub const NOT_OFFERED: &str = "not_offered";
     /// No such device among the account's devices of the product (`404`).
     pub const NOT_FOUND: &str = "not_found";
+    /// No such activation code, or its batch is disabled (`404`).
+    pub const CODE_INVALID: &str = "code_invalid";
+    /// The activation code was redeemed before (`409`, [`super::CodeUsed`]).
+    pub const CODE_USED: &str = "code_used";
+    /// Too many failed attempts from the account or its address (`429`, with `Retry-After`).
+    pub const RATE_LIMITED: &str = "rate_limited";
 }
 
 /// `GET /gono/v1/account`: the account as the device's product sees it.
@@ -136,4 +146,34 @@ pub struct TooManyDevices {
     pub seats: Seats,
     /// The devices of the product, as [`AccountInfo::devices`] lists them.
     pub devices: Vec<ProductDevice>,
+}
+
+/// `POST /gono/v1/codes/redeem`: the activation code to redeem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedeemCode {
+    /// The code as the user typed it: 20 characters of Crockford's base32, in groups of five
+    /// or not. Case, hyphens and white space do not matter, and `I`, `L` and `O` count as `1`,
+    /// `1` and `0`.
+    pub code: String,
+}
+
+/// `200` of `POST /gono/v1/codes/redeem`: what the code granted. A code may be for another
+/// product than the device's: it is redeemed for the account all the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedeemedCode {
+    /// The product the code granted.
+    pub product: String,
+    /// The plan it granted: one of [`plans`]. Other values may come.
+    pub plan: String,
+    /// The account's entitlement to the product afterwards.
+    pub entitlement: Entitlement,
+}
+
+/// `409 code_used` of `POST /gono/v1/codes/redeem`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeUsed {
+    /// [`errors::CODE_USED`].
+    pub error: String,
+    /// Whether this account redeemed it: a repeated request after an answer that got lost.
+    pub by_this_account: bool,
 }

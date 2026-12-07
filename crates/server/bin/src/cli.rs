@@ -64,6 +64,10 @@ pub enum Command {
     #[command(subcommand)]
     Licence(LicenceCommand),
 
+    /// Activation codes: batches of codes, each granting a plan of a licence-only product once.
+    #[command(subcommand)]
+    Codes(CodesCommand),
+
     /// Manage the S3 API: access keys and buckets.
     #[command(subcommand)]
     S3(S3Command),
@@ -517,6 +521,57 @@ pub enum LicenceCommand {
 
     /// Print the ID and public key of the licence key, to build into products.
     PublicKey,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CodesCommand {
+    /// Make a batch of activation codes and print them as CSV: `code,product,plan,batch`.
+    ///
+    /// The codes are printed this once: the database keeps only their digests, so redirect the
+    /// output to a file and keep it like money. Each code grants the plan once, to the account
+    /// that redeems it on the account page, in the WeChat mini program or in the product's app.
+    /// Codes never expire; `codes disable` stops a batch's unused ones.
+    Create {
+        /// The licence-only product the codes grant, for example `input-show`.
+        #[arg(long)]
+        product: String,
+
+        /// The plan each code grants: `month`, `quarter` or `year`.
+        #[arg(long, value_name = "PLAN", value_parser = parse_plan)]
+        plan: gono_server_core::entitlements::Plan,
+
+        /// How many codes (1 to 10000).
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        count: u32,
+
+        /// A new name for the batch: 1 to 64 of a-z, 0-9, '.', '_' and '-', for example
+        /// `2027-launch`. The grants of its codes name it.
+        #[arg(long, value_name = "NAME")]
+        batch: String,
+    },
+
+    /// List the batches: product, plan, codes redeemed of all, when made, whether disabled.
+    List,
+
+    /// Show what the server knows of a code: its batch, and whether and when it was redeemed,
+    /// by which account.
+    Show {
+        /// The code, with or without hyphens.
+        code: String,
+    },
+
+    /// Disable a batch: its codes that were not redeemed are refused from now on, as if they
+    /// did not exist. Grants made already stay.
+    Disable {
+        /// The batch's name.
+        batch: String,
+    },
+
+    /// Enable a disabled batch again.
+    Enable {
+        /// The batch's name.
+        batch: String,
+    },
 }
 
 /// A plan of `user entitlement --grant`.

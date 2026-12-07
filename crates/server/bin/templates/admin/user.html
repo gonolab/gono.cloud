@@ -50,6 +50,41 @@
       {%- endif %}
     </div>
     {%- endif %}
+    {%- if let Some(products) = products %}
+    {%- for product in products %}
+    <div class="panel" id="product-{{ product.slug }}">
+      <div class="panel-head"><div><h2>{{ product.name }}</h2><p class="muted small">{{ product.plan }} · {{ product.seats }}</p></div></div>
+      {%- if product.grants.is_empty() %}
+      <div class="empty">{{ chrome.t.a_grants_none }}</div>
+      {%- else %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.a_plan }}</th><th>{{ chrome.t.a_grant_period }}</th><th>{{ chrome.t.a_grant_source }}</th></tr></thead>
+        <tbody>
+        {%- for grant in product.grants %}
+          <tr><td>{{ grant.plan }}</td><td class="num nowrap">{{ grant.period }}</td><td>{{ grant.source }}<div class="muted small">{{ grant.granted }}</div></td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+      <div class="panel-body">
+        <p class="muted small">{{ chrome.t.a_grant_note }}</p>
+        <form method="post" action="{{ base }}/entitlements/{{ product.slug }}/grant" class="inline-form">
+          <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+          <select id="grant-{{ product.slug }}" name="plan" aria-label="{{ chrome.t.a_plan }}">{% for plan in product.plans %}<option value="{{ plan.0 }}">{{ plan.1 }}</option>{% endfor %}</select>
+          <button class="btn primary" type="submit">{{ chrome.t.a_grant }}</button>
+        </form>
+        {%- if product.subscribed %}
+        <form method="post" action="{{ base }}/entitlements/{{ product.slug }}/seats" class="inline-form mt-18">
+          <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+          <input id="seats-{{ product.slug }}" type="number" name="seats" value="{{ product.seats_limit }}" min="1" max="50" required aria-label="{{ chrome.t.product_seats_label }}">
+          <button class="btn" type="submit">{{ chrome.t.a_seats_set }}</button>
+        </form>
+        <p class="muted small">{{ chrome.t.a_seats_note }}</p>
+        {%- endif %}
+      </div>
+    </div>
+    {%- endfor %}
+    {%- endif %}
     <div class="panel">
       <div class="panel-head"><div><h2>{{ chrome.t.a_app_passwords }}</h2><p class="muted small">{{ chrome.t.a_devices_note }}</p></div></div>
       {%- if app_passwords.is_empty() %}

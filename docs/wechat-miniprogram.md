@@ -539,6 +539,47 @@ it asks its user to sign in again.
 `404 not_found` for a device that is not a registered device of the account and product
 (another account's, signed out already, revoked), and for a product that is not licence-only.
 
+### `POST /gono/v1/wechat/codes/redeem`
+
+Redeems an activation code (兑换激活码) for the session's account
+([account-api.md](account-api.md) 4). `Authorization: Bearer <session>`, body:
+
+```json
+{ "code": "7K3QD-M9X2P-4HTVA-0BWRE" }
+```
+
+The session alone is enough: no fresh `wx.login()` code, since a code only adds to the
+account. Send the code as the user typed it: case, hyphens and white space do not matter, and
+`I`, `L` and `O` count as `1`, `1` and `0`.
+
+`200`: the code's product as `account`'s `products` shows it afterwards, and the plan the code
+granted (`month`, `quarter`, `year`):
+
+```json
+{
+  "product": "input-show",
+  "name": "Input Show",
+  "entitlement": { "plan": "year", "paid_until": 1861833600, "active": true },
+  "seats": { "taken": 1, "limit": 5 },
+  "plan": "year"
+}
+```
+
+| Status | Body | Show |
+|---|---|---|
+| `404` | `{"error": "code_invalid"}` | No such code, not a code at all, or its batch is disabled: 激活码无效，请检查输入 |
+| `409` | `{"error": "code_used", "by_this_account": false}` | Redeemed before by another account: 激活码已被使用 |
+| `409` | `{"error": "code_used", "by_this_account": true}` | This account redeemed it already (a repeated request whose answer got lost): the plan is in `entitlement` already; read `account` or `products/<product>` again |
+| `429` | `{"error": "rate_limited"}` with `Retry-After` | Too many failed codes: 尝试次数过多，请稍后再试 |
+
+Failed codes (unknown, malformed, of a disabled batch, or used by another account) count
+against the account, 10 at once and then one every 5 minutes, and against the client's address
+(an IPv6 /64), 30 at once and then one a minute; the devices and the account page share these
+limits. They do not take tokens of the client's bucket ([Errors](#errors)). Repeating a code the
+account redeemed itself does not count. Other errors as in `account`; a body that is not
+`{"code"}` or is larger than 4096 bytes answers `bad_request`. The audit log names the actor
+`mini_program`.
+
 ### `POST /gono/v1/wechat/unbind`
 
 Unbinds the session's WeChat from its account (解除绑定). `Authorization: Bearer <session>`, body
@@ -718,6 +759,8 @@ are limited like `bind`.
 |---|---|---|
 | `bad_request` | 400 | The body is not the JSON the endpoint takes, or a field has the wrong form. |
 | `code_invalid` | 400 | WeChat refused the code: invalid, expired or used. |
+| `code_invalid` | 404 | `codes/redeem`: no such activation code, or its batch is disabled. |
+| `code_used` | 409 | `codes/redeem`: the activation code was redeemed before (`by_this_account`). |
 | `not_signed_in` | 401 | No session, or one that does not exist (any more). |
 | `session_expired` | 401 | The session was not used for 30 days; or, from `bind` and `bind/preview`, the signup token is gone. |
 | `risky_user` | 403 | WeChat refuses this user as risky (its 40226). |

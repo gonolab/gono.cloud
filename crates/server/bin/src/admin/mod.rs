@@ -20,6 +20,11 @@
 //! | `POST <p>/users/<name>/s3/keys/<id>/delete` | Revoke an S3 access key (see [`s3`]). |
 //! | `POST <p>/users/<name>/s3/buckets/<id>/private` | Make an S3 bucket private. |
 //! | `POST <p>/users/<name>/s3/buckets/<id>/delete` | Remove an S3 bucket: the folder and its files stay. |
+//! | `POST <p>/users/<name>/entitlements/<product>/grant` | Grant a plan of a licence-only product (see [`entitlements`]). |
+//! | `POST <p>/users/<name>/entitlements/<product>/seats` | Set the seats of the account's subscription. |
+//! | `GET  <p>/codes` | The batches of activation codes (see [`codes`]). |
+//! | `POST <p>/codes/look-up` | What became of one code. |
+//! | `POST <p>/codes/<batch>/disable`, `.../enable` | Refuse a batch's unused codes, or accept them again. |
 //!
 //! The S3 requests answer 404 while the S3 API is off, and the user page shows S3 buckets and
 //! access keys only while it is on.
@@ -43,6 +48,8 @@
 //!   transaction), and an admin cannot disable, demote or delete the account they are signed in
 //!   with.
 
+mod codes;
+mod entitlements;
 mod pages;
 mod s3;
 
@@ -192,6 +199,8 @@ impl Admin {
             on_users,
             relay_tab: self.info.relay.is_some(),
             on_relay: false,
+            codes_tab: session.codes_tab,
+            on_codes: false,
             csrf: session.csrf.clone(),
             version: env!("CARGO_PKG_VERSION"),
             nextcloud: status::version_string(),
@@ -249,6 +258,13 @@ pub fn routes(prefix: &str) -> Router<AppState> {
         .route(&format!("{p}/logout"), post(logout))
         .route(&format!("{p}/users"), get(users_page).post(create_user))
         .route(&format!("{p}/relay"), get(relay_page))
+        .route(&format!("{p}/codes"), get(codes::page))
+        .route(&format!("{p}/codes/look-up"), post(codes::look_up))
+        .route(
+            &format!("{p}/codes/{{batch}}/disable"),
+            post(codes::disable),
+        )
+        .route(&format!("{p}/codes/{{batch}}/enable"), post(codes::enable))
         .route(&format!("{p}/new-user"), get(new_user_page))
         .route(&format!("{p}/users/{{name}}"), get(user_page))
         .route(&format!("{p}/users/{{name}}/enable"), post(enable))
@@ -291,6 +307,14 @@ pub fn routes(prefix: &str) -> Router<AppState> {
             post(reset_two_factor),
         )
         .route(
+            &format!("{p}/users/{{name}}/entitlements/{{product}}/grant"),
+            post(entitlements::grant),
+        )
+        .route(
+            &format!("{p}/users/{{name}}/entitlements/{{product}}/seats"),
+            post(entitlements::set_seats),
+        )
+        .route(
             &format!("{p}/users/{{name}}/s3/keys/{{id}}/delete"),
             post(s3::revoke_key),
         )
@@ -315,6 +339,8 @@ struct Session {
     csrf: String,
     /// The frame of the admin's pages.
     chrome: Chrome,
+    /// Show "Codes" in the navigation: the server issues licences.
+    codes_tab: bool,
 }
 
 /// The response a guard sends instead of the page (boxed: a `Response` is large).
@@ -360,6 +386,7 @@ async fn session(state: &AppState, admin: &Admin, headers: &HeaderMap) -> Result
         token,
         csrf,
         chrome,
+        codes_tab: crate::files::account::products::offered(state),
     })
 }
 
@@ -1399,6 +1426,10 @@ async fn user_page_response(
             expiry: pages::expiry(t, password.expires_at, now),
         })
         .collect();
+    let products = match entitlements::user_view(state, t, user.id, now).await {
+        Ok(products) => products,
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
     let s3 = match &state.s3 {
         Some(ui) => match s3::user_view(state, t, ui, user.id, now).await {
             Ok(view) => Some(view),
@@ -1473,6 +1504,7 @@ async fn user_page_response(
         form,
         remote,
         s3,
+        products,
     };
     web::render(status, &page)
 }
@@ -1742,6 +1774,8 @@ async fn user_page(
         Some("s3-key-revoked") => Some(t.s3_notice_key_revoked.to_owned()),
         Some("s3-bucket-private") => Some(t.a_s3_notice_private.to_owned()),
         Some("s3-bucket-removed") => Some(t.s3_notice_bucket_removed.to_owned()),
+        Some("granted") => Some(t.a_notice_granted.to_owned()),
+        Some("seats") => Some(t.a_notice_seats.to_owned()),
         _ => None,
     };
     let options = UserPageOptions {

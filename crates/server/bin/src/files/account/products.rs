@@ -7,10 +7,15 @@
 //! service); otherwise it shows that the server does not offer it. It needs no service of the
 //! account: an entitlement is granted, not turned on, and a device of a licence-only product
 //! registers without direct connections.
+//!
+//! The tab also redeems activation codes ([`redeem_code`], [`crate::codes`]): a code adds its
+//! plan to its product's subscription.
+
+use std::net::SocketAddr;
 
 use axum::{
     Form,
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
@@ -20,12 +25,16 @@ use gono_server_core::{
     entitlements::{self, Plan},
     products,
 };
+use serde::Deserialize;
 
 use super::{CsrfForm, Tab, form_visitor};
 use crate::{
     app::AppState,
+    client_ip::client_ip,
+    codes::Outcome,
     files::{Visitor, internal, view::when},
     i18n::{Text, fill},
+    web,
 };
 
 /// One licence-only product on the tab.
@@ -65,7 +74,7 @@ pub fn offered(state: &AppState) -> bool {
 }
 
 /// The name of a plan.
-fn plan_name(t: &Text, plan: Plan) -> &'static str {
+pub(crate) fn plan_name(t: &Text, plan: Plan) -> &'static str {
     match plan {
         Plan::Month => t.plan_month,
         Plan::Quarter => t.plan_quarter,
@@ -202,4 +211,69 @@ pub async fn remove_device(
         }
         Err(err) => internal(&visitor, "remove a device", &err),
     }
+}
+
+/// The form of [`redeem_code`].
+#[derive(Debug, Deserialize)]
+pub struct RedeemForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// `POST /account/codes/redeem`: redeems an activation code for the visitor's account. Back to
+/// the tab with `?done=code-redeemed`, or with `?failed=` and what went wrong ([`failure`]).
+pub async fn redeem_code(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    Form(form): Form<RedeemForm>,
+) -> Response {
+    let visitor = match form_visitor(&state, &headers, &uri, &form.csrf).await {
+        Ok(visitor) => visitor,
+        Err(response) => return *response,
+    };
+    if !offered(&state) {
+        return crate::files::not_found(&visitor);
+    }
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let outcome = match crate::codes::redeem(
+        &state,
+        visitor.user.user_id,
+        visitor.user.username.as_str(),
+        &form.code,
+        Actor::User,
+        client,
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(err) => return internal(&visitor, "redeem a code", &err),
+    };
+    let failed = match outcome {
+        Outcome::Redeemed { .. } => return Tab::Products.done("code-redeemed"),
+        Outcome::Invalid => "code-invalid",
+        Outcome::Used {
+            by_this_account: true,
+        } => "code-used-yours",
+        Outcome::Used {
+            by_this_account: false,
+        } => "code-used",
+        Outcome::RateLimited(_) => "code-rate-limited",
+    };
+    web::see_other(&format!("{}?failed={failed}", Tab::Products.path()), &[])
+}
+
+/// The error of `?failed=<failed>` on the tab, after [`redeem_code`].
+pub(super) fn failure(t: &'static Text, failed: &str) -> Option<String> {
+    let text = match failed {
+        "code-invalid" => t.err_code_invalid,
+        "code-used" => t.err_code_used,
+        "code-used-yours" => t.err_code_used_yours,
+        "code-rate-limited" => t.err_code_rate_limited,
+        _ => return None,
+    };
+    Some(text.to_owned())
 }

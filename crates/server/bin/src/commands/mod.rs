@@ -1,6 +1,7 @@
 //! Implementations of the subcommands.
 
 pub mod app_password;
+pub mod codes;
 pub mod config_check;
 pub mod device;
 pub mod init;

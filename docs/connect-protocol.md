@@ -1500,7 +1500,7 @@ clipboard, no screen, no file names, and no addresses published by devices.
 | `device.renamed`, `device.settings` | 6.3 | device or user | old and new values |
 | `device.revoked` | 9.2 | user, admin, CLI, mini program | device; the devices it introduced that were revoked along with it |
 | `device.removed` | 9.4 | device, user, mini program | — |
-| `entitlement.granted`, `entitlement.seats_changed`, `licence.issued` | `docs/account-api.md` 5 | admin, CLI; device | product, plan, seats, ... |
+| `entitlement.granted`, `entitlement.seats_changed`, `licence.issued` | `docs/account-api.md` 6 | admin, CLI; device | product, plan, seats, ... |
 | `device.connected` | Control connection from an address the device did not use last time | device | client IP |
 | `device.flapping` | 5.1 | — | device, the client IPs involved |
 | `connect.requested` | 7.2 | device | target, service, purpose, outcome (allowed or error code) |

@@ -3350,3 +3350,95 @@ async fn the_server_sends_what_the_wechat_subscribed_to() {
     assert!(queued().await.is_empty());
     assert_eq!(sender.sent().len(), attempts);
 }
+
+#[tokio::test]
+async fn the_mini_program_redeems_a_code_with_the_session_alone() {
+    use gono_server_core::{
+        codes::{self, Code, NewBatch},
+        entitlements::Plan,
+    };
+
+    const REDEEM: &str = "/gono/v1/wechat/codes/redeem";
+    let (f, api, _) = with_wechat(None).await;
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+    let (_, made) = codes::create(
+        &f.state.db,
+        &NewBatch {
+            name: "launch",
+            product: "input-show",
+            plan: Plan::Quarter,
+            size: 2,
+            actor: audit::Actor::Cli,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    let code = |code: &str| json!({ "code": code });
+
+    // The session is needed, and a JSON body of at most 4 KiB.
+    let anonymous = mini.post(REDEEM, &code(&made[0].grouped())).await;
+    assert_eq!(
+        anonymous.error(),
+        (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
+    );
+    for body in [json!({}), code(&"A".repeat(MAX_BODY_BYTES))] {
+        let answer = mini.act("POST", REDEEM, &session, &body).await;
+        assert_eq!(
+            answer.error(),
+            (StatusCode::BAD_REQUEST, "bad_request".to_owned())
+        );
+    }
+
+    // The answer is the product as `account` lists it, and the plan the code granted.
+    let redeemed = mini
+        .act("POST", REDEEM, &session, &code(&made[0].grouped()))
+        .await;
+    assert_eq!(redeemed.status, StatusCode::OK, "{}", redeemed.json());
+    let mut body = redeemed.json();
+    assert_eq!(body["plan"], "quarter");
+    assert_eq!(body["entitlement"]["plan"], "quarter");
+    assert_eq!(body["entitlement"]["active"], true);
+    body.as_object_mut().unwrap().remove("plan");
+    let account = mini.account(&session).await.json();
+    let listed = account["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|product| product["product"] == "input-show")
+        .unwrap();
+    assert_eq!(&body, listed);
+
+    // Again: used, by this account.
+    let again = mini
+        .act("POST", REDEEM, &session, &code(made[0].as_str()))
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(
+        again.json(),
+        json!({ "error": "code_used", "by_this_account": true })
+    );
+
+    // Ten wrong codes; then even a good one waits.
+    for _ in 0..10 {
+        let wrong = mini
+            .act("POST", REDEEM, &session, &code(&Code::generate().grouped()))
+            .await;
+        assert_eq!(
+            wrong.error(),
+            (StatusCode::NOT_FOUND, "code_invalid".to_owned())
+        );
+    }
+    let limited = mini
+        .act("POST", REDEEM, &session, &code(&made[1].grouped()))
+        .await;
+    assert_eq!(
+        limited.error(),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited".to_owned())
+    );
+    let wait: u64 = limited.header("retry-after").parse().unwrap();
+    assert!((1..=300).contains(&wait), "{wait}");
+    // The session itself still works.
+    assert_eq!(mini.account(&session).await.status, StatusCode::OK);
+}

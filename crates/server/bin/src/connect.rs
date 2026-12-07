@@ -498,6 +498,7 @@ mod tests {
             oauth: None,
             terms_url: None,
             restores: Default::default(),
+            code_attempts: Default::default(),
             licences: None,
         };
         let app = crate::app::router(state.clone());
@@ -529,6 +530,18 @@ mod tests {
             headers: &[(&str, &str)],
             body: String,
         ) -> (StatusCode, String) {
+            let (status, _, body) = self.exchange(method, uri, headers, body).await;
+            (status, body)
+        }
+
+        /// As [`Fixture::send`], with the answer's headers.
+        async fn exchange(
+            &self,
+            method: &str,
+            uri: &str,
+            headers: &[(&str, &str)],
+            body: String,
+        ) -> (StatusCode, HeaderMap, String) {
             let mut request = Request::builder().method(method).uri(uri);
             for (name, value) in headers {
                 request = request.header(*name, *value);
@@ -542,8 +555,9 @@ mod tests {
                 .await
                 .unwrap();
             let status = response.status();
+            let headers = response.headers().clone();
             let body = response.into_body().collect().await.unwrap().to_bytes();
-            (status, String::from_utf8_lossy(&body).into_owned())
+            (status, headers, String::from_utf8_lossy(&body).into_owned())
         }
 
         /// A request without a body, authenticated with `authorization`.
@@ -1062,6 +1076,101 @@ mod tests {
         assert!(!info.licences_offered);
         // Its token is still listed until it expires: devices check it offline.
         assert!(info.licence.is_some());
+    }
+
+    /// A device redeems an activation code for its account, once; failures are limited.
+    #[tokio::test]
+    async fn a_device_redeems_a_code_once_and_failures_are_limited() {
+        use gono_protocol::account::{AccountInfo, CodeUsed, RedeemedCode, paths as account};
+        use gono_server_core::{
+            codes::{self, NewBatch},
+            entitlements::Plan,
+        };
+
+        let f = fixture_on(false, true, false).await;
+        let password = f.register_as(&key(1), "Mac", "input-show").await;
+        let basic = format!("Basic {}", STANDARD.encode(format!("alice:{password}")));
+        let (_, made) = codes::create(
+            &f.state.db,
+            &NewBatch {
+                name: "launch",
+                product: "input-show",
+                plan: Plan::Year,
+                size: 2,
+                actor: Actor::Cli,
+            },
+            db::unix_now(),
+        )
+        .await
+        .unwrap();
+        let redeem = |code: &str| serde_json::json!({ "code": code }).to_string();
+        let auth = [("Authorization", basic.as_str())];
+
+        // Credentials are required, and a JSON body of at most 4 KiB.
+        let (status, _) = f
+            .send("POST", account::REDEEM, &[], redeem(made[0].as_str()))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        for body in ["{".to_owned(), redeem(&"A".repeat(5000))] {
+            let (status, answer) = f.send("POST", account::REDEEM, &auth, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        }
+
+        // Typed loosely: lower case, without hyphens, O for 0.
+        let typed = made[0].as_str().to_ascii_lowercase().replace('0', "o");
+        let (status, body) = f.send("POST", account::REDEEM, &auth, redeem(&typed)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let redeemed: RedeemedCode = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            (redeemed.product.as_str(), redeemed.plan.as_str()),
+            ("input-show", "year")
+        );
+        assert_eq!(redeemed.entitlement.plan, "year");
+        assert!(redeemed.entitlement.active);
+        let (_, body) = f
+            .call("GET", account::ACCOUNT.to_owned(), basic.clone())
+            .await;
+        let info: AccountInfo = serde_json::from_str(&body).unwrap();
+        assert_eq!(info.entitlement, Some(redeemed.entitlement));
+
+        // Again: used, by this account, which does not count as a failure.
+        for _ in 0..12 {
+            let (status, body) = f
+                .send("POST", account::REDEEM, &auth, redeem(&made[0].grouped()))
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            let used: CodeUsed = serde_json::from_str(&body).unwrap();
+            assert_eq!(used.error, "code_used");
+            assert!(used.by_this_account);
+        }
+
+        // Ten wrong codes, malformed or unknown; the eleventh attempt waits, even with a good
+        // code.
+        for n in 0..10 {
+            let typed = if n % 2 == 0 {
+                "not a code".to_owned()
+            } else {
+                codes::Code::generate().grouped()
+            };
+            let (status, body) = f.send("POST", account::REDEEM, &auth, redeem(&typed)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+            assert!(body.contains("code_invalid"), "{body}");
+        }
+        let (status, headers, body) = f
+            .exchange("POST", account::REDEEM, &auth, redeem(made[1].as_str()))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert!(body.contains("rate_limited"), "{body}");
+        let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+        assert!((1..=300).contains(&wait), "{wait}");
+        assert_eq!(
+            codes::look_up(&f.state.db, &made[1])
+                .await
+                .unwrap()
+                .unwrap()
+                .redeemed_at,
+            None
+        );
     }
 
     #[tokio::test]

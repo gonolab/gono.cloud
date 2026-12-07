@@ -1,6 +1,16 @@
 {%- extends "account/frame.html" -%}
 {%- block content %}
 <div class="stack">
+  <section class="panel" aria-labelledby="redeem-title">
+    <div class="panel-head"><div><h2 id="redeem-title">{{ chrome.t.redeem_title }}</h2><p class="muted small">{{ chrome.t.redeem_note }}</p></div></div>
+    <div class="panel-body">
+      <form method="post" action="/account/codes/redeem" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <input id="redeem-code" name="code" class="mono" aria-label="{{ chrome.t.redeem_label }}" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" placeholder="{{ chrome.t.redeem_placeholder }}">
+        <button class="btn primary" type="submit">{{ chrome.t.redeem_button }}</button>
+      </form>
+    </div>
+  </section>
   {%- for product in products %}
   <section class="panel" aria-labelledby="product-{{ product.slug }}-title">
     <div class="panel-head"><div><h2 id="product-{{ product.slug }}-title">{{ product.name }}</h2><p class="muted small">{{ chrome.t.products_note }}</p></div></div>

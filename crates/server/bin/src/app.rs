@@ -135,6 +135,9 @@ pub struct AppState {
     /// The accounts that may undo their deletion in the browser that signed them in
     /// ([`crate::signup`]).
     pub restores: Arc<signup::Restores>,
+    /// The failed redemptions of activation codes, per account and per address
+    /// ([`crate::codes`]).
+    pub code_attempts: Arc<crate::codes::CodeAttempts>,
 }
 
 impl AppState {
@@ -278,7 +281,8 @@ pub fn router(state: AppState) -> Router {
             .route(
                 &format!("{}/{{endpoint_id}}", account::DEVICES),
                 axum::routing::delete(account_api::remove_device),
-            );
+            )
+            .route(account::REDEEM, post(crate::codes::redeem_api));
     }
     if state.remote().is_some() {
         use gono_protocol::connect::paths;
@@ -685,6 +689,7 @@ mod tests {
             oauth: None,
             terms_url: None,
             restores: Default::default(),
+            code_attempts: Default::default(),
             licences: None,
         };
         Fixture {

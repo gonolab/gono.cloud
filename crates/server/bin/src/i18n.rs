@@ -569,6 +569,16 @@ texts! {
     product_no_seat: "No seat", "未占用席位";
     remove_device: "Remove", "移除";
     notice_device_removed: "Removed: the device is signed out and its seat is free. It stops when it next checks in, at the latest when its licence runs out.", "已移除：这台设备已退出登录，席位已释放。它会在下次联网校验时停止使用，最迟在许可证到期时。";
+    redeem_title: "Activation code", "激活码";
+    redeem_note: "A code adds its plan to the product's subscription: after the current one ends, if it has not.", "激活码会给对应产品的订阅加上它的时长；订阅未到期时，从到期时间往后延。";
+    redeem_label: "Code", "激活码";
+    redeem_placeholder: "XXXXX-XXXXX-XXXXX-XXXXX", "XXXXX-XXXXX-XXXXX-XXXXX";
+    redeem_button: "Redeem", "兑换";
+    notice_code_redeemed: "Code redeemed. The subscription below shows its new end.", "兑换成功。下方订阅已显示新的到期时间。";
+    err_code_invalid: "This code does not exist or can no longer be used. Check what you typed.", "激活码不存在或已停用，请检查输入是否正确。";
+    err_code_used: "This code was redeemed before.", "这个激活码已经被兑换过。";
+    err_code_used_yours: "You redeemed this code already: it is in your subscription.", "你已经兑换过这个激活码，它已计入你的订阅。";
+    err_code_rate_limited: "Too many codes that did not work. Try again in a few minutes.", "无效的激活码尝试次数过多，请几分钟后再试。";
     notice_password_changed: "Your password was changed. Other browsers were signed out.", "密码已修改，其他浏览器已退出登录。";
     err_current_password: "The current password is wrong.", "当前密码不正确。";
     err_passwords_differ: "The new passwords do not match.", "两次输入的新密码不一致。";
@@ -1044,6 +1054,55 @@ texts! {
     a_s3_buckets_note: "Removing a bucket only unbinds it: the folder and its files stay. Making it private stops anonymous reads at once.", "移除存储桶只是解除绑定：文件夹和其中的文件都会保留。设为私有会立即停止匿名读取。";
     a_s3_keys_note: "Revoking a key stops its client at once. Only the user sees a key's secret, once.", "吊销后对应的客户端会立即失去访问权限。秘密访问密钥只向用户本人显示一次。";
     a_s3_notice_private: "The bucket is private now.", "存储桶现在是私有的。";
+
+    // Admin UI: subscriptions of an account
+    a_plan: "Plan", "周期";
+    a_grant: "Grant", "授予";
+    a_grant_note: "A grant adds its plan after the subscription ends, or from now if it has.", "授予的时长从订阅到期时往后延；已过期则从现在算起。";
+    a_grants_none: "No grants yet.", "还没有授予记录。";
+    a_grant_period: "Period", "时段";
+    a_grant_source: "Source", "来源";
+    a_grant_by_admin: "Admin", "管理员";
+    a_grant_by_code: "Code of batch {}", "激活码，批次 {}";
+    a_grant_by_order: "Order {}", "订单 {}";
+    a_grant_granted: "Granted {} ({})", "{} 授予（{}）";
+    a_seats_set: "Set seats", "设置席位";
+    a_seats_note: "Fewer seats take none away: devices that hold one keep it.", "减少席位不会收回已占用的席位，持有席位的设备会继续持有。";
+    a_notice_granted: "The plan was granted.", "已授予。";
+    a_notice_seats: "The seats were changed.", "席位已修改。";
+    a_err_plan: "Choose a plan: monthly, quarterly or yearly.", "请选择周期：按月、按季或按年。";
+    a_err_seats: "Seats must be a number from 1 to {}.", "席位数必须是 1 到 {} 之间的数字。";
+    a_err_not_subscribed: "The account has no subscription to {}: grant a plan first.", "这个账号还没有 {} 的订阅，请先授予周期。";
+
+    // Admin UI: activation codes
+    a_codes: "Codes", "激活码";
+    a_codes_title: "Activation codes", "激活码";
+    a_codes_lead: "A code grants its product's plan to the account that redeems it, once. Codes do not expire.", "每个激活码可为兑换它的账号授予对应产品的一个周期，只能用一次。激活码不会过期。";
+    a_codes_not_offered: "This server issues no licences ([licence] in the configuration), so the account page and devices cannot redeem codes.", "这台服务器未签发许可证（配置中没有 [licence]），账户页和设备无法兑换激活码。";
+    a_batches: "Batches", "批次";
+    a_batches_note: "Disabling a batch refuses its unused codes until it is enabled again; redeemed codes keep what they granted.", "停用批次后，其中未使用的激活码会被拒绝，直到重新启用；已兑换的不受影响。";
+    a_batches_none: "No batches yet.", "还没有批次。";
+    a_batch: "Batch", "批次";
+    a_batch_redeemed: "Redeemed", "已兑换";
+    a_batch_redeemed_of: "{} of {}", "{} / {}";
+    a_batch_made: "Made {} ({})", "{} 创建（{}）";
+    a_batch_active: "Active", "可用";
+    a_batch_disabled_on: "Disabled {}", "{} 停用";
+    a_batch_disable: "Disable", "停用";
+    a_batch_enable: "Enable", "启用";
+    a_notice_batch_disabled: "The batch is disabled: its unused codes are refused.", "批次已停用：其中未使用的激活码会被拒绝。";
+    a_notice_batch_enabled: "The batch is enabled again.", "批次已重新启用。";
+    a_no_such_batch: "There is no such batch.", "没有这个批次。";
+    a_code_look_up: "Look up a code", "查询激活码";
+    a_code_look_up_note: "Its batch, and whether it was redeemed and by whom. Looking it up does not redeem it.", "查看激活码所属批次、是否已兑换以及兑换账号。查询不会兑换它。";
+    a_code_look_up_button: "Look up", "查询";
+    a_code_malformed: "That is not a code: 20 letters and digits, in groups of five or not.", "这不是激活码：激活码由 20 个字母和数字组成，可以按每五个一组书写。";
+    a_code_unknown: "No batch has this code.", "没有批次包含这个激活码。";
+    a_code_not_redeemed: "Not redeemed", "未兑换";
+    a_code_redeemed_on: "Redeemed {}", "{} 兑换";
+    a_code_account_deleted: "An account deleted since", "已删除的账号";
+    a_codes_create: "New batch", "新建批次";
+    a_codes_create_note: "Batches are made with the command line, which prints their codes once, as CSV. The server keeps only their hashes.", "批次用命令行创建，激活码以 CSV 形式只输出这一次。服务器只保存它们的哈希值。";
 
     // Admin UI: delete and created
     a_delete_question: "Delete {}?", "删除 {}？";

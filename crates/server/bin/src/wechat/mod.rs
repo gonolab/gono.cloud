@@ -14,6 +14,7 @@
 //! | `POST /gono/v1/wechat/devices/<endpoint id>/revoke` | Revokes the device and the introduced devices ticked with it (protocol 9.1, 9.2), with a fresh code. |
 //! | `GET /gono/v1/wechat/products/<product>` | A licence-only product of the session's account: its entitlement, seats and registered devices (`GET /gono/v1/wechat/account` has a summary of each in `products`). |
 //! | `POST /gono/v1/wechat/products/<product>/devices/<endpoint id>/remove` | Signs out a device of the product, freeing its seat, with a fresh code. |
+//! | `POST /gono/v1/wechat/codes/redeem` | Redeems an activation code for the session's account, with the session alone ([`crate::codes`]). |
 //! | `POST /gono/v1/wechat/unbind` | Unbinds the WeChat from the account (every session of it ends), with a fresh code; never its last way in. |
 //! | `POST /gono/v1/wechat/signup` | With `[wechat] allow_signup`: creates an account (no service, no password, a generated username) for the WeChat of a signup token, and opens a session. |
 //! | `POST /gono/v1/wechat/account` | Changes the display name, and the username of an account made by a sign-up until a device or app signed in to it. |
@@ -622,6 +623,10 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
             .route(
                 &format!("{API_PATH}/products/{{product}}/devices/{{endpoint_id}}/remove"),
                 post(remove_product_device).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/codes/redeem"),
+                post(redeem_code).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/unbind"),
@@ -1419,6 +1424,78 @@ pub async fn remove_product_device(
     }
     .await;
     wechat.charge(client, response)
+}
+
+/// The body of `codes/redeem`.
+#[derive(Deserialize)]
+struct RedeemRequest {
+    /// The code as the user typed it.
+    code: String,
+}
+
+/// `POST /gono/v1/wechat/codes/redeem` `{code}`: redeems an activation code for the session's
+/// account, with the session alone: a code grants, it takes nothing away. `200` with the
+/// summary of the code's product afterwards ([`product_summary`]) and `plan`, the plan the
+/// code granted; `404 code_invalid` (no such code, or its batch is disabled), `409 code_used`
+/// with `by_this_account`, `429 rate_limited` with `Retry-After` once the account or the
+/// address failed too often ([`crate::codes`], shared with the account page and the devices).
+pub async fn redeem_code(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let wechat = match wechat_of(&state) {
+        Ok(wechat) => wechat,
+        Err(response) => return *response,
+    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let account = match session_account(&state, &wechat, client, &headers).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+    let request: RedeemRequest = match parse(body) {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    let outcome = match crate::codes::redeem(
+        &state,
+        account.user_id,
+        account.username.as_str(),
+        &request.code,
+        Actor::MiniProgram,
+        client,
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(err) => return database(&err, "redeem a code"),
+    };
+    match outcome {
+        crate::codes::Outcome::Redeemed { plan, entitlement } => {
+            let now = db::unix_now();
+            let view = match entitlements::product_view(
+                &state.db,
+                account.user_id,
+                &entitlement.product,
+                now,
+            )
+            .await
+            {
+                Ok(view) => view,
+                Err(err) => return database(&err, "read a product of the account"),
+            };
+            let mut body = product_summary(&state, &entitlement.product, &view, now);
+            body["plan"] = plan.into();
+            json(StatusCode::OK, &body)
+        }
+        crate::codes::Outcome::Invalid => error(StatusCode::NOT_FOUND, "code_invalid"),
+        crate::codes::Outcome::Used { by_this_account } => json(
+            StatusCode::CONFLICT,
+            &serde_json::json!({ "error": "code_used", "by_this_account": by_this_account }),
+        ),
+        crate::codes::Outcome::RateLimited(wait) => rate_limited(wait),
+    }
 }
 
 /// `POST /gono/v1/wechat/logout`.

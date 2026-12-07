@@ -1,4 +1,4 @@
-# The account API: entitlements, seats and licences
+# The account API: entitlements, seats, activation codes and licences
 
 Licence-only products (`docs/connect-protocol.md` 1.4), Input Show first, register their devices
 to a Gono Cloud account only to hold the product's licence. This document describes what such a
@@ -6,7 +6,8 @@ device asks of its account once it is registered, how the server decides who get
 and the licence token a device checks offline.
 
 - **Entitlement.** An account may use a product's paid features until `paid_until`. An admin
-  grants it with the command line today (activation codes and orders come later).
+  grants it (admin UI or command line), or the user redeems an activation code (4); orders come
+  later.
 - **Seats.** At most `seats` devices of the account hold a licence of the product at once
   (5 unless an admin changes it, at most 50).
 - **Licence token.** A token signed with the server's licence key that names the account, the
@@ -42,7 +43,7 @@ Failed attempts count against the same limiter as every other sign-in. Each call
 device as seen, so lists show when a device last asked.
 
 `gono-account` (the Rust client crate, without iroh) implements every call below: see
-`gono_account::Server::{account, licence, remove_device, sign_out}`.
+`gono_account::Server::{account, licence, redeem_code, remove_device, sign_out}`.
 
 ---
 
@@ -141,6 +142,38 @@ it a seat back until it asks for a licence and one is free.
 The device signs itself out (`docs/connect-protocol.md` 9.4); its seat is free at once. An app
 calls it when the user signs out, and forgets its credential and token.
 
+### 2.5 `POST /gono/v1/codes/redeem`
+
+Redeems an activation code (4) for the device's account. The body is JSON of at most 4096
+bytes:
+
+```json
+{ "code": "7K3QD-M9X2P-4HTVA-0BWRE" }
+```
+
+The code may be typed loosely: case, hyphens and white space do not matter, and `I`, `L` and
+`O` count as `1`, `1` and `0`. A code may be for another product than the device's; it is
+redeemed for the account all the same, and the answer names its product.
+
+| Status | Body | Meaning |
+|---|---|---|
+| `200` | `{"product", "plan", "entitlement"}` | Redeemed: the code's product and plan, and the account's entitlement to the product afterwards (`entitlement` as in 2.1) |
+| `404` | `{"error": "code_invalid"}` | No such code, not a code at all, or its batch is disabled |
+| `409` | `{"error": "code_used", "by_this_account"}` | Redeemed before; `by_this_account` is `true` if this account redeemed it (a repeated request whose answer got lost: the plan is in the entitlement already) |
+| `429` | `{"error": "rate_limited"}` | Too many failed attempts: wait `Retry-After` seconds |
+| `400` | `{"error": "bad_request"}` | Not JSON, or over 4096 bytes |
+
+```
+200 OK
+{
+  "product": "input-show",
+  "plan": "year",
+  "entitlement": { "plan": "year", "paid_until": 1828224000, "active": true }
+}
+```
+
+After `200`, a device without a token asks for one (2.2).
+
 ---
 
 ## 3. Entitlements and seats
@@ -171,7 +204,9 @@ away: devices that hold one keep it while they renew, and new devices get one on
 never later than that. A new grant makes the account active again; devices then ask for a token
 and take seats as above.
 
-**Administration.**
+**Administration.** While the server issues licences, the admin UI's page of an account shows
+each licence-only product with its entitlement, seats and grants, and grants a plan or sets the
+seats. The command line does the same on any server:
 
 ```bash
 gono-cloud user entitlement alice --product input-show                 # show
@@ -184,14 +219,56 @@ devices with their licences, and the grants.
 
 **Where users see it.** The account page's Products tab (`/account/products`, listed while the
 server issues licences) shows each licence-only product with its entitlement, seats and
-devices, each with "Remove". The WeChat mini program shows the same
-(`docs/wechat-miniprogram.md`, "Products").
+devices, each with "Remove", and redeems activation codes. The WeChat mini program shows and
+does the same (`docs/wechat-miniprogram.md`, "Products").
 
 ---
 
-## 4. Licence tokens
+## 4. Activation codes
 
-### 4.1 Format
+An activation code grants one plan of one product to the account that redeems it, once. Codes
+are sold or given away outside the server (a shop, a promotion); the buyer redeems one in the
+product (2.5), on the account page or in the WeChat mini program.
+
+- **Format.** 20 characters of Crockford's base32 (`0`–`9` and the letters but `I`, `L`, `O`
+  and `U`), shown in groups of five: `7K3QD-M9X2P-4HTVA-0BWRE`, 100 random bits.
+- **Batches.** Codes are made in named batches; a batch has one product (licence-only) and one
+  plan (`month`, `quarter`, `year`). The server keeps each code's SHA-256 only, so the database
+  never holds a usable code.
+- **No expiry.** A code stays valid until it is redeemed, and an unredeemed code may be passed
+  on. Disabling a batch refuses its unredeemed codes until it is enabled again; codes redeemed
+  before keep what they granted.
+- **Redeeming** adds a grant with `source` `code` and the batch's name as what it came from
+  (3), in the same transaction that marks the code used. A code stays used when its account is
+  deleted.
+- **Limits.** Failed attempts (unknown codes, malformed ones, codes of disabled batches, codes
+  another account redeemed) count against the account, 10 at once and then one every 5 minutes,
+  and against the client's address (an IPv6 /64), 30 at once and then one a minute. While
+  either has none left, nothing is tried and the answer is `429` (the account page says to try
+  again later). Device, account page and mini program share the limits. Repeating a code the
+  account redeemed itself does not count.
+
+**Administration.**
+
+```bash
+gono-cloud codes create --product input-show --plan year --count 100 --batch launch-2026 > launch-2026.csv
+gono-cloud codes list                          # batches: product, plan, redeemed of made, disabled
+gono-cloud codes show 7K3QD-M9X2P-4HTVA-0BWRE  # its batch, and whether and by whom it was redeemed
+gono-cloud codes disable launch-2026           # refuse its unused codes
+gono-cloud codes enable launch-2026
+```
+
+`create` prints the codes once, as CSV (`code,product,plan,batch`) on standard output; keep the
+file somewhere safe, since the server cannot show them again. A batch has 1 to 10,000 codes,
+and its name is 1 to 64 of `a`–`z`, `0`–`9`, `.`, `_` and `-`, starting with a letter or digit.
+The admin UI (`<admin.path>/codes`) lists the batches, disables and enables them, and looks a
+code up; it does not make batches.
+
+---
+
+## 5. Licence tokens
+
+### 5.1 Format
 
 ```
 token     = base64url(payload) "." base64url(signature)      ; no padding
@@ -222,7 +299,7 @@ never re-serialize the JSON.
 Times are UNIX seconds. New fields may appear in version 1; verifiers ignore fields they do not
 know.
 
-### 4.2 The verifier's rule
+### 5.2 The verifier's rule
 
 A product builds in the issuer it trusts and the public keys of that issuer by key ID. A token
 licenses a device when all of these hold, in this order:
@@ -255,7 +332,7 @@ let licence = verifier.verify(&token, "input-show", &my_device_id, now)?;
 that can compare `issued_at` with the time it last saw, and treat a clock far behind as
 suspect; the server does not require it.
 
-### 4.3 The licence key
+### 5.3 The licence key
 
 ```toml
 [licence]
@@ -283,7 +360,7 @@ gono-cloud licence public-key   # prints key_id and the public key (64 hex digit
   needs it.
 - `config check` shows the licence settings.
 
-### 4.4 Test vector
+### 5.4 Test vector
 
 Built in by `gono-server-core` (signing) and `gono-account` (verifying); a product's own
 verifier should reproduce it.
@@ -314,20 +391,22 @@ is refused, and so is the token with any byte of either part changed.
 
 ---
 
-## 5. Audit
+## 6. Audit
 
 | Kind | Recorded when | Actor | Details |
 |---|---|---|---|
-| `entitlement.granted` | A grant (3) | admin, CLI | product, plan, the months it adds (`starts_at`, `ends_at`), source and what it came from |
+| `entitlement.granted` | A grant (3), also of a redeemed code (4) | admin, CLI; device, user, mini program | product, plan, the months it adds (`starts_at`, `ends_at`), source and what it came from; client IP for the admin UI and codes |
 | `entitlement.seats_changed` | The seats change (3) | admin, CLI | product, seats before and after |
 | `licence.issued` | A device takes a seat (2.2) | device | product, plan, `expires_at`, seats; client IP |
 | `device.removed` | A device is signed out, by itself, another device of the product, the user or the mini program (2.3, 2.4) | device, user, mini program | — |
 
-## 6. Storage
+## 7. Storage
 
 | Table | Content |
 |---|---|
 | `entitlements` | One row per account and product: account ID, plan, `paid_until`, seats |
+| `code_batches` | Batches of activation codes: name, product, plan, size, who made it and when, when it was disabled |
+| `codes` | Each code's SHA-256, its batch, and once redeemed the account and the time. The account becomes empty when it is deleted; the code stays used |
 | `entitlement_grants` | The grants, append-only |
 | `licences` | Each device's latest token: when it took its seat, when the token was issued and expires. Deleted when the device is signed out, revoked or moves to another product |
 | `orders` | What the account bought: product, plan, payment channel and the channel's transaction id, amount and currency, status (`pending`, `paid`, `refunded`, `closed`). Nothing places orders yet; payments will, and a paid order's grant names it (`source` `order`) |

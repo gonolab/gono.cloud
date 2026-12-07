@@ -127,6 +127,7 @@ async fn fixture() -> Fixture {
         oauth: None,
         terms_url: None,
         restores: Default::default(),
+        code_attempts: Default::default(),
         licences: None,
     };
     Fixture {
@@ -409,6 +410,7 @@ async fn pages_have_unique_ids_and_the_security_headers() {
         "/users/alice/delete",
         "/users/nobody",
         "/created",
+        "/codes",
     ] {
         pages.push((page.to_owned(), browser.get(&path(page)).await));
     }
@@ -2057,4 +2059,289 @@ async fn self_service_accounts_are_marked_filtered_and_their_deletion_undone() {
     );
     let back = users::by_id(&f.state.db, user.id).await.unwrap().unwrap();
     assert!(back.enabled && back.deleting_at.is_none());
+}
+
+/// Turns on the account service without the relay, and licences, as `serve` does with
+/// `[connect]` and `[licence]`: the products of the user page and the codes tab.
+async fn offer_products(f: &mut Fixture) {
+    use gono_server_core::{entitlements::LicenceSettings, licence::LicenceKey};
+
+    let connect = gono_server_connect::Connect::new(
+        f.state.db.clone(),
+        gono_server_connect::ConnectConfig {
+            base_url: f.state.base_url.as_ref().clone(),
+            relay_url: None,
+            require_two_factor: false,
+        },
+    )
+    .await
+    .unwrap();
+    f.state.connect = Some(connect);
+    f.state.licences = Some(Arc::new(crate::account_api::Licences {
+        key: LicenceKey::from_seed("test-1", &[42; 32]),
+        settings: LicenceSettings {
+            issuer: f.state.base_url.to_string(),
+            lifetime: 30 * 86_400,
+            renew_after: 7 * 86_400,
+            grace: 0,
+        },
+    }));
+}
+
+fn assert_unique_ids(page: &str, body: &str) {
+    let ids = web::element_ids(body);
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(ids.len(), unique.len(), "{page}: duplicate ids in {ids:?}");
+}
+
+#[tokio::test]
+async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
+    use gono_server_core::{
+        audit,
+        entitlements::{self, Plan},
+    };
+
+    let mut f = fixture().await;
+    let grant = path("/users/alice/entitlements/input-show/grant");
+    let seats = path("/users/alice/entitlements/input-show/seats");
+
+    // Without licences: no products on the user page, no codes tab, and the forms are 404.
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let page = browser.get(&path("/users/alice")).await;
+    assert!(!page.body.contains("/entitlements/"), "{}", page.body);
+    assert!(!page.body.contains(&format!("href=\"{PREFIX}/codes\"")));
+    let refused = browser
+        .post(&grant, &[("csrf", &csrf), ("plan", "year")])
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+
+    offer_products(&mut f).await;
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let page = browser.get(&path("/users/alice")).await;
+    assert_unique_ids("/users/alice", &page.body);
+    assert!(page.body.contains(&format!("href=\"{PREFIX}/codes\"")));
+    assert!(page.body.contains("Input Show"), "{}", page.body);
+    assert!(
+        page.body.contains("No subscription · 0 of 5 devices"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("No grants yet."), "{}", page.body);
+    assert!(page.body.contains(&grant), "{}", page.body);
+    // No seats to set without a subscription.
+    assert!(!page.body.contains(&seats), "{}", page.body);
+
+    // Refused: a forged form, no plan, a remote product, seats without a subscription.
+    let forged = browser
+        .post(&grant, &[("csrf", "forged"), ("plan", "year")])
+        .await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    let no_plan = browser
+        .post(&grant, &[("csrf", &csrf), ("plan", "week")])
+        .await;
+    assert_eq!(no_plan.status, StatusCode::BAD_REQUEST);
+    assert!(no_plan.body.contains("Choose a plan"), "{}", no_plan.body);
+    let remote = browser
+        .post(
+            &path("/users/alice/entitlements/desk-show/grant"),
+            &[("csrf", &csrf), ("plan", "year")],
+        )
+        .await;
+    assert_eq!(remote.status, StatusCode::NOT_FOUND);
+    let early = browser
+        .post(&seats, &[("csrf", &csrf), ("seats", "2")])
+        .await;
+    assert_eq!(early.status, StatusCode::CONFLICT);
+    assert!(early.body.contains("grant a plan first"), "{}", early.body);
+    assert!(
+        entitlements::get(&f.state.db, f.alice, "input-show")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A year, then two seats.
+    let granted = browser
+        .post(&grant, &[("csrf", &csrf), ("plan", "year")])
+        .await;
+    assert_eq!(granted.location(), path("/users/alice?done=granted"));
+    let page = browser.get(granted.location()).await;
+    assert!(page.body.contains("The plan was granted."), "{}", page.body);
+    assert!(page.body.contains("Yearly, paid until"), "{}", page.body);
+    assert!(page.body.contains("Granted "), "{}", page.body);
+    assert!(page.body.contains(&seats), "{}", page.body);
+    let entitlement = entitlements::get(&f.state.db, f.alice, "input-show")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(entitlement.plan, Plan::Year);
+    let records = audit::list(&f.state.db, Some(f.alice), None, 10)
+        .await
+        .unwrap();
+    let record = records
+        .iter()
+        .find(|record| record.kind == "entitlement.granted")
+        .unwrap();
+    assert_eq!(record.actor, "admin");
+    assert_eq!(record.client_ip.as_deref(), Some("192.0.2.7"));
+
+    for wrong in ["0", "51", "two"] {
+        let refused = browser
+            .post(&seats, &[("csrf", &csrf), ("seats", wrong)])
+            .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{wrong}");
+        assert!(refused.body.contains("from 1 to 50"), "{}", refused.body);
+    }
+    let changed = browser
+        .post(&seats, &[("csrf", &csrf), ("seats", "2")])
+        .await;
+    assert_eq!(changed.location(), path("/users/alice?done=seats"));
+    let page = browser.get(changed.location()).await;
+    assert!(
+        page.body.contains("The seats were changed."),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("0 of 2 devices"), "{}", page.body);
+    assert_unique_ids("/users/alice", &page.body);
+}
+
+#[tokio::test]
+async fn admins_look_codes_up_and_disable_their_batches() {
+    use gono_server_core::{
+        audit::Actor,
+        codes::{self, Code, NewBatch, Redeemed},
+        entitlements::Plan,
+    };
+
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    let (_, made) = codes::create(
+        &f.state.db,
+        &NewBatch {
+            name: "launch",
+            product: "input-show",
+            plan: Plan::Month,
+            size: 3,
+            actor: Actor::Cli,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    let redeemed = codes::redeem(
+        &f.state.db,
+        f.alice,
+        &made[0],
+        Actor::User,
+        None,
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(redeemed, Redeemed::Granted { .. }), "{redeemed:?}");
+
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let page = browser.get(&path("/codes")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.body.contains("issues no licences"), "{}", page.body);
+    assert!(page.body.contains("launch"), "{}", page.body);
+    assert!(page.body.contains("Input Show · Monthly"), "{}", page.body);
+    assert!(page.body.contains("1 of 3"), "{}", page.body);
+    assert!(page.body.contains("Active"), "{}", page.body);
+    // The grant names its batch on the user page.
+    let user = browser.get(&path("/users/alice")).await;
+    assert!(user.body.contains("Code of batch launch"), "{}", user.body);
+
+    // Looking up: redeemed (typed loosely), not redeemed, unknown, not a code.
+    let look_up = path("/codes/look-up");
+    let typed = made[0].as_str().to_ascii_lowercase();
+    let found = browser
+        .post(&look_up, &[("csrf", &csrf), ("code", &typed)])
+        .await;
+    assert_eq!(found.status, StatusCode::OK);
+    assert!(found.body.contains(&made[0].grouped()), "{}", found.body);
+    assert!(found.body.contains("Redeemed 20"), "{}", found.body);
+    assert!(
+        found
+            .body
+            .contains(&format!("href=\"{PREFIX}/users/alice\"")),
+        "{}",
+        found.body
+    );
+    assert_unique_ids("/codes/look-up", &found.body);
+    let unused = browser
+        .post(&look_up, &[("csrf", &csrf), ("code", &made[1].grouped())])
+        .await;
+    assert!(unused.body.contains("Not redeemed"), "{}", unused.body);
+    let unknown = browser
+        .post(
+            &look_up,
+            &[("csrf", &csrf), ("code", &Code::generate().grouped())],
+        )
+        .await;
+    assert!(
+        unknown.body.contains("No batch has this code."),
+        "{}",
+        unknown.body
+    );
+    let malformed = browser
+        .post(&look_up, &[("csrf", &csrf), ("code", "nope")])
+        .await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+    assert!(
+        malformed.body.contains("That is not a code"),
+        "{}",
+        malformed.body
+    );
+    let forged = browser
+        .post(&look_up, &[("csrf", "forged"), ("code", &typed)])
+        .await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+
+    // Disabled, its unused codes are refused; enabled again, they are not.
+    let disabled = browser
+        .post(&path("/codes/launch/disable"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(disabled.location(), path("/codes?done=disabled"));
+    let page = browser.get(disabled.location()).await;
+    assert!(page.body.contains("The batch is disabled"), "{}", page.body);
+    assert!(page.body.contains("/codes/launch/enable"), "{}", page.body);
+    let refused = codes::redeem(
+        &f.state.db,
+        f.alice,
+        &made[1],
+        Actor::User,
+        None,
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused, Redeemed::Disabled);
+    let missing = browser
+        .post(&path("/codes/nothing/disable"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(
+        missing.body.contains("There is no such batch."),
+        "{}",
+        missing.body
+    );
+    let enabled = browser
+        .post(&path("/codes/launch/enable"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(enabled.location(), path("/codes?done=enabled"));
+    assert!(
+        codes::find(&f.state.db, "launch")
+            .await
+            .unwrap()
+            .unwrap()
+            .disabled_at
+            .is_none()
+    );
 }

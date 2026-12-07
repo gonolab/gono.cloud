@@ -16,9 +16,14 @@
 //! IPv6 clients are tracked per `/64` network, the smallest block a single host usually
 //! controls. The table is bounded: once it holds [`MAX_TRACKED`] clients, buckets that have
 //! refilled completely are dropped.
+//!
+//! Other limits use the same buckets with a [`Policy`] of their own and other keys, such as
+//! account ids ([`RateLimiter::with_policy`]): the redemption of activation codes
+//! ([`crate::codes`]).
 
 use std::{
     collections::HashMap,
+    hash::Hash,
     net::IpAddr,
     sync::Mutex,
     time::{Duration, Instant},
@@ -33,10 +38,50 @@ pub const REFILL_INTERVAL: Duration = Duration::from_secs(10);
 /// Number of clients tracked before full buckets are pruned.
 const MAX_TRACKED: usize = 4096;
 
-/// Failed-attempt limiter, keyed by client address.
-#[derive(Debug, Default)]
-pub struct RateLimiter {
-    buckets: Mutex<HashMap<IpAddr, Bucket>>,
+/// How many failures a bucket holds, and how fast it refills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    /// Failed attempts allowed in a burst.
+    pub burst: u32,
+    /// Time after which one more is allowed.
+    pub refill: Duration,
+}
+
+/// The policy of the sign-in limiters: [`BURST`] and [`REFILL_INTERVAL`].
+pub const SIGN_IN: Policy = Policy {
+    burst: BURST,
+    refill: REFILL_INTERVAL,
+};
+
+/// What a limiter keys its buckets by.
+pub trait Key: Copy + Eq + Hash {
+    /// The key of the bucket this one shares.
+    fn bucket(self) -> Self {
+        self
+    }
+}
+
+/// IPv4 addresses are tracked individually, IPv6 addresses per /64.
+impl Key for IpAddr {
+    fn bucket(self) -> Self {
+        key(self)
+    }
+}
+
+/// Account ids.
+impl Key for i64 {}
+
+/// Failed-attempt limiter, keyed by client address unless said otherwise.
+#[derive(Debug)]
+pub struct RateLimiter<K = IpAddr> {
+    policy: Policy,
+    buckets: Mutex<HashMap<K, Bucket>>,
+}
+
+impl Default for RateLimiter<IpAddr> {
+    fn default() -> Self {
+        Self::with_policy(SIGN_IN)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,60 +92,71 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn full(now: Instant) -> Self {
+    fn full(policy: Policy, now: Instant) -> Self {
         Self {
-            tokens: f64::from(BURST),
+            tokens: f64::from(policy.burst),
             updated: now,
         }
     }
 
-    fn refill(&mut self, now: Instant) {
+    fn refill(&mut self, policy: Policy, now: Instant) {
         let elapsed = now.saturating_duration_since(self.updated);
-        let gained = elapsed.as_secs_f64() / REFILL_INTERVAL.as_secs_f64();
-        self.tokens = (self.tokens + gained).min(f64::from(BURST));
+        let gained = elapsed.as_secs_f64() / policy.refill.as_secs_f64();
+        self.tokens = (self.tokens + gained).min(f64::from(policy.burst));
         self.updated = now;
     }
 }
 
-impl RateLimiter {
-    /// Creates an empty limiter.
+impl RateLimiter<IpAddr> {
+    /// Creates an empty limiter of client addresses with the sign-in policy ([`SIGN_IN`]).
     pub fn new() -> Self {
         Self::default()
     }
+}
+
+impl<K: Key> RateLimiter<K> {
+    /// Creates an empty limiter with `policy`.
+    pub fn with_policy(policy: Policy) -> Self {
+        Self {
+            policy,
+            buckets: Mutex::default(),
+        }
+    }
 
     /// Returns how long `client` has to wait, or `None` if it may try to authenticate now.
-    pub fn check(&self, client: IpAddr) -> Option<Duration> {
+    pub fn check(&self, client: K) -> Option<Duration> {
         self.check_at(client, Instant::now())
     }
 
     /// Takes one token from `client` after a failed verification.
-    pub fn record_failure(&self, client: IpAddr) {
+    pub fn record_failure(&self, client: K) {
         self.record_failure_at(client, Instant::now());
     }
 
-    fn check_at(&self, client: IpAddr, now: Instant) -> Option<Duration> {
+    fn check_at(&self, client: K, now: Instant) -> Option<Duration> {
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        let bucket = buckets.get_mut(&key(client))?;
-        bucket.refill(now);
+        let bucket = buckets.get_mut(&client.bucket())?;
+        bucket.refill(self.policy, now);
         if bucket.tokens >= 1.0 {
             None
         } else {
-            Some(REFILL_INTERVAL.mul_f64(1.0 - bucket.tokens))
+            Some(self.policy.refill.mul_f64(1.0 - bucket.tokens))
         }
     }
 
-    fn record_failure_at(&self, client: IpAddr, now: Instant) {
+    fn record_failure_at(&self, client: K, now: Instant) {
+        let policy = self.policy;
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if buckets.len() >= MAX_TRACKED {
             buckets.retain(|_, bucket| {
-                bucket.refill(now);
-                bucket.tokens < f64::from(BURST)
+                bucket.refill(policy, now);
+                bucket.tokens < f64::from(policy.burst)
             });
         }
         let bucket = buckets
-            .entry(key(client))
-            .or_insert_with(|| Bucket::full(now));
-        bucket.refill(now);
+            .entry(client.bucket())
+            .or_insert_with(|| Bucket::full(policy, now));
+        bucket.refill(policy, now);
         bucket.tokens = (bucket.tokens - 1.0).max(0.0);
     }
 }
@@ -169,5 +225,21 @@ mod tests {
         let later = now + REFILL_INTERVAL * BURST;
         limiter.record_failure_at(ip("198.51.100.1"), later);
         assert!(limiter.buckets.lock().unwrap().len() <= 2);
+    }
+
+    #[test]
+    fn other_keys_and_policies() {
+        let policy = Policy {
+            burst: 2,
+            refill: Duration::from_secs(60),
+        };
+        let limiter: RateLimiter<i64> = RateLimiter::with_policy(policy);
+        let now = Instant::now();
+        limiter.record_failure_at(7, now);
+        assert_eq!(limiter.check_at(7, now), None);
+        limiter.record_failure_at(7, now);
+        assert_eq!(limiter.check_at(7, now), Some(Duration::from_secs(60)));
+        assert_eq!(limiter.check_at(8, now), None);
+        assert_eq!(limiter.check_at(7, now + Duration::from_secs(60)), None);
     }
 }

@@ -230,6 +230,11 @@ pub enum Error {
     /// malformed channel, amount or currency.
     #[error("invalid order: {0}")]
     InvalidOrder(&'static str),
+
+    /// A batch of activation codes cannot be made as asked: a malformed or taken name, a product
+    /// codes do not grant, or a size out of range.
+    #[error("invalid batch: {0}")]
+    InvalidBatch(&'static str),
 }
 
 /// Errors raised while loading or validating the configuration file.

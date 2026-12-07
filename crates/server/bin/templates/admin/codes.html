@@ -1,0 +1,69 @@
+{%- extends "admin/frame.html" -%}
+{%- block title %}{{ chrome.t.a_codes_title }}{% endblock -%}
+{%- block content %}
+{%- if let Some(notice) = notice %}
+<div class="flash ok" role="status">{{ notice }}</div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="flash bad" role="alert">{{ error }}</div>
+{%- endif %}
+<div class="page-head">
+  <div><h1>{{ chrome.t.a_codes_title }}</h1><p class="sub">{{ chrome.t.a_codes_lead }}</p></div>
+</div>
+{%- if !offered %}
+<div class="flash warn" role="status">{{ chrome.t.a_codes_not_offered }}</div>
+{%- endif %}
+<div class="grid">
+  <div class="stack">
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.a_batches }}</h2><p class="muted small">{{ chrome.t.a_batches_note }}</p></div></div>
+      {%- if batches.is_empty() %}
+      <div class="empty">{{ chrome.t.a_batches_none }}</div>
+      {%- else %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.a_batch }}</th><th>{{ chrome.t.a_batch_redeemed }}</th><th>{{ chrome.t.a_status }}</th><th class="end"></th></tr></thead>
+        <tbody>
+        {%- for batch in batches %}
+          <tr><td><b class="mono">{{ batch.name }}</b><div class="muted small nowrap">{{ batch.what }}</div><div class="muted small nowrap">{{ batch.made }}</div></td>
+            <td class="num">{{ batch.redeemed }}</td>
+            <td>{% if let Some(disabled) = batch.disabled %}<span class="badge off dot">{{ disabled }}</span>{% else %}<span class="badge ok dot">{{ chrome.t.a_batch_active }}</span>{% endif %}</td>
+            <td class="end">{% if batch.disabled.is_some() %}<form method="post" action="{{ frame.prefix }}/codes/{{ batch.name }}/enable"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn sm" type="submit">{{ chrome.t.a_batch_enable }}</button></form>{% else %}<form method="post" action="{{ frame.prefix }}/codes/{{ batch.name }}/disable"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn danger sm" type="submit">{{ chrome.t.a_batch_disable }}</button></form>{% endif %}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+    </div>
+  </div>
+  <div class="stack">
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.a_code_look_up }}</h2>
+      <p class="muted small">{{ chrome.t.a_code_look_up_note }}</p>
+      <form method="post" action="{{ frame.prefix }}/codes/look-up" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <input id="look-up-code" name="code" class="mono" aria-label="{{ chrome.t.redeem_label }}" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" placeholder="{{ chrome.t.redeem_placeholder }}">
+        <button class="btn" type="submit">{{ chrome.t.a_code_look_up_button }}</button>
+      </form>
+      {%- if let Some(looked_up) = looked_up %}
+      <dl class="facts mt-18">
+        <dt>{{ chrome.t.redeem_label }}</dt><dd class="mono">{{ looked_up.code }}</dd>
+        {%- if let Some(batch) = looked_up.batch %}
+        <dt>{{ chrome.t.a_batch }}</dt><dd><span class="mono">{{ batch.name }}</span><div class="muted small">{{ batch.what }}</div>{% if let Some(disabled) = batch.disabled %}<div class="muted small">{{ disabled }}</div>{% endif %}</dd>
+        {%- endif %}
+        <dt>{{ chrome.t.a_status }}</dt><dd>{{ looked_up.status }}</dd>
+        {%- if let Some(account) = looked_up.account %}
+        <dt>{{ chrome.t.a_user }}</dt><dd><a class="mono" href="{{ account.1 }}">{{ account.0 }}</a></dd>
+        {%- endif %}
+        {%- if looked_up.account_deleted %}
+        <dt>{{ chrome.t.a_user }}</dt><dd class="muted">{{ chrome.t.a_code_account_deleted }}</dd>
+        {%- endif %}
+      </dl>
+      {%- endif %}
+    </div></div>
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.a_codes_create }}</h2>
+      <p class="muted small">{{ chrome.t.a_codes_create_note }}</p>
+      <pre class="command">gono-cloud codes create --product input-show --plan year --count 100 --batch NAME &gt; NAME.csv</pre>
+    </div></div>
+  </div>
+</div>
+{%- endblock %}
