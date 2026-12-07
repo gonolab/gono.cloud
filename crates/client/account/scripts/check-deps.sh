@@ -1,15 +1,23 @@
 #!/bin/sh
 # What a product without iroh takes in with gono-account (default features off): no iroh, no
 # gono-connect, no cryptography but ring (no aws-lc-rs, OpenSSL or the dalek crates), no
-# webpki-roots, and only the licences of Input Show's allow list (its core/deny.toml).
+# webpki-roots, and only the licences of Input Show's allow list (its core/deny.toml). The tree
+# covers the systems products ship on, not only this machine's, since the platform verifier takes
+# in different crates on each. `openssl-probe` is allowed: rustls-native-certs uses it on Linux
+# to find the system's certificate files, and it neither links nor contains OpenSSL.
 #
 # Usage: crates/client/account/scripts/check-deps.sh   (from the repository root; needs python3)
 set -eu
 
-tree=$(cargo tree -p gono-account --no-default-features -e normal,build --prefix none --locked)
+targets="x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc
+    aarch64-unknown-linux-ohos aarch64-linux-android aarch64-apple-ios"
+target_args=$(for target in $targets; do printf -- '--target %s ' "$target"; done)
+# shellcheck disable=SC2086 # one word per argument
+tree=$(cargo tree -p gono-account --no-default-features -e normal,build --prefix none --locked \
+    $target_args)
 names=$(printf '%s\n' "$tree" | sed 's/ .*//' | sort -u)
 
-banned=$(printf '%s\n' "$names" | grep -E '^(iroh.*|gono-connect|aws-lc.*|openssl.*|native-tls|ed25519-dalek|curve25519-dalek|webpki-roots)$' || true)
+banned=$(printf '%s\n' "$names" | grep -E '^(iroh.*|gono-connect|aws-lc.*|openssl|openssl-sys|openssl-src|openssl-macros|native-tls|ed25519-dalek|curve25519-dalek|webpki-roots)$' || true)
 if [ -n "$banned" ]; then
     echo "gono-account must not depend on:" >&2
     printf '  %s\n' "$banned" >&2
