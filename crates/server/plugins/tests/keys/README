@@ -1,0 +1,2 @@
+Keys and certificates for the tests of the plugin host only (made with openssl; the
+certificates are valid until 2125). Never use them anywhere else.

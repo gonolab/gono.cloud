@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/client/*", "crates/protocol", "crates/server/*"]
+members = [
+  "crates/client/*",
+  "crates/plugin-sdk",
+  "crates/plugins/*",
+  "crates/protocol",
+  "crates/server/*",
+]
 # What a plain `cargo build` / `cargo test` in the repository root builds. Client crates (and the
 # desktop, Android and iOS apps) will be workspace members but stay out of this list, so default
 # builds never pull in Tauri or mobile toolchains; build them with `-p` or `--workspace`.
@@ -11,6 +17,7 @@ default-members = [
   "crates/server/core",
   "crates/server/dav",
   "crates/server/nextcloud",
+  "crates/server/plugins",
   "crates/server/relay",
   "crates/server/s3",
 ]
@@ -32,11 +39,13 @@ publish = false
 # Internal crates.
 gono-account = { path = "crates/client/account", default-features = false }
 gono-connect = { path = "crates/client/connect" }
+gono-plugin-sdk = { path = "crates/plugin-sdk" }
 gono-protocol = { path = "crates/protocol" }
 gono-server-connect = { path = "crates/server/connect" }
 gono-server-core = { path = "crates/server/core" }
 gono-server-dav = { path = "crates/server/dav" }
 gono-server-nextcloud = { path = "crates/server/nextcloud" }
+gono-server-plugins = { path = "crates/server/plugins", default-features = false }
 gono-server-relay = { path = "crates/server/relay" }
 gono-server-s3 = { path = "crates/server/s3" }
 
@@ -61,6 +70,36 @@ s3s-multipart = "=0.17.0"
 iroh-base = { version = "=1.4.1", default-features = false, features = ["key"] }
 iroh-relay = { version = "=1.4.1", default-features = false, features = ["server"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+
+# The plugin host (crates/server/plugins, plan: WASM components behind the WIT package
+# `gono:commerce`, wit/). wasmtime with the component model, async calls, Cranelift and the
+# pooling allocator; nothing else of its default features (no WAT, cache, GC, profiling,
+# debugging or component-model async). Upgrades are deliberate: wasmtime has a major release
+# every month, and the host's sandbox (epoch deadlines, store limits) is checked against it.
+wasmtime = { version = "51.0.1", default-features = false, features = [
+  "async",
+  "component-model",
+  "cranelift",
+  "parallel-compilation",
+  "pooling-allocator",
+  "runtime",
+  "std",
+] }
+# WASI 0.2 for the plugins, which Rust's standard library imports, with an empty context: no
+# files, sockets, environment or arguments.
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2"] }
+# The bindings of plugins written in Rust (crates/plugin-sdk).
+wit-bindgen = { version = "0.64.0", default-features = false, features = [
+  "bitflags",
+  "macros",
+  "realloc",
+  "std",
+] }
+# Certificates handed to plugins' `crypto` import: PEM files, X.509 chains (rustls-webpki, the
+# verifier rustls itself uses) and the fields of a certificate.
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring", "std"] }
+x509-parser = "0.18.1"
 
 anyhow = "1.0.100"
 argon2 = "0.6.0"

@@ -1,0 +1,346 @@
+//! The exports of loaded plugins, behind the [`Payment`] and [`Product`] traits.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use wasmtime::component::InstancePre;
+
+use super::Wasm;
+use super::bindings::exports::gono::commerce::{
+    adjust_grant, channel, handle, licence_claims, mandates, may_buy, on_event, receipts, redeem,
+    redeem_foreign,
+};
+use super::imports::State;
+use crate::events::Event;
+use crate::payment_types::{
+    Action, Error as PaymentError, Mandate, Method, NotificationRequest, Notified, Order, Payer,
+    ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
+};
+use crate::product_types::{Claim, CodeInfo, Device, Grant, Purchase, Request, Response};
+use crate::types::{AccountId, Client, Refusal};
+use crate::{CallError, Hooks, Inspection, LoadError, Payment, Plugin, Product, World};
+
+/// Calls an export: `invoke!(wasm, "export", indices, |guest, store| guest.call_x(store, ...))`.
+macro_rules! invoke {
+    ($wasm:expr, $export:literal, $indices:expr, |$guest:ident, $store:ident| $call:expr) => {{
+        let indices = $indices;
+        $wasm
+            .call($export, move |mut store, instance| {
+                Box::pin(async move {
+                    let result = async {
+                        let $guest = indices.load(&mut store, &instance)?;
+                        let $store = &mut store;
+                        $call.await
+                    }
+                    .await;
+                    (store, result)
+                })
+            })
+            .await
+    }};
+}
+
+/// The indices of an export the component has, or `None`.
+fn export<T>(
+    inspection: &Inspection,
+    interface: &str,
+    indices: impl FnOnce() -> wasmtime::Result<T>,
+) -> Result<Option<T>, LoadError> {
+    let prefix = format!("gono:commerce/{interface}@");
+    if !inspection
+        .exports
+        .iter()
+        .any(|name| name.starts_with(&prefix))
+    {
+        return Ok(None);
+    }
+    indices()
+        .map(Some)
+        .map_err(|error| LoadError::Invalid(format!("{error:#}")))
+}
+
+/// Wraps a loaded component in the plugin of its world.
+pub(crate) async fn plugin(wasm: Arc<Wasm>, inspection: &Inspection) -> Result<Plugin, LoadError> {
+    let pre: &InstancePre<State> = &wasm.pre;
+    match inspection.world {
+        World::Payment => {
+            let channel = export(inspection, "channel", || channel::GuestIndices::new(pre))?
+                .ok_or_else(|| {
+                    LoadError::Invalid("a payment plugin without the `channel` export".into())
+                })?;
+            let receipts = export(inspection, "receipts", || receipts::GuestIndices::new(pre))?;
+            let mandates = export(inspection, "mandates", || mandates::GuestIndices::new(pre))?;
+            wasm.trial(|store, instance| {
+                channel.load(&mut *store, instance)?;
+                if let Some(receipts) = &receipts {
+                    receipts.load(&mut *store, instance)?;
+                }
+                if let Some(mandates) = &mandates {
+                    mandates.load(&mut *store, instance)?;
+                }
+                Ok(())
+            })
+            .await?;
+            Ok(Plugin::Payment(Arc::new(WasmPayment {
+                wasm,
+                channel,
+                receipts,
+                mandates,
+            })))
+        }
+        World::Product => {
+            let plugin = WasmProduct {
+                may_buy: export(inspection, "may-buy", || may_buy::GuestIndices::new(pre))?,
+                adjust_grant: export(inspection, "adjust-grant", || {
+                    adjust_grant::GuestIndices::new(pre)
+                })?,
+                licence_claims: export(inspection, "licence-claims", || {
+                    licence_claims::GuestIndices::new(pre)
+                })?,
+                redeem: export(inspection, "redeem", || redeem::GuestIndices::new(pre))?,
+                redeem_foreign: export(inspection, "redeem-foreign", || {
+                    redeem_foreign::GuestIndices::new(pre)
+                })?,
+                on_event: export(inspection, "on-event", || on_event::GuestIndices::new(pre))?,
+                handle: export(inspection, "handle", || handle::GuestIndices::new(pre))?,
+                wasm: wasm.clone(),
+            };
+            wasm.trial(|store, instance| {
+                if let Some(i) = &plugin.may_buy {
+                    i.load(&mut *store, instance)?;
+                }
+                if let Some(i) = &plugin.adjust_grant {
+                    i.load(&mut *store, instance)?;
+                }
+                if let Some(i) = &plugin.licence_claims {
+                    i.load(&mut *store, instance)?;
+                }
+                if let Some(i) = &plugin.redeem {
+                    i.load(&mut *store, instance)?;
+                }
+                if let Some(i) = &plugin.redeem_foreign {
+                    i.load(&mut *store, instance)?;
+                }
+                if let Some(i) = &plugin.on_event {
+                    i.load(&mut *store, instance)?;
+                }
+                if let Some(i) = &plugin.handle {
+                    i.load(&mut *store, instance)?;
+                }
+                Ok(())
+            })
+            .await?;
+            Ok(Plugin::Product(Arc::new(plugin)))
+        }
+    }
+}
+
+struct WasmPayment {
+    wasm: Arc<Wasm>,
+    channel: channel::GuestIndices,
+    receipts: Option<receipts::GuestIndices>,
+    mandates: Option<mandates::GuestIndices>,
+}
+
+#[async_trait]
+impl Payment for WasmPayment {
+    fn id(&self) -> &str {
+        &self.wasm.shared.id
+    }
+
+    async fn supports(&self) -> Result<Support, CallError> {
+        invoke!(self.wasm, "supports", &self.channel, |guest, store| guest
+            .call_supports(store))
+    }
+
+    async fn methods(&self, client: Client, language: &str) -> Result<Vec<Method>, CallError> {
+        invoke!(self.wasm, "methods", &self.channel, |guest, store| guest
+            .call_methods(store, client, language))
+    }
+
+    async fn create(
+        &self,
+        order: &Order,
+        method: &str,
+        return_url: &str,
+        payer: &Payer,
+    ) -> Result<Result<Action, PaymentError>, CallError> {
+        invoke!(self.wasm, "create", &self.channel, |guest, store| guest
+            .call_create(store, order, method, return_url, payer))
+    }
+
+    async fn notification(&self, request: &NotificationRequest) -> Result<Notified, CallError> {
+        invoke!(self.wasm, "notification", &self.channel, |guest, store| {
+            guest.call_notification(store, request)
+        })
+    }
+
+    async fn query(&self, order: &Order) -> Result<Result<Report, PaymentError>, CallError> {
+        invoke!(self.wasm, "query", &self.channel, |guest, store| guest
+            .call_query(store, order))
+    }
+
+    async fn close(&self, order: &Order) -> Result<Result<(), PaymentError>, CallError> {
+        invoke!(self.wasm, "close", &self.channel, |guest, store| guest
+            .call_close(store, order))
+    }
+
+    async fn refund(
+        &self,
+        order: &Order,
+        refund: &RefundRequest,
+    ) -> Result<Result<Report, PaymentError>, CallError> {
+        invoke!(self.wasm, "refund", &self.channel, |guest, store| guest
+            .call_refund(store, order, refund))
+    }
+
+    async fn receipt(
+        &self,
+        request: &ReceiptRequest,
+        account: AccountId,
+    ) -> Result<Result<Vec<StorePurchase>, Refusal>, CallError> {
+        let Some(receipts) = &self.receipts else {
+            return Ok(Err(Refusal {
+                code: "unsupported".into(),
+                message: "this channel takes no store receipts".into(),
+            }));
+        };
+        invoke!(self.wasm, "receipt", receipts, |guest, store| guest
+            .call_receipt(store, request, account))
+    }
+
+    async fn mandate_create(
+        &self,
+        mandate: &Mandate,
+        first: Option<&Order>,
+        return_url: &str,
+        payer: &Payer,
+    ) -> Result<Result<Action, PaymentError>, CallError> {
+        let Some(mandates) = &self.mandates else {
+            return Ok(Err(PaymentError::Unsupported));
+        };
+        invoke!(self.wasm, "mandate-create", mandates, |guest, store| guest
+            .call_mandate_create(store, mandate, first, return_url, payer))
+    }
+
+    async fn mandate_charge(
+        &self,
+        mandate: &Mandate,
+        order: &Order,
+    ) -> Result<Result<Report, PaymentError>, CallError> {
+        let Some(mandates) = &self.mandates else {
+            return Ok(Err(PaymentError::Unsupported));
+        };
+        invoke!(self.wasm, "mandate-charge", mandates, |guest, store| guest
+            .call_mandate_charge(store, mandate, order))
+    }
+
+    async fn mandate_cancel(
+        &self,
+        mandate: &Mandate,
+    ) -> Result<Result<(), PaymentError>, CallError> {
+        let Some(mandates) = &self.mandates else {
+            return Ok(Err(PaymentError::Unsupported));
+        };
+        invoke!(self.wasm, "mandate-cancel", mandates, |guest, store| guest
+            .call_mandate_cancel(store, mandate))
+    }
+}
+
+struct WasmProduct {
+    wasm: Arc<Wasm>,
+    may_buy: Option<may_buy::GuestIndices>,
+    adjust_grant: Option<adjust_grant::GuestIndices>,
+    licence_claims: Option<licence_claims::GuestIndices>,
+    redeem: Option<redeem::GuestIndices>,
+    redeem_foreign: Option<redeem_foreign::GuestIndices>,
+    on_event: Option<on_event::GuestIndices>,
+    handle: Option<handle::GuestIndices>,
+}
+
+#[async_trait]
+impl Product for WasmProduct {
+    fn id(&self) -> &str {
+        &self.wasm.shared.id
+    }
+
+    fn hooks(&self) -> Hooks {
+        Hooks {
+            may_buy: self.may_buy.is_some(),
+            adjust_grant: self.adjust_grant.is_some(),
+            licence_claims: self.licence_claims.is_some(),
+            redeem: self.redeem.is_some(),
+            redeem_foreign: self.redeem_foreign.is_some(),
+            on_event: self.on_event.is_some(),
+            handle: self.handle.is_some(),
+        }
+    }
+
+    async fn may_buy(&self, purchase: &Purchase) -> Result<Result<(), Refusal>, CallError> {
+        let Some(indices) = &self.may_buy else {
+            return Ok(Ok(()));
+        };
+        invoke!(self.wasm, "may-buy", indices, |guest, store| guest
+            .call_may_buy(store, purchase))
+    }
+
+    async fn adjust_grant(&self, grant: &Grant) -> Result<Grant, CallError> {
+        let Some(indices) = &self.adjust_grant else {
+            return Ok(grant.clone());
+        };
+        invoke!(self.wasm, "adjust-grant", indices, |guest, store| guest
+            .call_adjust_grant(store, grant))
+    }
+
+    async fn licence_claims(
+        &self,
+        account: AccountId,
+        device: &Device,
+    ) -> Result<Vec<Claim>, CallError> {
+        let Some(indices) = &self.licence_claims else {
+            return Ok(Vec::new());
+        };
+        invoke!(self.wasm, "licence-claims", indices, |guest, store| guest
+            .call_licence_claims(store, account, device))
+    }
+
+    async fn redeem(
+        &self,
+        code: &CodeInfo,
+        grant: &Grant,
+    ) -> Result<Result<Grant, Refusal>, CallError> {
+        let Some(indices) = &self.redeem else {
+            return Ok(Ok(grant.clone()));
+        };
+        invoke!(self.wasm, "redeem", indices, |guest, store| guest
+            .call_redeem(store, code, grant))
+    }
+
+    async fn redeem_foreign(
+        &self,
+        text: &str,
+        account: AccountId,
+    ) -> Result<Result<Option<Grant>, Refusal>, CallError> {
+        let Some(indices) = &self.redeem_foreign else {
+            return Ok(Ok(None));
+        };
+        invoke!(self.wasm, "redeem-foreign", indices, |guest, store| guest
+            .call_redeem_foreign(store, text, account))
+    }
+
+    async fn on_event(&self, event: &Event) -> Result<Result<(), String>, CallError> {
+        let Some(indices) = &self.on_event else {
+            return Ok(Ok(()));
+        };
+        invoke!(self.wasm, "on-event", indices, |guest, store| guest
+            .call_on_event(store, event))
+    }
+
+    async fn handle(&self, request: &Request) -> Result<Response, CallError> {
+        let Some(indices) = &self.handle else {
+            return Ok(Response::NotFound);
+        };
+        invoke!(self.wasm, "handle", indices, |guest, store| guest
+            .call_handle(store, request))
+    }
+}

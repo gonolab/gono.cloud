@@ -1,0 +1,267 @@
+package gono:commerce@1.0.0;
+
+/// The types of the `payment` world's exports.
+interface payment-types {
+    use types.{account-id, client, header, money, refusal, timestamp};
+
+    /// How a buyer pays with a method.
+    enum method-kind {
+        /// Scan a QR code (WeChat Pay Native).
+        qr,
+        /// Go to the channel's page and come back (WeChat Pay H5, Alipay page and wap pay).
+        redirect,
+        /// Parameters for a call of the client itself: WeChat's JSAPI in its browser, the mini
+        /// program's `requestPayment` or `requestVirtualPayment`, an app's SDK.
+        client-call,
+    }
+
+    /// A way to pay that the channel offers.
+    record method {
+        /// The channel's own id of it, such as `native`, `h5`, `jsapi`, `page`, `wap`.
+        id: string,
+        kind: method-kind,
+        /// Shown on the purchase page, in the language of the request.
+        label: string,
+    }
+
+    /// An order of the engine.
+    record order {
+        id: s64,
+        /// The number the channel and the buyer see (the merchant's order number): unique,
+        /// ASCII letters and digits, at most 32.
+        number: string,
+        account: account-id,
+        product: string,
+        plan: string,
+        /// What the buyer sees on the channel's page, such as `Example App · Monthly`.
+        description: string,
+        price: money,
+        created: timestamp,
+        /// When the engine closes it unpaid.
+        expires: timestamp,
+        /// The channel's id of the payment, once known.
+        channel-ref: option<string>,
+    }
+
+    /// The buyer, as far as the channel needs to know.
+    record payer {
+        client: client,
+        /// The address the buyer connects from (WeChat Pay H5 asks for it).
+        ip: string,
+        /// The buyer's WeChat openid, in WeChat's browser and the mini program (JSAPI).
+        openid: option<string>,
+        /// The language of the request: `en` or `zh`.
+        language: string,
+    }
+
+    /// What the buyer does next.
+    variant action {
+        /// Show a QR code of this payload.
+        qr(string),
+        /// Send the browser to this URL.
+        redirect(string),
+        /// Hand these parameters (JSON text) to the client's own call.
+        client-call(string),
+    }
+
+    enum report-kind {
+        /// Not paid yet.
+        pending,
+        /// Paid: `channel-ref`, `amount` and `at` are the payment's.
+        paid,
+        /// Closed or expired without a payment.
+        closed,
+        /// A refund is accepted and under way: `refund` names it.
+        refund-pending,
+        /// A refund went through: `refund`, `channel-ref`, `amount` and `at` are its.
+        refunded,
+        /// A refund failed at the channel: `refund` names it.
+        refund-failed,
+    }
+
+    /// What the channel says about an order, verified by the plugin. The engine checks it
+    /// against the order (amount, currency, a transaction id not used before) and acts once.
+    record report {
+        /// The order's `number`.
+        order: string,
+        kind: report-kind,
+        /// The channel's id of the payment, or of the refund.
+        channel-ref: option<string>,
+        amount: option<money>,
+        at: option<timestamp>,
+        /// The refund's `number` (`refund-request`), for the refund kinds.
+        refund: option<string>,
+    }
+
+    /// A refund the engine asks for.
+    record refund-request {
+        /// The refund's number at the channel (the merchant's refund number), unique.
+        number: string,
+        amount: money,
+        reason: string,
+    }
+
+    /// A request the channel sent to `/gono/v1/payments/<channel>/notify`.
+    record notification-request {
+        headers: list<header>,
+        /// The query string, without `?`.
+        query: string,
+        /// At most 64 KiB.
+        body: list<u8>,
+    }
+
+    /// What the server answers the channel.
+    record answer {
+        status: u16,
+        content-type: string,
+        body: list<u8>,
+    }
+
+    /// A purchase in a store, verified by the plugin: what a receipt or a store's
+    /// notification proves.
+    record store-purchase {
+        /// The store's product id, mapped to a product and plan by `[payments.<id>.skus]`.
+        sku: string,
+        /// The store's id of the transaction, unique in the channel.
+        channel-ref: string,
+        /// The first transaction of a subscription, which its renewals share.
+        original-ref: option<string>,
+        amount: money,
+        at: timestamp,
+        /// Subscriptions: the end of the period paid.
+        expires: option<timestamp>,
+        /// The purchase was refunded or revoked by the store.
+        revoked: bool,
+    }
+
+    enum mandate-report-kind {
+        /// The buyer signed: the channel charges on the engine's request from now on.
+        signed,
+        /// Cancelled, by the buyer at the channel or by the engine.
+        cancelled,
+    }
+
+    /// What the channel says about a mandate.
+    record mandate-report {
+        /// The mandate's `number`.
+        mandate: string,
+        kind: mandate-report-kind,
+        /// The channel's id of the mandate (WeChat's contract id).
+        channel-ref: option<string>,
+        at: timestamp,
+    }
+
+    /// What a notification says, and what to answer.
+    record notified {
+        reports: list<report>,
+        purchases: list<store-purchase>,
+        mandates: list<mandate-report>,
+        answer: answer,
+    }
+
+    /// A request that a device of the account or the mini program sent to
+    /// `/gono/v1/payments/<channel>/receipts`.
+    record receipt-request {
+        content-type: string,
+        /// At most 64 KiB.
+        body: list<u8>,
+        client: client,
+    }
+
+    /// An auto-renewal (委托代扣).
+    record mandate {
+        id: s64,
+        /// The number the channel sees, unique; ASCII letters and digits, at most 32.
+        number: string,
+        account: account-id,
+        product: string,
+        plan: string,
+        /// What the buyer sees on the channel's page.
+        description: string,
+        /// The price of each period.
+        price: money,
+        /// The channel's id of the mandate, once signed.
+        channel-ref: option<string>,
+    }
+
+    /// What a channel does beyond one-time payments.
+    record support {
+        /// Store receipts: the `receipts` export.
+        receipts: bool,
+        /// Auto-renewal: the `mandates` export.
+        mandates: bool,
+    }
+
+    variant error {
+        /// The channel cannot do this (a method it lacks, a store channel's `create`).
+        unsupported,
+        /// The channel refused: the buyer sees the message.
+        refused(refusal),
+        /// The channel failed or answered nonsense: retried later where that makes sense.
+        failed(string),
+    }
+}
+
+/// A payment channel: required.
+interface channel {
+    use types.{client};
+    use payment-types.{action, error, method, notification-request, notified, order, payer, refund-request, report, support};
+
+    /// What the channel does beyond one-time payments.
+    supports: func() -> support;
+
+    /// The methods that fit `client`, best first; none hides the channel.
+    methods: func(client: client, language: string) -> list<method>;
+
+    /// Starts paying `order` with `method`. `return-url` is where the buyer goes back to.
+    create: func(order: order, method: string, return-url: string, payer: payer) -> result<action, error>;
+
+    /// Verifies and reads a notification. A notification that does not verify gives no
+    /// reports and the answer the channel expects for a failure.
+    notification: func(request: notification-request) -> notified;
+
+    /// Asks the channel where `order` stands.
+    query: func(order: order) -> result<report, error>;
+
+    /// Closes `order` at the channel, so that it can no longer be paid.
+    close: func(order: order) -> result<_, error>;
+
+    /// Refunds part or all of a paid `order`.
+    refund: func(order: order, refund: refund-request) -> result<report, error>;
+}
+
+/// A store-style channel's receipts (in-app purchases), if `channel.supports` says
+/// `receipts`. Without them: `/receipts` answers 404.
+interface receipts {
+    use types.{account-id, refusal};
+    use payment-types.{receipt-request, store-purchase};
+
+    /// Verifies a receipt that `account`'s device or mini program sent.
+    receipt: func(request: receipt-request, account: account-id) -> result<list<store-purchase>, refusal>;
+}
+
+/// Auto-renewal (委托代扣), if `channel.supports` says `mandates`. Without it: the channel
+/// offers none.
+interface mandates {
+    use payment-types.{action, error, mandate, order, payer, report};
+
+    /// Starts signing `mandate`; with `first`, its first period is paid at once.
+    mandate-create: func(mandate: mandate, first: option<order>, return-url: string, payer: payer) -> result<action, error>;
+
+    /// Charges a signed mandate for `order`, the next period.
+    mandate-charge: func(mandate: mandate, order: order) -> result<report, error>;
+
+    /// Cancels a signed mandate at the channel.
+    mandate-cancel: func(mandate: mandate) -> result<_, error>;
+}
+
+/// A payment channel (`[payments.<id>] plugin`). `channel` is required; `receipts` and
+/// `mandates` count only if `channel.supports` says so (a component may also leave them out).
+world payment {
+    include base;
+    import wechat;
+
+    export channel;
+    export receipts;
+    export mandates;
+}

@@ -1,0 +1,415 @@
+package gono:commerce@1.0.0;
+
+/// The types of the `product` world's exports.
+interface product-types {
+    use types.{account-id, client, header, method, money, timestamp};
+
+    /// What an account is about to buy (`may-buy`).
+    record purchase {
+        account: account-id,
+        plan: string,
+        /// The payment channel the buyer chose (`[payments.<id>]`).
+        channel: string,
+        /// The price the order will have.
+        price: money,
+        client: client,
+    }
+
+    /// Where a grant comes from.
+    enum grant-source {
+        /// An admin, in the admin UI or with the CLI.
+        admin,
+        /// An activation code of the engine.
+        code,
+        /// A paid order.
+        order,
+        /// A purchase in a store (a store-style payment channel).
+        store,
+        /// The plugin itself: `commerce.grant`, or text `redeem-foreign` accepted.
+        plugin,
+        /// A free trial.
+        trial,
+    }
+
+    /// What the engine is about to grant: a plan's time and the seats of the entitlement.
+    record grant {
+        account: account-id,
+        plan: string,
+        tier: string,
+        /// The time granted: months and days, added to the later of now and `paid-until`.
+        months: u32,
+        days: u32,
+        /// The seats the entitlement has afterwards.
+        seats: u32,
+        source: grant-source,
+        /// The order's number, the code's batch, the admin's username, the store's
+        /// transaction id, or the plugin's reference.
+        reference: string,
+        /// A note kept with the grant in the audit log, at most 200 characters.
+        note: option<string>,
+    }
+
+    /// A device of the account that asks for a licence.
+    record device {
+        id: s64,
+        name: string,
+        /// `windows`, `macos`, `linux`, `android`, `ios` or another word the app chose.
+        platform: string,
+    }
+
+    /// A field a licence token carries in addition to the engine's.
+    record claim {
+        /// Lower-case letters, digits and `_`; not one of the engine's fields (`account-api.md`).
+        name: string,
+        /// JSON text.
+        value: string,
+    }
+
+    /// An activation code of the engine that an account redeems.
+    record code-info {
+        /// The batch the code belongs to.
+        batch: s64,
+        /// The plan the code grants.
+        plan: string,
+        /// The batch's note, as its creator wrote it.
+        note: string,
+    }
+
+    /// Who sends a request to the plugin's endpoints, as the server authenticated them. The
+    /// plugin never sees cookies, passwords or tokens.
+    variant principal {
+        /// Nobody signed in.
+        nobody,
+        /// An account signed in to the web pages (unsafe methods passed the CSRF check).
+        visitor(account-id),
+        /// A device of the product, with its app password (as on the account API).
+        device(device-principal),
+    }
+
+    record device-principal {
+        account: account-id,
+        device: s64,
+    }
+
+    /// Where a request to the plugin came in.
+    enum surface {
+        /// `/products/<product>/x/<path>`: pages for browsers.
+        web,
+        /// `/gono/v1/products/<product>/x/<path>`: JSON for the product's apps.
+        api,
+    }
+
+    /// A request to the plugin's endpoints.
+    record request {
+        surface: surface,
+        method: method,
+        /// What follows `/x/`, without the query: `invoices/new`.
+        path: string,
+        /// The query string, without `?`, as sent.
+        query: string,
+        /// `content-type`, `accept` and `user-agent`, if sent.
+        headers: list<header>,
+        /// At most 64 KiB.
+        body: list<u8>,
+        principal: principal,
+        /// The language of the answer: `en` or `zh`.
+        language: string,
+        client: client,
+    }
+
+    /// The answer of an endpoint.
+    variant response {
+        /// A page in the site's layout.
+        page(page),
+        /// JSON (`api` and `poll`).
+        json(json-response),
+        /// See other: a path of this server (`/...`) or a path below the plugin's (`x/...`).
+        redirect(string),
+        /// `404 Not Found` in the site's style.
+        not-found,
+    }
+
+    record json-response {
+        status: u16,
+        /// JSON text.
+        body: string,
+    }
+
+    /// A page: blocks of Markdown and widgets that the server renders, in order.
+    record page {
+        /// The page's title, in the tab and as its heading.
+        title: string,
+        /// `200` usually; `400` for a form with errors, and so on.
+        status: u16,
+        blocks: list<block>,
+    }
+
+    variant block {
+        /// Markdown, rendered as the operator's pages are (`[pages]`): raw HTML is escaped.
+        markdown(string),
+        button(button),
+        form(form),
+        qr(qr),
+        notice(notice),
+        table(table),
+        price(price),
+        poll(poll),
+    }
+
+    enum button-style {
+        primary,
+        secondary,
+        danger,
+    }
+
+    variant button-action {
+        /// A link to a path of this server (`/...`), below the plugin's (`x/...`), or to an
+        /// `https://` URL.
+        link(string),
+        /// A form that posts to a path below the plugin's (`x/...`), with the CSRF token.
+        post(string),
+    }
+
+    record button {
+        label: string,
+        action: button-action,
+        style: button-style,
+    }
+
+    /// A form posting `application/x-www-form-urlencoded` to a path below the plugin's.
+    record form {
+        /// `x/...`.
+        action: string,
+        fields: list<field>,
+        /// The submit button's label.
+        submit: string,
+    }
+
+    record field {
+        /// The form field's name.
+        name: string,
+        label: string,
+        kind: field-kind,
+        /// The value shown (text, number) or chosen (select). Check boxes always start
+        /// unticked: their value is ignored.
+        value: string,
+        required: bool,
+        /// Shown under the field, such as why the value was refused.
+        error: option<string>,
+        help: option<string>,
+    }
+
+    variant field-kind {
+        text,
+        /// Several lines.
+        textarea,
+        number(number-range),
+        select(list<choice>),
+        checkbox,
+    }
+
+    record number-range {
+        min: option<s64>,
+        max: option<s64>,
+    }
+
+    record choice {
+        value: string,
+        label: string,
+    }
+
+    /// A QR code of `payload`, drawn by the server.
+    record qr {
+        payload: string,
+        caption: option<string>,
+    }
+
+    enum notice-kind {
+        info,
+        success,
+        warning,
+        error,
+    }
+
+    record notice {
+        kind: notice-kind,
+        text: string,
+    }
+
+    record table {
+        head: list<string>,
+        rows: list<list<string>>,
+    }
+
+    /// A price as the purchase page shows it: with the list price struck through when lower.
+    record price {
+        amount: money,
+        list-amount: option<money>,
+    }
+
+    /// Reloads the page once `path` (below the plugin's, `x/...`) answers JSON `{"done": true}`;
+    /// it is asked every `seconds` seconds (at least 2), such as while a payment settles.
+    record poll {
+        path: string,
+        seconds: u32,
+    }
+}
+
+/// The events the engine delivers to the product's plugin (`on-event`).
+interface events {
+    use types.{account-id, money, timestamp};
+    use product-types.{grant-source};
+
+    record event {
+        /// Unique and stable: an event delivered again has the same id, so a plugin handles
+        /// each id once.
+        id: s64,
+        account: account-id,
+        /// When it happened.
+        at: timestamp,
+        kind: event-kind,
+    }
+
+    variant event-kind {
+        order-paid(order-paid),
+        order-refunded(order-refunded),
+        entitlement-granted(entitlement-granted),
+        /// The end of the time paid is near (the reminder is sent).
+        entitlement-ending(entitlement-end),
+        /// The time paid ended.
+        entitlement-lapsed(entitlement-end),
+        mandate-created(mandate-event),
+        mandate-cancelled(mandate-event),
+        mandate-charge-failed(mandate-charge-failed),
+        device-registered(device-event),
+        device-removed(device-event),
+        /// The account asked to be deleted; it can still undo it.
+        account-deleting,
+        /// The account is gone.
+        account-deleted,
+    }
+
+    record order-paid {
+        order: s64,
+        number: string,
+        plan: string,
+        price: money,
+        channel: string,
+    }
+
+    record order-refunded {
+        order: s64,
+        number: string,
+        refund: money,
+        /// The whole price was refunded.
+        full: bool,
+    }
+
+    record entitlement-granted {
+        plan: string,
+        tier: string,
+        source: grant-source,
+        reference: string,
+        /// `paid-until` after the grant.
+        paid-until: timestamp,
+        seats: u32,
+    }
+
+    record entitlement-end {
+        paid-until: timestamp,
+    }
+
+    record mandate-event {
+        mandate: s64,
+        channel: string,
+        plan: string,
+    }
+
+    record mandate-charge-failed {
+        mandate: s64,
+        channel: string,
+        plan: string,
+        reason: string,
+    }
+
+    record device-event {
+        device: s64,
+    }
+}
+
+/// Before an order is placed. Without it: allowed.
+interface may-buy {
+    use types.{refusal};
+    use product-types.{purchase};
+
+    may-buy: func(purchase: purchase) -> result<_, refusal>;
+}
+
+/// Before any grant (an admin's, a code's, an order's, a store's). It may change the time,
+/// the seats and the note; other changes are ignored. Without it: unchanged.
+interface adjust-grant {
+    use product-types.{grant};
+
+    adjust-grant: func(grant: grant) -> grant;
+}
+
+/// When a licence token is signed: fields it carries in addition to the engine's. Without it:
+/// none.
+interface licence-claims {
+    use types.{account-id};
+    use product-types.{claim, device};
+
+    licence-claims: func(account: account-id, device: device) -> list<claim>;
+}
+
+/// After the engine found a valid, unused code of the product: `grant` is what the code gives
+/// by itself. Without it: that grant.
+interface redeem {
+    use types.{refusal};
+    use product-types.{code-info, grant};
+
+    redeem: func(code: code-info, grant: grant) -> result<grant, refusal>;
+}
+
+/// For text that is no code of the engine, such as a partner's code the plugin verifies
+/// itself: `none` when the text is not the plugin's either. The plugin records the codes it
+/// accepted (`store`) so that each is used once. Without it: not accepted.
+interface redeem-foreign {
+    use types.{account-id, refusal};
+    use product-types.{grant};
+
+    redeem-foreign: func(text: string, account: account-id) -> result<option<grant>, refusal>;
+}
+
+/// The events of the product, at least once each, in order per account. An error is retried
+/// later, with backoff up to a day, for 7 days. Without it: nothing.
+interface on-event {
+    use events.{event};
+
+    on-event: func(event: event) -> result<_, string>;
+}
+
+/// The plugin's endpoints: `/products/<product>/x/<path>` (web) and
+/// `/gono/v1/products/<product>/x/<path>` (api). Without it: `404`.
+interface handle {
+    use product-types.{request, response};
+
+    handle: func(request: request) -> response;
+}
+
+/// A product plugin: the hooks of a product (`[products.<slug>] plugin`). Every export is
+/// optional: a component exports the hooks it implements, and the server uses the default of
+/// each one it does not.
+world product {
+    include base;
+    import accounts;
+    import commerce;
+
+    export may-buy;
+    export adjust-grant;
+    export licence-claims;
+    export redeem;
+    export redeem-foreign;
+    export on-event;
+    export handle;
+}
