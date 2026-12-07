@@ -10,6 +10,15 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-07
+
+Activation codes: batches of codes, made with the CLI, that grant a plan of a licence-only
+product to the account that redeems them, in the product, on the account page or in the WeChat
+mini program. The admin UI gets a Codes tab and shows each account's subscriptions, where an
+admin grants plans and sets seats. Migration 6 applies when the server starts, and a 3.1.0
+server cannot start on the migrated database: **back up a MySQL database with `mysqldump`
+before upgrading**.
+
 ### Added
 
 - **Activation codes** (`docs/account-api.md` 4). A code grants one plan (`month`, `quarter`,
@@ -735,7 +744,8 @@ their tags stay as they are.
 - Documentation: deployment (`docs/deployment.md`), reverse proxies (`docs/reverse-proxy.md`),
   v1 scope and the mobile test checklist.
 
-[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.1.0...HEAD
+[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.0...HEAD
+[3.2.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.1.0...server-v3.2.0
 [3.1.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.0.0...server-v3.1.0
 [3.0.0]: https://github.com/gonolab/gono.cloud/compare/server-v2.0.2...server-v3.0.0
 [2.0.2]: https://github.com/gonolab/gono.cloud/compare/server-v2.0.0...server-v2.0.2
