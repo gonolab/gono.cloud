@@ -105,12 +105,16 @@ jobs:
 
       # The tests create their databases with utf8mb4 explicitly (the image's default is
       # latin1, which the server refuses). Tests run in parallel, each with a database and a
-      # pool of its own, whose connections keep prepared statements.
+      # pool of its own, whose connections keep prepared statements. Their schemas, made at
+      # the same time, push tables out of the table definition cache, and MySQL 8 gives up on
+      # a prepared statement whose tables keep changing there ("Prepared statement needs to be
+      # re-prepared", error 1615), so the cache holds every table of every test database.
       - name: Configure MySQL
         run: |
           mysql --protocol=tcp -h 127.0.0.1 -P 3306 -u root -e "
             SET GLOBAL max_connections = 500;
             SET GLOBAL max_prepared_stmt_count = 200000;
+            SET GLOBAL table_definition_cache = 50000;
             SELECT VERSION(), @@innodb_default_row_format, @@binlog_format;"
 
       - name: Test
