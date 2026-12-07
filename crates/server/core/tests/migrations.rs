@@ -77,7 +77,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         6,
-        "fef5b8a32f6ff5ad26276ffa9aa95caf3b4433e4b222ab7a36ce7cac3bc0a264aa936f8a69062b51eb86ab2ca6414dec",
+        // Changed after its release (3.2.0: fef5b8a3…), which failed on MySQL 8.0.16 and
+        // later; `db::migrate` repairs databases that met the released file (see
+        // `mysql_databases_that_met_migration_6_as_released_go_on`).
+        "dee48f439e80122a9a09bd6df25fbda1a3a9284da181453bdf79f4fc043d604ca01f43f6993ff3601834f842b74f99d1",
     ),
     (
         7,
@@ -537,6 +540,133 @@ async fn sqlite_must_exist_never_creates_a_database() {
     let err = db::connect(&config, OpenMode::MustExist).await.unwrap_err();
     assert!(matches!(err, Error::DatabaseMissing { .. }), "{err:?}");
     assert!(!config.path.exists());
+}
+
+/// SHA-384 of MySQL migration 6 as released in 3.2.0, with a CHECK that MySQL 8.0.16 and later
+/// refuse.
+const MYSQL_6_AS_RELEASED: &str = "fef5b8a32f6ff5ad26276ffa9aa95caf3b4433e4b222ab7a36ce7cac3bc0a264aa936f8a69062b51eb86ab2ca6414dec";
+
+/// The success flag and checksum sqlx recorded for migration `version`.
+async fn recorded(pool: &Pool, version: i64) -> Option<(i64, String)> {
+    sqlx::query_as::<_, (i64, Text)>(
+        "SELECT CAST(success AS SIGNED), LOWER(HEX(checksum)) FROM _sqlx_migrations \
+         WHERE version = ?",
+    )
+    .bind(version)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+    .map(|(success, checksum)| (success, checksum.0))
+}
+
+/// A MySQL database where migration 6 as released ran as far as it does on MySQL 8.0.16 and
+/// later: sqlx recorded it as unfinished, `code_batches` was made and `codes` refused.
+async fn half_migrated_to_6(dir: &Path) -> Pool {
+    let config = db::testing::config(dir).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    MYSQL_MIGRATOR.run_to(5, &pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (6, 'codes', FALSE, UNHEX(?), -1)",
+    )
+    .bind(MYSQL_6_AS_RELEASED)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The first statement of the file, as released and now.
+    let sql = MYSQL_MIGRATOR
+        .iter()
+        .find(|m| m.version == 6)
+        .unwrap()
+        .sql
+        .as_str();
+    let start = sql.find("CREATE TABLE code_batches").unwrap();
+    let end = start + sql[start..].find(';').unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(sql[start..end].to_owned()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+/// Migration 6 as released in 3.2.0 applied on MySQL 5.7 (which ignores its CHECK) and failed
+/// on MySQL 8.0.16 and later; the file was changed, and `db::migrate` takes both kinds of
+/// database to it.
+#[tokio::test]
+async fn mysql_databases_that_met_migration_6_as_released_go_on() {
+    if is_sqlite() {
+        return;
+    }
+    let current = hex(&MYSQL_MIGRATOR
+        .iter()
+        .find(|m| m.version == 6)
+        .unwrap()
+        .checksum);
+
+    // Applied: only the recorded checksum changes.
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    MYSQL_MIGRATOR.run_to(6, &pool).await.unwrap();
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = UNHEX(?) WHERE version = 6")
+        .bind(MYSQL_6_AS_RELEASED)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let alice = insert_user(&pool, "alice").await;
+    db::migrate(&pool)
+        .await
+        .expect("migrate after 6 as released");
+    assert_eq!(recorded(&pool, 6).await, Some((1, current.clone())));
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE id = ?")
+        .bind(alice)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 1);
+    db::migrate(&pool).await.expect("and again");
+
+    // Failed half-way: undone, and applied again.
+    let dir = tempfile::tempdir().unwrap();
+    let pool = half_migrated_to_6(dir.path()).await;
+    db::migrate(&pool).await.expect("migrate after 6 failed");
+    assert_eq!(recorded(&pool, 6).await, Some((1, current)));
+    assert!(recorded(&pool, 7).await.is_some());
+    let batches: i64 =
+        sqlx::query_scalar("SELECT last_id FROM id_sequences WHERE name = 'code_batches'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(batches, 0);
+    let codes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM codes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(codes, 0);
+
+    // Failed half-way with something stored in what it made: left alone, and refused.
+    let dir = tempfile::tempdir().unwrap();
+    let pool = half_migrated_to_6(dir.path()).await;
+    sqlx::query(
+        "INSERT INTO code_batches (id, name, product, plan, size, created_by, created_at) \
+         VALUES (1, 'b', 'p', 'year', 1, 'admin', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let err = db::migrate(&pool).await.unwrap_err();
+    assert!(
+        matches!(err, Error::Migration(sqlx::migrate::MigrateError::Dirty(6))),
+        "{err:?}"
+    );
+    assert_eq!(
+        recorded(&pool, 6).await,
+        Some((0, MYSQL_6_AS_RELEASED.to_owned()))
+    );
 }
 
 /// MySQL databases are never created: `init` needs an empty one (or one with the schema), and

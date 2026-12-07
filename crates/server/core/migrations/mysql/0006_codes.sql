@@ -1,4 +1,10 @@
 -- Activation codes: the MySQL twin of `../sqlite/0006_codes.sql`, which explains the tables.
+--
+-- Unlike SQLite, `codes` has no CHECK that a redeemed code has the time of its redemption:
+-- MySQL 8.0.16 and later refuse a CHECK on a column whose foreign key has a referential action
+-- (error 3823, `redeemed_by` and its ON DELETE SET NULL), and MySQL 5.7 ignores CHECKs. As
+-- released in 3.2.0 this file had that CHECK, and so failed on MySQL 8; `db::migrate` takes a
+-- database that applied that version, or failed half-way through it, to this one.
 
 CREATE TABLE code_batches (
     id          BIGINT      NOT NULL PRIMARY KEY,
@@ -21,7 +27,6 @@ CREATE TABLE codes (
     batch_id    BIGINT     NOT NULL,
     redeemed_by BIGINT     NULL,
     redeemed_at BIGINT     NULL,
-    CHECK (redeemed_by IS NULL OR redeemed_at IS NOT NULL),
     INDEX codes_batch_id (batch_id, redeemed_at),
     INDEX codes_redeemed_by (redeemed_by),
     FOREIGN KEY (batch_id) REFERENCES code_batches (id),

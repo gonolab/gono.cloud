@@ -10,8 +10,9 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
-Signing in with a code mailed to the account's email address, and signing up with one. Migration
-7 applies when the server starts, and a 3.2.x server cannot start on the migrated database:
+Signing in with a code mailed to the account's email address, and signing up with one; and
+Gono Cloud on MySQL 8 again, which 3.2.0 and 3.2.1 could not set up or upgrade. Migration 7
+applies when the server starts, and a 3.2.x server cannot start on the migrated database:
 **back up a MySQL database with `mysqldump` before upgrading**.
 
 ### Added
@@ -43,6 +44,16 @@ Signing in with a code mailed to the account's email address, and signing up wit
 - **A sign-up goes on to the page it started from.** An account created by signing up with
   Google, GitHub or WeChat on a device's consent page comes back to that page, as its sign-in
   would, instead of the account overview.
+
+### Fixed
+
+- **MySQL 8.0.16 and later.** Migration 6 of 3.2.0 failed there ("Column 'redeemed_by' cannot
+  be used in a check constraint", error 3823), so that 3.2.0 and 3.2.1 could neither set up a
+  database on MySQL 8 nor upgrade one, and left the upgraded database recorded as "partially
+  applied". The migration no longer has that CHECK (MySQL 5.7 never enforced it; SQLite keeps
+  it). A database that applied it as released (MySQL 5.7) gets its new checksum recorded, and
+  one where it failed half-way gets what it made undone, if empty, and applies it again: both
+  just start. CI now runs the tests on MySQL 8.4 as well as 5.7.44.
 
 ## [3.2.1] - 2026-12-07
 

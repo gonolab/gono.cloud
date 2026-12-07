@@ -54,15 +54,21 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-  # The same tests on MySQL 5.7.44, the oldest release the server supports: with
-  # GONO_TEST_MYSQL_URL, every test that needs a database gets a new one on this server
-  # (gono_server_core::db::testing). Root without a password, reachable from the runner only.
+  # The same tests on MySQL: 5.7.44, the oldest release the server supports, and 8.4, the
+  # current long-term release, which unlike 5.7 enforces CHECK constraints (and refuses some
+  # that 5.7 takes). With GONO_TEST_MYSQL_URL, every test that needs a database gets a new one
+  # on this server (gono_server_core::db::testing). Root without a password, reachable from the
+  # runner only.
   mysql:
-    name: Tests on MySQL 5.7.44 (Linux)
+    name: Tests on MySQL ${{ matrix.mysql }} (Linux)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["5.7.44", "8.4"]
     services:
       mysql:
-        image: mysql:5.7.44
+        image: mysql:${{ matrix.mysql }}
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
           MYSQL_ROOT_HOST: "%"
@@ -73,10 +79,10 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 30
-    # The image is linked with OpenSSL 1.0.2 and offers TLS without elliptic-curve key exchange,
-    # which rustls does not speak: with the default ssl-mode=preferred every connection fails
-    # with "HandshakeFailure". The server is on the runner, so the tests connect without TLS
-    # (docs/deployment.md, "Setting up MySQL").
+    # The 5.7 image is linked with OpenSSL 1.0.2 and offers TLS without elliptic-curve key
+    # exchange, which rustls does not speak: with the default ssl-mode=preferred every connection
+    # fails with "HandshakeFailure". The server is on the runner, so the tests connect without
+    # TLS (docs/deployment.md, "Setting up MySQL"), on 8.4 too.
     env:
       GONO_TEST_MYSQL_URL: mysql://root@127.0.0.1:3306?ssl-mode=disabled
     steps:

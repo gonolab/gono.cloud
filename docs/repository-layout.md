@@ -151,7 +151,8 @@ cascades (`crates/server/core/tests/migrations.rs` checks that the versions matc
 their checksums). Queries are written once for both wherever the dialects agree;
 `gono_server_core::db` describes the rules. The tests run on SQLite by default and on MySQL
 with `GONO_TEST_MYSQL_URL` (`acceptance/scripts/mysql-instance.sh` starts a local server; CI
-runs the `mysql` job on MySQL 5.7.44).
+runs the `mysql` job on MySQL 5.7.44 and 8.4: 5.7 ignores CHECK constraints, 8.0.16 and later
+enforce them and refuse some that 5.7 takes).
 
 ### One lock file, with an escape hatch
 

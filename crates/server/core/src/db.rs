@@ -611,9 +611,126 @@ fn check_mysql_version(version: &str) -> Result<()> {
 /// Applies all pending migrations of the pool's backend.
 ///
 /// Fails if an already applied migration was modified (checksum mismatch) or if the database
-/// was migrated by a newer version of Gono Cloud.
+/// was migrated by a newer version of Gono Cloud. On MySQL a database that met migration 6 as
+/// released in 3.2.0 is first taken to its current file (see [`repair_mysql_6`]).
 pub async fn migrate(pool: &Pool) -> Result<()> {
-    migrator(Backend::of(pool)).run(pool).await?;
+    let backend = Backend::of(pool);
+    if backend == Backend::Sqlite {
+        migrator(backend).run(pool).await?;
+        return Ok(());
+    }
+    // Another process may be migrating the same database at the same time: the repair and the
+    // migrations run under a lock of the database (sqlx's own runs take one of their own),
+    // which MySQL holds for the session until it is released.
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SELECT GET_LOCK(CONCAT('gono-cloud migrate ', MD5(DATABASE())), -1)")
+        .execute(&mut *conn)
+        .await?;
+    let migrated = async {
+        repair_mysql_6(&mut conn).await?;
+        migrator(backend).run(&mut *conn).await?;
+        Ok(())
+    }
+    .await;
+    let released =
+        sqlx::query("SELECT RELEASE_LOCK(CONCAT('gono-cloud migrate ', MD5(DATABASE())))")
+            .execute(&mut *conn)
+            .await;
+    if released.is_err() {
+        // A pooled connection must not go on holding the lock.
+        conn.close_on_drop();
+    }
+    migrated
+}
+
+/// SHA-384 of `migrations/mysql/0006_codes.sql` as released in 3.2.0, which had a CHECK that
+/// MySQL 8.0.16 and later refuse (see the header of the file).
+const MYSQL_6_AS_RELEASED: &str = "fef5b8a32f6ff5ad26276ffa9aa95caf3b4433e4b222ab7a36ce7cac3bc0a264\
+                                   aa936f8a69062b51eb86ab2ca6414dec";
+
+/// The tables migration 6 makes, those that refer to others first.
+const MYSQL_6_TABLES: [&str; 2] = ["codes", "code_batches"];
+
+/// Takes a MySQL database that met migration 6 as released in 3.2.0 to its current file, so
+/// that sqlx goes on from it:
+///
+/// - **Applied** (MySQL 5.7, and 8.0 before 8.0.16, ignore CHECKs): the schema is the one the
+///   current file makes, and only the checksum sqlx recorded changes.
+/// - **Failed half-way** (MySQL 8.0.16 and later): `code_batches` was made and `codes` refused,
+///   and sqlx left the migration recorded as unfinished ("dirty"), since MySQL commits every
+///   statement that changes the schema. What it made is dropped, as long as nothing was stored
+///   in it, and the record removed, so that the current file applies. With anything stored,
+///   the database is left as it is, and sqlx refuses it as before.
+///
+/// Every step can be repeated, should the process stop in between.
+async fn repair_mysql_6(conn: &mut AnyConnection) -> Result<()> {
+    let migrated: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.TABLES \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '_sqlx_migrations'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if migrated == 0 {
+        return Ok(());
+    }
+    let released: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(success AS SIGNED) FROM _sqlx_migrations \
+         WHERE version = 6 AND LOWER(HEX(checksum)) = ?",
+    )
+    .bind(MYSQL_6_AS_RELEASED)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(success) = released else {
+        return Ok(());
+    };
+    if success != 0 {
+        let current = MYSQL_MIGRATOR
+            .iter()
+            .find(|migration| migration.version == 6)
+            .expect("migration 6 is embedded");
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = 6")
+            .bind(current.checksum.to_vec())
+            .execute(&mut *conn)
+            .await?;
+        tracing::info!("migration 6 as released in 3.2.0 recorded as its current version");
+        return Ok(());
+    }
+    for table in MYSQL_6_TABLES {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+        )
+        .bind(table)
+        .fetch_one(&mut *conn)
+        .await?;
+        if exists == 0 {
+            continue;
+        }
+        let count = format!("SELECT COUNT(*) FROM `{table}`");
+        let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count))
+            .fetch_one(&mut *conn)
+            .await?;
+        if rows != 0 {
+            tracing::warn!(
+                table,
+                "migration 6 failed half-way, and its table holds rows: not undone"
+            );
+            return Ok(());
+        }
+    }
+    for table in MYSQL_6_TABLES {
+        let drop = format!("DROP TABLE IF EXISTS `{table}`");
+        sqlx::query(sqlx::AssertSqlSafe(drop))
+            .execute(&mut *conn)
+            .await?;
+    }
+    sqlx::query("DELETE FROM id_sequences WHERE name = 'code_batches'")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 6 AND success = FALSE")
+        .execute(&mut *conn)
+        .await?;
+    tracing::info!("migration 6 as released in 3.2.0 failed half-way: undone, to apply again");
     Ok(())
 }
 
