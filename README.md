@@ -4,7 +4,7 @@ Gono Cloud is a self-hosted WebDAV file server compatible with Nextcloud clients
 
 ## Status
 
-Version 3.2.1 is the current release of the rewrite on top of
+Version 3.3.0 is the current release of the rewrite on top of
 [dav-server-rs](https://github.com/messense/dav-server-rs), which 1.0.0 began; see the
 [changelog](crates/server/CHANGELOG.md) and [`docs/v1-scope.md`](docs/v1-scope.md). Nextcloud
 clients can use it: users and app passwords, WebDAV under `/remote.php/dav/files/<user>/` with

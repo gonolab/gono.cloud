@@ -30,7 +30,7 @@ sudo sh cloud.server.sh --base-url https://cloud.example.com
 ```
 
 To install a particular release, take its script instead
-(`https://github.com/gonolab/gono.cloud/releases/download/server-v3.2.1/cloud.server.sh`) or
+(`https://github.com/gonolab/gono.cloud/releases/download/server-v3.3.0/cloud.server.sh`) or
 pass `--version`. Release 1.0.0 also carries the same script under its original name,
 `install.sh`.
 
@@ -72,7 +72,7 @@ hand, and that they were built by this repository's release workflow:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify gono-cloud-3.2.1-x86_64-unknown-linux-musl.tar.gz --repo gonolab/gono.cloud
+gh attestation verify gono-cloud-3.3.0-x86_64-unknown-linux-musl.tar.gz --repo gonolab/gono.cloud
 ```
 
 ### Paths
@@ -97,8 +97,8 @@ users.
 The release archive contains everything the script uses. On Linux:
 
 ```sh
-tar -xzf gono-cloud-3.2.1-x86_64-unknown-linux-musl.tar.gz
-cd gono-cloud-3.2.1-x86_64-unknown-linux-musl
+tar -xzf gono-cloud-3.3.0-x86_64-unknown-linux-musl.tar.gz
+cd gono-cloud-3.3.0-x86_64-unknown-linux-musl
 
 sudo useradd --system --user-group --home-dir /var/lib/gono-cloud --no-create-home \
   --shell /usr/sbin/nologin gono-cloud
@@ -1234,8 +1234,8 @@ database from the backup taken before the upgrade (see [Restoring](#restoring)),
 service:
 
 ```sh
-sudo sh cloud.server.sh --version 3.2.0 --no-start   # the cloud.server.sh of any release
-# restore /var/lib/gono-cloud/backups/<time>-3.2.0/gono-cloud.db, or the MySQL dump, as described below
+sudo sh cloud.server.sh --version 3.2.1 --no-start   # the cloud.server.sh of any release
+# restore /var/lib/gono-cloud/backups/<time>-3.2.1/gono-cloud.db, or the MySQL dump, as described below
 sudo systemctl start gono-cloud
 ```
 

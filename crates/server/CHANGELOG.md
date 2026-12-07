@@ -10,6 +10,8 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-07
+
 Signing in with a code mailed to the account's email address, and signing up with one; and
 Gono Cloud on MySQL 8 again, which 3.2.0 and 3.2.1 could not set up or upgrade. Migration 7
 applies when the server starts, and a 3.2.x server cannot start on the migrated database:
@@ -803,7 +805,8 @@ their tags stay as they are.
 - Documentation: deployment (`docs/deployment.md`), reverse proxies (`docs/reverse-proxy.md`),
   v1 scope and the mobile test checklist.
 
-[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.1...HEAD
+[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.3.0...HEAD
+[3.3.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.1...server-v3.3.0
 [3.2.1]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.0...server-v3.2.1
 [3.2.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.1.0...server-v3.2.0
 [3.1.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.0.0...server-v3.1.0
