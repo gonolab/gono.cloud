@@ -50,6 +50,8 @@ pub struct ProductBlock {
     /// "2 of 5 devices".
     pub seats: String,
     pub devices: Vec<ProductDeviceRow>,
+    /// The purchase page, when the server sells the product ([`super::purchase`]).
+    pub purchase: Option<String>,
 }
 
 /// One registered device of a licence-only product.
@@ -133,6 +135,8 @@ pub(super) async fn view(
                 &[&view.seats_taken.to_string(), &view.seats_limit.to_string()],
             ),
             devices,
+            purchase: super::purchase::sale(state, product)
+                .map(|_| format!("{}/purchase/{product}", super::ACCOUNT)),
         });
     }
     Ok(Some(blocks))

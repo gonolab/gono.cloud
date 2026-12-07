@@ -166,6 +166,11 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{ACCOUNT}/relay"), get(account::relay_tab))
         .route(&format!("{ACCOUNT}/products"), get(account::products_tab))
         .route(
+            &format!("{ACCOUNT}/purchase/{{product}}"),
+            get(account::purchase::page),
+        )
+        .route(&format!("{ACCOUNT}/redeem"), get(account::purchase::redeem))
+        .route(
             &format!("{ACCOUNT}/display-name"),
             post(account::set_display_name),
         )

@@ -6,8 +6,8 @@ device asks of its account once it is registered, how the server decides who get
 and the licence token a device checks offline.
 
 - **Entitlement.** An account may use a product's paid features until `paid_until`. An admin
-  grants it (admin UI or command line), or the user redeems an activation code (4); orders come
-  later.
+  grants it (admin UI or command line), the user redeems an activation code (4), or the user
+  buys a plan (8).
 - **Seats.** At most `seats` devices of the account hold a licence of the product at once
   (5 unless an admin changes it, at most 50).
 - **Licence token.** A token signed with the server's licence key that names the account, the
@@ -409,8 +409,38 @@ is refused, and so is the token with any byte of either part changed.
 | `codes` | Each code's SHA-256, its batch, and once redeemed the account and the time. The account becomes empty when it is deleted; the code stays used |
 | `entitlement_grants` | The grants, append-only |
 | `licences` | Each device's latest token: when it took its seat, when the token was issued and expires. Deleted when the device is signed out, revoked or moves to another product |
-| `orders` | What the account bought: product, plan, payment channel and the channel's transaction id, amount and currency, status (`pending`, `paid`, `refunded`, `closed`). Nothing places orders yet; payments will, and a paid order's grant names it (`source` `order`) |
+| `orders` | What the account bought: product, plan, payment channel and the channel's transaction id, amount and currency, whether the amount is below the list price, status (`pending`, `paid`, `refunded`, `closed`). Payment channels place them (8); a paid order's grant names it (`source` `order`) |
+| `price_locks` | The offer price an account keeps for a plan of a product (8): amount, currency, the paid order that set it. Goes with the account |
 
-Deleting an account deletes its entitlements, grants and licences. Its orders stay three years
+Deleting an account deletes its entitlements, grants, licences and price locks. Its orders stay three years
 after their last change, as transaction records must, and its audit records 180 days
 (`docs/deployment.md`, "Deleted accounts").
+
+---
+
+## 8. Buying, and the pages products link to
+
+A server sells the licence-only products that have a `[sales.<product>]` table
+(`docs/deployment.md`, "Licences"): a list price for each plan it sells, and optionally a launch
+offer, lower prices for plans bought between two times.
+
+- **What an account pays** for a plan is the lowest of its list price, its offer price while the
+  offer runs, and the price the account keeps for the plan.
+- **Keeping a price.** An order paid below the list price locks its price for the account and
+  the plan, for good, after a lapse too: later orders of the plan pay it, whether the offer still
+  runs or not. A lock is never changed afterwards, and goes with the account.
+- **Paying.** An order is placed at what the account pays, and its payment channel reports the
+  payment. The order is then marked paid, its plan granted (`source` `order`, 3) and its price
+  locked in one transaction; a channel that reports twice grants nothing more. A payment that
+  lands after its account was deleted marks the order paid and grants nothing, for a refund.
+  Payment channels (WeChat Pay, Alipay) come with later releases; until a server has one, its
+  purchase page says that payment is not open.
+
+The products open these pages in the browser. Each signs the visitor in first if need be and
+comes back to the page:
+
+| Page | What it is |
+|---|---|
+| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer or the account's own price) and until when the subscription is paid if the plan is bought now. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. |
+| `/account/redeem` | The redeem form (4), the first panel of `/account/products`. |
+

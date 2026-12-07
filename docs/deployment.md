@@ -1181,6 +1181,35 @@ sudo systemctl restart gono-cloud
   `grace_days`; devices ask for the next one after `renew_after_days` (7). A device removed on
   the account page or in the mini program frees its seat at once, and keeps working until its
   token expires.
+- **Selling.** A `[sales.<product>]` table puts a product on sale: its purchase page
+  `/account/purchase/<product>` lists the plans with their prices, and the products tab links
+  to it. Prices are strings with at most two decimals, so that none is rounded; a plan without
+  a price is not sold. The optional offer has lower prices for plans bought from `starts` until
+  `ends`, both with their offset:
+
+  ```toml
+  [sales.input-show]
+  currency = "CNY"                           # the default
+  terms_url = "https://example.com/terms"    # optional: the page links to it
+
+  [sales.input-show.prices]
+  month = "28.80"
+  quarter = "68.80"
+  year = "198.80"
+
+  [sales.input-show.offer]
+  starts = 2027-01-15T00:00:00+08:00
+  ends = 2027-04-15T00:00:00+08:00
+  quarter = "58.80"
+  year = "98.80"
+  ```
+
+  An account that pays a plan below its list price keeps that price for the plan for good, after
+  a lapse too ([account-api.md](account-api.md) 8); the page marks such a price as the
+  account's. `gono-cloud config check` shows what is sold, times in UTC. Only licence-only
+  products are sold, and only with `[licence]`. Payment channels come with later releases:
+  until one is configured, the page says that payment is not open and links to the redeem form.
+  `/account/redeem` leads to that form too.
 
 ## Logs
 

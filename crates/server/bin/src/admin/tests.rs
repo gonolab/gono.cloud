@@ -129,6 +129,7 @@ async fn fixture() -> Fixture {
         restores: Default::default(),
         code_sign_in: None,
         code_attempts: Default::default(),
+        sales: Default::default(),
         licences: None,
     };
     Fixture {

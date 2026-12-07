@@ -17,6 +17,13 @@ compatible within a major version: released clients keep working with newer serv
   price keeps that price for the plan for good, after a lapse too.
 - A paid order grants its plan and locks its offer price in one transaction; an order whose
   account was deleted while the payment was under way is kept as paid, for a refund.
+- The purchase page of a product on sale, `/account/purchase/<product>`: the account's
+  subscription, and each plan with what the account pays, the list price struck through beside
+  a lower price, and until when the subscription is paid if the plan is bought now. Payment
+  channels come later; until then the page says that payment is not open. Inside WeChat's own
+  browser it asks the user to open it in their browser. The products tab links to it, and
+  `gono-cloud config check` shows what is sold.
+- `/account/redeem`, a short link to the redeem form on the products tab.
 - Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
 
 ## [3.3.0] - 2026-12-07

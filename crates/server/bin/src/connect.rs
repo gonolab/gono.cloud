@@ -500,6 +500,7 @@ mod tests {
             restores: Default::default(),
             code_sign_in: None,
             code_attempts: Default::default(),
+            sales: Default::default(),
             licences: None,
         };
         let app = crate::app::router(state.clone());

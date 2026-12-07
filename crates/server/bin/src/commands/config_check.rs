@@ -123,6 +123,13 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
     for (key, value) in settings {
         println!("  {key:<31} {value}");
     }
+    for (product, sale) in &config.sales {
+        println!(
+            "  {:<31} {}",
+            format!("sales.{product}"),
+            sale_summary(sale)
+        );
+    }
 
     let warnings = config.warnings();
     if !warnings.is_empty() {
@@ -132,6 +139,30 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What a `[sales.<product>]` table sells: `CNY; month 28.80, year 198.80; offer from … until
+/// … (year 98.80)`, times in UTC.
+fn sale_summary(sale: &gono_server_core::config::SaleConfig) -> String {
+    use gono_server_core::{entitlements::Plan, sales::decimal};
+    let prices = |prices: &gono_server_core::config::PlanPrices| {
+        Plan::ALL
+            .into_iter()
+            .filter_map(|plan| Some(format!("{} {}", plan.as_str(), decimal(prices.get(plan)?))))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut summary = format!("{}; {}", sale.currency, prices(&sale.prices));
+    if let Some(offer) = &sale.offer {
+        let at = |secs| crate::files::view::when(crate::i18n::Lang::En, 0, secs).1;
+        summary.push_str(&format!(
+            "; offer from {} until {} ({})",
+            at(offer.starts),
+            at(offer.ends),
+            prices(&offer.prices())
+        ));
+    }
+    summary
 }
 
 /// The effective settings of the database. The MySQL URL carries no password (validation

@@ -73,6 +73,7 @@
 pub(crate) mod email;
 pub(crate) mod methods;
 pub(crate) mod products;
+pub(crate) mod purchase;
 pub(crate) mod relay;
 pub(crate) mod s3;
 

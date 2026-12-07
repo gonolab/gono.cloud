@@ -141,6 +141,9 @@ pub struct AppState {
     /// The failed redemptions of activation codes, per account and per address
     /// ([`crate::codes`]).
     pub code_attempts: Arc<crate::codes::CodeAttempts>,
+    /// The licence-only products the account pages sell, with their prices (`[sales.*]`,
+    /// [`crate::files::account::purchase`]). Empty: nothing is sold.
+    pub sales: Arc<std::collections::BTreeMap<String, gono_server_core::config::SaleConfig>>,
 }
 
 impl AppState {
@@ -707,6 +710,7 @@ mod tests {
             terms_url: None,
             restores: Default::default(),
             code_attempts: Default::default(),
+            sales: Default::default(),
             licences: None,
         };
         Fixture {
