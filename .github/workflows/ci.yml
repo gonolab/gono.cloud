@@ -65,7 +65,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mysql: ["5.7.44", "8.4"]
+        include:
+          # The 5.7 image is linked with OpenSSL 1.0.2 and offers TLS without elliptic-curve
+          # key exchange, which rustls does not speak: with the default ssl-mode=preferred every
+          # connection fails with "HandshakeFailure". The server is on the runner, so these
+          # tests connect without TLS (docs/deployment.md, "Setting up MySQL").
+          - mysql: "5.7.44"
+            url: mysql://root@127.0.0.1:3306?ssl-mode=disabled
+          # 8.4 authenticates accounts with caching_sha2_password, which without TLS needs RSA
+          # (not built in), so these tests take the default, TLS when the server offers it.
+          - mysql: "8.4"
+            url: mysql://root@127.0.0.1:3306
     services:
       mysql:
         image: mysql:${{ matrix.mysql }}
@@ -79,12 +89,8 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 30
-    # The 5.7 image is linked with OpenSSL 1.0.2 and offers TLS without elliptic-curve key
-    # exchange, which rustls does not speak: with the default ssl-mode=preferred every connection
-    # fails with "HandshakeFailure". The server is on the runner, so the tests connect without
-    # TLS (docs/deployment.md, "Setting up MySQL"), on 8.4 too.
     env:
-      GONO_TEST_MYSQL_URL: mysql://root@127.0.0.1:3306?ssl-mode=disabled
+      GONO_TEST_MYSQL_URL: ${{ matrix.url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
