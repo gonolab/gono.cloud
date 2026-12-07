@@ -10,6 +10,12 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-07
+
+Signing in from a page of the account comes back to that page, so that a product's link
+to `/account/products` lands on the Products tab. No migration: 3.2.0 runs on the same
+database.
+
 ### Fixed
 
 - **Signing in from a page of the account comes back to it.** A signed-out visit to a tab of
@@ -752,7 +758,8 @@ their tags stay as they are.
 - Documentation: deployment (`docs/deployment.md`), reverse proxies (`docs/reverse-proxy.md`),
   v1 scope and the mobile test checklist.
 
-[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.0...HEAD
+[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.1...HEAD
+[3.2.1]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.0...server-v3.2.1
 [3.2.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.1.0...server-v3.2.0
 [3.1.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.0.0...server-v3.1.0
 [3.0.0]: https://github.com/gonolab/gono.cloud/compare/server-v2.0.2...server-v3.0.0
