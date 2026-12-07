@@ -92,10 +92,14 @@ pub async fn run(config_path: &Path, command: UserCommand) -> anyhow::Result<()>
             Ok(())
         }
         UserCommand::Delete { username } => {
-            let user = users::delete(&pool, &username).await?;
+            let user = users::delete(&pool, &username, Actor::Cli, None).await?;
             println!("Deleted user {username} with its app passwords and metadata.");
             match layout.retire_user(user.id, username.as_str(), db::unix_now()) {
-                Ok(Some(target)) => println!("Moved the user's files to {}.", target.display()),
+                Ok(Some(target)) => println!(
+                    "Moved the user's files to {}; the server erases them after \
+                     storage.deleted_retention_days.",
+                    target.display()
+                ),
                 Ok(None) => {}
                 Err(err) => {
                     // The account is gone either way. The leftover directory blocks the id from

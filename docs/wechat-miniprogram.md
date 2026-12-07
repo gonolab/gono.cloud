@@ -172,6 +172,7 @@ Signs the mini program in with a code of `wx.login()`. No authentication.
     "offered": { "files": true, "webdav": true, "s3": false, "direct": true, "relay": true },
     "wechat": { "bound_at": 1765000000 },
     "has_password": true,
+    "can_delete": false,
     "can_change_username": false
   }
 }
@@ -263,6 +264,7 @@ The session's account. `Authorization: Bearer <session>`.
   "offered": { "files": true, "webdav": true, "s3": false, "direct": true, "relay": true },
   "wechat": { "bound_at": 1765000000 },
   "has_password": true,
+  "can_delete": false,
   "can_change_username": false,
   "products": [
     {
@@ -289,8 +291,10 @@ The session's account. `Authorization: Bearer <session>`.
 - `wechat.bound_at` is when this WeChat was bound to the account (UNIX seconds); for an account
   made by a sign-up in the mini program, when it was made. Unbinding and binding again starts it
   anew.
-- `has_password` says whether the account has a web login password. Only an account without one
-  can delete itself (`account/delete`): offer 注销账号 only then.
+- `has_password` says whether the account has a web login password.
+- `can_delete` says whether the account may ask for its deletion (`account/delete`): it was made
+  by a sign-up (WeChat, Google, GitHub), with or without a password, or it has no password; and
+  it is no admin. Offer 注销账号 only then.
 - `can_change_username` says whether `POST account {"username"}` can still change the username:
   the account was made by a sign-up and no app password or device uses it yet. Offer 修改用户名
   only then.
@@ -569,10 +573,13 @@ With `wechat.allow_signup` (off by default), `session` answers a WeChat bound to
   the username of an account made by a sign-up, until an app password or a device signed in to
   it (their statements name the account by its username), once a day.
 - `POST /gono/v1/wechat/account/delete {"code", "platform", "confirm"}` (Bearer, a fresh code of
-  the session's WeChat, `confirm` the username) asks for the deletion of an account without a web
-  login password: `204`. The account is disabled at once, its sessions end, and the server deletes
-  it 7 days later. Until then `session` answers `409 {"error": "deletion_pending", "until"}`.
-  `not_permitted` (403) for an account with a password or another WeChat's code.
+  the session's WeChat, `confirm` the username) asks for the deletion of an account whose
+  `can_delete` is true: `204`. The account is disabled at once, its sessions end, and the server
+  deletes it 7 days later. Until then `session` answers `409 {"error": "deletion_pending",
+  "until"}`. `not_permitted` (403) for an account whose `can_delete` is false, or another WeChat's
+  code. Deleting it deletes its devices, entitlements and files (these after
+  `storage.deleted_retention_days`); its audit records stay 180 days and its orders three years,
+  as the law asks (`docs/deployment.md`, "Deleted accounts").
 - `POST /gono/v1/wechat/account/restore {"code", "platform"}` (no session: the code names the
   WeChat) undoes it within the 7 days and opens a session: `{"session", "expires_at",
   "account"}`; `not_pending` (409) when nothing waits.

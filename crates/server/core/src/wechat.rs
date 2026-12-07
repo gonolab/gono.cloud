@@ -129,8 +129,11 @@ pub struct Account {
     /// When the WeChat identity that reads it was bound to it, UNIX seconds: for an account
     /// made by a sign-up in the mini program, when it was made.
     pub bound_at: i64,
-    /// It has a web login password; an account without one can delete itself.
+    /// It has a web login password.
     pub has_password: bool,
+    /// It may ask for its deletion ([`crate::users::may_delete_itself`]): no admin, and made
+    /// by a sign-up or without a web login password.
+    pub can_delete: bool,
     /// It may still change its username ([`crate::users::can_rename`]): made by a sign-up, with
     /// no app password and no device yet.
     pub can_change_username: bool,
@@ -227,6 +230,8 @@ struct AccountRow {
     services: Services,
     #[sqlx(try_from = "Flag")]
     has_password: bool,
+    #[sqlx(try_from = "Flag")]
+    is_admin: bool,
     #[sqlx(try_from = "Text")]
     created_via: String,
     /// It has an app password or registered a device: the username is in use.
@@ -237,7 +242,8 @@ struct AccountRow {
 /// The columns of [`AccountRow`] beyond the services, from `users` named `table`.
 fn account_columns(table: &str) -> String {
     format!(
-        "({table}.password_hash IS NOT NULL) AS has_password, {table}.created_via, \
+        "({table}.password_hash IS NOT NULL) AS has_password, {table}.is_admin, \
+         {table}.created_via, \
          (EXISTS (SELECT 1 FROM app_passwords a WHERE a.user_id = {table}.id) \
          OR EXISTS (SELECT 1 FROM devices d WHERE d.user_id = {table}.id)) AS used"
     )
@@ -247,6 +253,8 @@ impl AccountRow {
     /// What a session of WeChat identity `identity_id`, bound at `bound_at`, reads of the
     /// account.
     fn into_account(self, identity_id: i64, bound_at: i64) -> Result<Account> {
+        let self_service = crate::users::CreatedVia::parse(&self.created_via)
+            .is_some_and(crate::users::CreatedVia::is_self_service);
         Ok(Account {
             user_id: self.id,
             identity_id,
@@ -255,9 +263,8 @@ impl AccountRow {
             services: self.services,
             bound_at,
             has_password: self.has_password,
-            can_change_username: !self.used
-                && crate::users::CreatedVia::parse(&self.created_via)
-                    .is_some_and(crate::users::CreatedVia::is_self_service),
+            can_delete: !self.is_admin && (!self.has_password || self_service),
+            can_change_username: !self.used && self_service,
         })
     }
 }

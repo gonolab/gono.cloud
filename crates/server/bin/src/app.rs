@@ -2401,6 +2401,7 @@ mod tests {
             uploads: f.state.uploads.clone(),
             s3: None,
             layout: f.state.dav.fs().layout().clone(),
+            deleted_retention_secs: 7 * 24 * 60 * 60,
         }
         .run_once()
         .await;

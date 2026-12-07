@@ -873,6 +873,125 @@ async fn an_unbound_identity_signs_up_for_an_account_without_services() {
     );
 }
 
+/// Signs in as alice with `password` from `/login` in a new browser: the browser and the answer.
+async fn password_sign_in(f: &Fixture, password: &str) -> (Browser, Reply) {
+    let mut browser = Browser::new(&f.state);
+    let csrf = login_csrf(&mut browser, "/login").await;
+    let reply = browser
+        .post(
+            "/login",
+            &[("csrf", &csrf), ("user", "alice"), ("password", password)],
+        )
+        .await;
+    (browser, reply)
+}
+
+#[tokio::test]
+async fn a_sign_up_with_a_password_deletes_itself_and_undoes_it_with_the_password() {
+    let (f, _mock, _) = with_oauth().await;
+    let user = alice(&f).await;
+    // Made by an admin, with a password: an administrator deletes it.
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+    let page = browser.get("/account/").await.text();
+    assert!(!page.contains("action=\"/account/delete\""), "{page}");
+    let refused = browser
+        .post(
+            "/account/delete",
+            &[
+                ("csrf", &csrf),
+                ("confirm", "alice"),
+                ("password", ALICE_PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::SEE_OTHER);
+    assert!(alice(&f).await.enabled);
+
+    // Made by a sign-up, it may, confirming with its password.
+    sqlx::query("UPDATE users SET created_via = 'google' WHERE id = ?")
+        .bind(user.id)
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    let page = browser.get("/account/").await;
+    let text = page.text();
+    assert!(
+        text.contains("action=\"/account/delete\"") && text.contains("id=\"delete-password\""),
+        "{text}"
+    );
+    let csrf = page.csrf();
+    let wrong = browser
+        .post(
+            "/account/delete",
+            &[
+                ("csrf", &csrf),
+                ("confirm", "alice"),
+                ("password", "wrong password"),
+            ],
+        )
+        .await;
+    assert_eq!(wrong.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(alice(&f).await.enabled);
+    let deleted = browser
+        .post(
+            "/account/delete",
+            &[
+                ("csrf", &csrf),
+                ("confirm", "alice"),
+                ("password", ALICE_PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+    assert!(deleted.text().contains(t().deleted_title));
+    assert!(alice(&f).await.deleting_at.is_some());
+
+    // The password leads to the page that undoes it; a wrong one does not.
+    let (_, wrong) = password_sign_in(&f, "wrong password").await;
+    assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    assert!(
+        !wrong.text().contains(t().deletion_cancel),
+        "{}",
+        wrong.text()
+    );
+    let (mut again, pending) = password_sign_in(&f, ALICE_PASSWORD).await;
+    assert_eq!(pending.status, StatusCode::FORBIDDEN);
+    assert!(
+        pending.text().contains(t().deletion_cancel),
+        "{}",
+        pending.text()
+    );
+    let csrf = pending.field("name=\"csrf\" value=\"");
+    let restored = again.post("/login/restore", &[("csrf", &csrf)]).await;
+    assert_eq!(restored.location(), "/account/?done=restored");
+    assert!(alice(&f).await.enabled);
+    assert_eq!(again.get("/account/").await.status, StatusCode::OK);
+
+    // With two-step verification, undoing it after a password still asks for the second step.
+    super::enrolled_alice(&f).await;
+    users::request_deletion(
+        &f.state.db,
+        user.id,
+        audit::Actor::User,
+        None,
+        db::unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (mut third, pending) = password_sign_in(&f, ALICE_PASSWORD).await;
+    let csrf = pending.field("name=\"csrf\" value=\"");
+    let restored = third.post("/login/restore", &[("csrf", &csrf)]).await;
+    assert_eq!(restored.location(), crate::web::TWO_STEP_PATH);
+    assert!(alice(&f).await.enabled, "undone");
+    assert_eq!(
+        third.get("/account/").await.status,
+        StatusCode::SEE_OTHER,
+        "not signed in before the second step"
+    );
+}
+
 #[tokio::test]
 async fn an_account_without_a_password_deletes_itself_and_undoes_it_by_signing_in() {
     let (f, mock, _) = with_oauth().await;
@@ -951,6 +1070,7 @@ async fn an_account_without_a_password_deletes_itself_and_undoes_it_by_signing_i
         uploads: f.state.uploads.clone(),
         s3: None,
         layout: f.state.dav.fs().layout().clone(),
+        deleted_retention_secs: 7 * 24 * 60 * 60,
     }
     .run_once()
     .await;
@@ -960,4 +1080,23 @@ async fn an_account_without_a_password_deletes_itself_and_undoes_it_by_signing_i
             .unwrap()
             .is_none()
     );
+    // Its audit records stay, the last naming it; its files wait in deleted/ for the
+    // retention, then go.
+    let records = audit::list(&f.state.db, Some(user.id), None, 1)
+        .await
+        .unwrap();
+    assert_eq!(records[0].kind, "account.deleted");
+    assert_eq!(records[0].actor, "server");
+    let deleted = f.state.dav.fs().layout().deleted_root();
+    assert_eq!(std::fs::read_dir(&deleted).unwrap().count(), 1);
+    crate::janitor::Janitor {
+        db: f.state.db.clone(),
+        uploads: f.state.uploads.clone(),
+        s3: None,
+        layout: f.state.dav.fs().layout().clone(),
+        deleted_retention_secs: 0,
+    }
+    .run_once()
+    .await;
+    assert_eq!(std::fs::read_dir(&deleted).unwrap().count(), 0);
 }

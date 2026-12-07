@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use gono_server_core::{
-    Error, Username,
+    Error, Username, audit,
     config::DbConfig,
     db::{self, Backend, Flag, MYSQL_MIGRATOR, OpenMode, Pool, SQLITE_MIGRATOR, Text},
     devices, meta, password, users,
@@ -41,6 +41,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         4,
         "0e97c8abe827e16ed9697ca4c9bcf3490772e08f7f5bd435b24e67efdb95882567d87c4e230246078ba35414ca0fa7e5",
     ),
+    (
+        5,
+        "f93e294cd29aaae714ba0d123ba3061cd031b4e547e2f24075b1908b48930657da4ad4bc3b8d43e1eec2b538bed514e2",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -58,6 +62,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
         4,
         "a513e06befaf752063ce6346a01bcc9a36e114beeb063dd705353411b6a66f8b5f980fda5561c6214eb432d6152b0831",
+    ),
+    (
+        5,
+        "f3740be3c3b07d98be762a8a4015606691b8d259fda05196e03aa3fc8998319ac7fff0ba1f740f688d26586208de21c2",
     ),
 ];
 
@@ -86,6 +94,7 @@ const TABLES: &[&str] = &[
     "mp_subscriptions",
     "object_meta",
     "object_parts",
+    "orders",
     "pending_identities",
     "recovery_codes",
     "retired_usernames",
@@ -264,6 +273,66 @@ async fn migration_3_moves_desk_show_off_input_show() {
         assert_eq!(events.len(), 1, "{product}");
         assert_eq!(events[0].product, None);
     }
+}
+
+/// Migration 5 (3.1.0): the audit records written before it stay, and no longer go with their
+/// account.
+#[tokio::test]
+async fn migration_5_keeps_audit_records_of_deleted_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrator(Backend::of(&pool))
+        .run_to(4, &pool)
+        .await
+        .unwrap();
+    let alice = insert_user(&pool, "alice").await;
+    sqlx::query(
+        "INSERT INTO audit_log (id, user_id, at, kind, actor, device, peer, client_ip, details) \
+         VALUES (7, ?, 100, 'password.set', 'user', ?, NULL, '192.0.2.1', '{\"a\":1}')",
+    )
+    .bind(alice)
+    .bind(vec![9_u8; 32])
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    db::migrate(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let records = audit::list(&pool, Some(alice), None, 10).await.unwrap();
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(
+        (
+            record.id,
+            record.at,
+            record.kind.as_str(),
+            record.actor.as_str()
+        ),
+        (7, 100, "password.set", "user")
+    );
+    assert_eq!(record.device.map(|key| key.0), Some([9_u8; 32]));
+    assert_eq!(record.client_ip.as_deref(), Some("192.0.2.1"));
+    assert_eq!(record.details, "{\"a\":1}");
+    // Its indexes are back.
+    let indexes: Vec<Text> = sqlx::query_scalar(Backend::of(&pool).pick(
+        "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'audit_log' \
+         AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+        "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'audit_log' \
+         AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME",
+    ))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let indexes: Vec<&str> = indexes.iter().map(|name| &**name).collect();
+    assert_eq!(indexes, ["audit_log_at", "audit_log_user_id"]);
 }
 
 #[tokio::test]

@@ -1278,7 +1278,6 @@ async fn admins_revoke_devices_after_a_second_confirmation() {
             gono_server_connect::ConnectConfig {
                 base_url: "https://cloud.example.com".parse().unwrap(),
                 relay_url: Some("https://relay.example.com".parse().unwrap()),
-                audit_retention_secs: 3600,
                 require_two_factor: true,
             },
         )

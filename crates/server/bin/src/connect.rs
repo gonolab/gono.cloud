@@ -472,7 +472,6 @@ mod tests {
             ConnectConfig {
                 base_url: base_url.clone(),
                 relay_url: relay.then(|| "https://relay.example.com".parse().unwrap()),
-                audit_retention_secs: 3600,
                 require_two_factor,
             },
         )

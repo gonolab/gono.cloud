@@ -769,6 +769,7 @@ fn account_json(state: &AppState, account: &Account) -> serde_json::Value {
         },
         "wechat": { "bound_at": account.bound_at },
         "has_password": account.has_password,
+        "can_delete": account.can_delete,
         "can_change_username": account.can_change_username,
     })
 }
@@ -2448,7 +2449,8 @@ pub async fn delete_account(
                 }
                 StatusCode::NO_CONTENT.into_response()
             }
-            // An account with a web password (or an admin) is deleted by an administrator.
+            // An admin, or an account an admin made with a password, is deleted by an
+            // administrator.
             Ok(None) => error(StatusCode::FORBIDDEN, "not_permitted"),
             Err(err) => failed(&err),
         }

@@ -20,15 +20,22 @@
 //!   is on;
 //! - the accounts whose cooling-off period after asking for their deletion ended
 //!   ([`users::due_deletions`]): deleted as an administrator's deletion would, their files
-//!   moved to `deleted/`.
+//!   moved to `deleted/`;
+//! - the trees in `deleted/` older than `storage.deleted_retention_days`
+//!   ([`DataLayout::purge_deleted`]), whoever deleted their account;
+//! - audit records older than 180 days ([`audit::RETENTION_SECS`]), the device event log
+//!   older than 45 days ([`devices::EVENT_RETENTION_SECS`]), and the orders of deleted
+//!   accounts three years after their last change ([`orders::RETENTION_SECS`]).
 //!
 //! Every pass is independent: a failure is logged and the next pass tries again.
 
 use std::time::Duration;
 
 use gono_server_core::{
-    db, direct_downloads, email, identities, login_flows, storage::DataLayout, users, web_sessions,
-    wechat,
+    audit::{self, Actor},
+    db, devices, direct_downloads, email, identities, login_flows, orders,
+    storage::DataLayout,
+    users, web_sessions, wechat,
 };
 use gono_server_nextcloud::chunking::ChunkedUploads;
 use gono_server_s3::S3State;
@@ -48,6 +55,9 @@ pub struct Janitor {
     pub s3: Option<S3State>,
     /// The data directory, where the files of deleted accounts are moved away.
     pub layout: DataLayout,
+    /// How long the files of deleted accounts stay in `deleted/`, in seconds
+    /// (`storage.deleted_retention_days`).
+    pub deleted_retention_secs: i64,
 }
 
 impl Janitor {
@@ -90,6 +100,8 @@ impl Janitor {
             Err(err) => tracing::warn!(error = %err, "cannot clean up pending identities"),
         }
         self.delete_due_accounts(now).await;
+        self.purge_deleted(now).await;
+        self.purge_records(now).await;
         if let Some(s3) = &self.s3 {
             match gono_server_s3::multipart::purge(s3).await {
                 Ok(0) => {}
@@ -112,7 +124,7 @@ impl Janitor {
             }
         };
         for user in due {
-            match users::delete(&self.db, &user.username).await {
+            match users::delete(&self.db, &user.username, Actor::Server, None).await {
                 Ok(deleted) => {
                     match self
                         .layout
@@ -130,6 +142,44 @@ impl Janitor {
                     tracing::warn!(user = %user.username, error = %err, "cannot delete an account whose deletion is due");
                 }
             }
+        }
+    }
+
+    /// Removes the files of deleted accounts whose retention in `deleted/` ended.
+    async fn purge_deleted(&self, now: i64) {
+        let layout = self.layout.clone();
+        let retention = self.deleted_retention_secs;
+        match tokio::task::spawn_blocking(move || layout.purge_deleted(now, retention)).await {
+            Ok(Ok(removed)) => {
+                for tree in removed {
+                    tracing::info!(files = %tree.display(), "removed the files of a deleted account");
+                }
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "cannot remove the files of deleted accounts");
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "removing the files of deleted accounts failed");
+            }
+        }
+    }
+
+    /// Removes the audit records, device events and orders whose retention ended.
+    async fn purge_records(&self, now: i64) {
+        match audit::purge(&self.db, now - audit::RETENTION_SECS).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::debug!(removed, "removed old audit records"),
+            Err(err) => tracing::warn!(error = %err, "cannot clean up the audit log"),
+        }
+        match devices::purge_events(&self.db, now - devices::EVENT_RETENTION_SECS).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::debug!(removed, "removed old device events"),
+            Err(err) => tracing::warn!(error = %err, "cannot clean up the device event log"),
+        }
+        match orders::purge(&self.db, now).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "removed the orders of deleted accounts"),
+            Err(err) => tracing::warn!(error = %err, "cannot clean up orders"),
         }
     }
 

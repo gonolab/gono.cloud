@@ -550,7 +550,13 @@ async fn finish(
     };
     let removal = state.web.removal_cookie(WECHAT_COOKIE);
     if let SignedIn::DeletionPending { user_id, until } = outcome {
-        return crate::signup::deletion_pending(state, headers, user_id, until);
+        return crate::signup::deletion_pending(
+            state,
+            headers,
+            user_id,
+            until,
+            crate::signup::SignedInWith::Identity,
+        );
     }
     let SignedIn::Account(user) = outcome else {
         let chrome = Chrome::for_request(headers);

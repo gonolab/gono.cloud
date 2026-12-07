@@ -6,7 +6,7 @@ use anyhow::Context;
 use dav_server::{DavHandler, DavMethodSet};
 use gono_server_connect::{Connect, ConnectConfig};
 use gono_server_core::{
-    Config, audit,
+    Config,
     db::{self, OpenMode},
     locks::LockStore,
     meta::MetaStore,
@@ -198,7 +198,6 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
             ConnectConfig {
                 base_url: base_url.clone(),
                 relay_url,
-                audit_retention_secs: audit::DEFAULT_RETENTION_SECS,
                 require_two_factor: config.connect.require_two_factor,
             },
         )
@@ -349,6 +348,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         uploads: uploads.clone(),
         s3: s3.as_ref().map(|(state, _)| state.clone()),
         layout: dav.fs().layout().clone(),
+        deleted_retention_secs: config.storage.deleted_retention_secs(),
     }
     .spawn();
     let auth = Arc::new(Authenticator::new(

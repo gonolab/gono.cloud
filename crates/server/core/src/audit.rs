@@ -3,7 +3,10 @@
 //! The kinds and their fields are listed in `docs/connect-protocol.md`, section 12. A record
 //! never holds content (keys typed, clipboard, file names) and never an address that a device
 //! published; `client_ip` is the address a request came from, recorded only for the kinds that
-//! the protocol names. Records are removed after the retention period by [`purge`].
+//! the protocol names. Records are removed after [`RETENTION_SECS`] by [`purge`], which the
+//! janitor runs. They do not go with their account: network logs must be kept for six months at
+//! least, so the records of a deleted account stay until the retention ends, and
+//! `account.deleted` names it (ids are never reused).
 
 use std::net::IpAddr;
 
@@ -15,8 +18,9 @@ use crate::{
     error::Result,
 };
 
-/// Default retention of audit records, in seconds (180 days).
-pub const DEFAULT_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
+/// How long audit records are kept, in seconds (180 days): network logs must be kept for six
+/// months at least.
+pub const RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
 
 /// Who acted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

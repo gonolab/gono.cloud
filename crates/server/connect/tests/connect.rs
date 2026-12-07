@@ -51,7 +51,6 @@ async fn fixture_on(require_two_factor: bool, relay: bool) -> Fixture {
         ConnectConfig {
             base_url: SERVER.parse().unwrap(),
             relay_url: relay.then(|| "https://relay.example.com".parse().unwrap()),
-            audit_retention_secs: 3600,
             require_two_factor,
         },
     )

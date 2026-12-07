@@ -71,7 +71,35 @@ build that still sends `input-show` registers as an Input Show device and loses 
   and drops what it could not send within an hour. Times are China Standard Time. The database
   gains `mp_subscriptions` and `mp_messages` (migration 2, applied when the server starts).
 
+- **Orders** (`orders`, migration 5): what an account bought, through which payment channel,
+  for how much, and where the order stands (pending, paid, refunded, closed). Transaction
+  records must be kept for three years, so orders do not go with their account: the server
+  deletes the orders of a deleted account three years after their last change, and keeps those
+  of live accounts. Nothing places orders yet; payments will.
+- **`storage.deleted_retention_days`** (default 7, at most 3650): the server erases the files of
+  a deleted account from `deleted/` after this many days; 0 erases them at the next cleanup
+  pass (every 10 minutes).
+
 ### Changed
+
+- **The files of deleted accounts are erased.** `deleted/` used to keep them until an
+  administrator removed them; the server now erases each tree after
+  `storage.deleted_retention_days` (7 days by default), whoever deleted the account. Raise the
+  setting before upgrading to keep them longer.
+- **Audit records outlive their account** (migration 5). Network logs must be kept for six
+  months, so deleting an account no longer deletes its audit records: they stay until the audit
+  retention ends (180 days), and `account.deleted` (actor `admin`, `cli` or `server` after a
+  deletion request) names the username and how the account was made. The admin UI shows a
+  deleted account in the relay's records by its id. Old audit records and device events are
+  now purged by the server's cleanup task, whether or not the account service runs, instead
+  of the account service.
+- **Accounts made by a sign-up delete themselves with or without a password.** An account made
+  with WeChat, Google or GitHub that set a web login password could only be deleted by an
+  administrator; now it asks for its deletion on the account page, confirming with its
+  password, or in the mini program. Accounts an admin or the CLI made with a password, and
+  admins, still cannot. During the 7 days, signing in with the password also leads to the page
+  that undoes the deletion; undoing it asks for the second step when the account has two-step
+  verification. The mini program's account gains `can_delete`.
 
 - **Device registration no longer needs the relay.** Every server whose `server.base_url` is
   HTTPS offers the account service under `/gono/v1/`: the discovery document, registration

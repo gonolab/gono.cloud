@@ -248,22 +248,26 @@ async fn the_last_enabled_admin_can_be_neither_disabled_nor_deleted() {
         Err(Error::LastAdmin(_))
     ));
     assert!(matches!(
-        users::delete(&pool, &root).await,
+        users::delete(&pool, &root, gono_server_core::audit::Actor::Cli, None).await,
         Err(Error::LastAdmin(_))
     ));
     // Ordinary accounts are not affected.
     users::set_enabled(&pool, &alice, false).await.unwrap();
-    users::delete(&pool, &alice).await.unwrap();
+    users::delete(&pool, &alice, gono_server_core::audit::Actor::Cli, None)
+        .await
+        .unwrap();
 
     // With a second enabled admin, either one may go, but not both.
     add_admin(&pool, "ops").await;
     users::set_enabled(&pool, &root, false).await.unwrap();
     assert!(matches!(
-        users::delete(&pool, &ops).await,
+        users::delete(&pool, &ops, gono_server_core::audit::Actor::Cli, None).await,
         Err(Error::LastAdmin(_))
     ));
     // A disabled admin does not count, and may be deleted.
-    users::delete(&pool, &root).await.unwrap();
+    users::delete(&pool, &root, gono_server_core::audit::Actor::Cli, None)
+        .await
+        .unwrap();
     assert!(users::find(&pool, &ops).await.unwrap().unwrap().enabled);
 }
 
@@ -367,7 +371,9 @@ async fn concurrent_admin_removals_leave_one_admin() {
             tokio::spawn(async move {
                 match index % 3 {
                     0 => users::set_enabled(&pool, &name, false).await,
-                    1 => users::delete(&pool, &name).await.map(|_| ()),
+                    1 => users::delete(&pool, &name, gono_server_core::audit::Actor::Cli, None)
+                        .await
+                        .map(|_| ()),
                     _ => users::set_admin(&pool, &name, false).await,
                 }
             })

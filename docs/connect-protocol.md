@@ -1280,7 +1280,7 @@ good.
 - **To come back**, a device needs a new key, and with it new pairings.
 - **Account deletion** removes the tombstones with the account, but the server keeps every
   revoked key in a list of its own (keys only, no account data), so that the promise holds
-  after the account is gone.
+  after the account is gone. The audit records of the revocations stay for their 180 days (12).
 - **Account names are not reused.** Statements name the account by its username (8.3, 8.4). When
   an account that registered devices is deleted, its username is retired and never given to a
   new account, so an approval issued for the old account cannot match a new one. Accounts that
@@ -1521,7 +1521,12 @@ clipboard, no screen, no file names, and no addresses published by devices.
 | `s3.bucket.anonymous` | The anonymous access of an S3 bucket changes | user, admin, CLI | bucket name, anonymous access, listing; client IP, or the access key id through the S3 API; the admin |
 | `s3.bucket.cors` | The CORS rules of an S3 bucket are set or removed through the S3 API | user | bucket name, number of rules (0: removed), the access key id |
 
-- **Kept.** Records are kept for 180 days by default (configurable in 2b).
+- **Kept.** Records are kept for 180 days, whether or not their account still exists: network
+  logs must be kept for six months, so deleting an account leaves its records, and
+  `account.deleted` (actor admin, CLI, or the server after the account's own request) names the
+  username they belonged to. Account changes on the web (`account.created`,
+  `account.deletion_requested`, `password.set`, `identity.bound`, ...) are recorded in the same
+  log.
 - **Who sees them.** Users see the records of their own account on the account page. Admins
   see all of them in the admin UI.
 - **Rate.** The rate limits of 15 bound how fast a device can add records.
@@ -1729,7 +1734,7 @@ so in-memory state never carries over to a newer row.
 | Address cache on devices | 10 minutes |
 | Failed second steps per account | 5 per 15 minutes; 20 per 24 hours |
 | Pending sign-in | 5 minutes, used once; 5 per account, 20 per client, 1000 in all |
-| Audit retention | 180 days (configurable) |
+| Audit retention | 180 days, also after the account is deleted |
 
 ---
 

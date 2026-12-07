@@ -291,7 +291,6 @@ async fn connect_on(f: &mut Fixture) {
         gono_server_connect::ConnectConfig {
             base_url: super::ORIGIN.parse().unwrap(),
             relay_url: Some("https://relay.example.com".parse().unwrap()),
-            audit_retention_secs: 3600,
             require_two_factor: false,
         },
     )
@@ -442,8 +441,10 @@ async fn a_qr_code_on_the_account_page_binds_the_mini_program() {
         "services": { "files": true, "webdav": true, "s3": true, "direct": true, "relay": true },
         "offered": { "files": true, "webdav": true, "s3": false, "direct": false, "relay": false },
         "wechat": { "bound_at": bound_at },
-        // Alice signs in with a password, and her account was not made by a sign-up.
+        // Alice signs in with a password, and her account was not made by a sign-up: an
+        // administrator deletes it.
         "has_password": true,
+        "can_delete": false,
         "can_change_username": false,
     });
     assert_eq!(body["account"], account);
@@ -1200,7 +1201,9 @@ async fn sessions_end_when_unbound_disabled_deleted_or_unused() {
         .unwrap()
         .to_owned();
     assert_eq!(mini.account(&last).await.status, StatusCode::OK);
-    users::delete(&f.state.db, &user.username).await.unwrap();
+    users::delete(&f.state.db, &user.username, audit::Actor::Cli, None)
+        .await
+        .unwrap();
     assert_eq!(
         mini.account(&last).await.error(),
         (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
@@ -2003,6 +2006,7 @@ async fn the_mini_program_signs_up_renames_and_deletes_an_account() {
     assert_eq!(body["account"]["services"]["direct"], false);
     // No web password, and the username can still change.
     assert_eq!(body["account"]["has_password"], false);
+    assert_eq!(body["account"]["can_delete"], true);
     assert_eq!(body["account"]["can_change_username"], true);
     // Bound since the account was made.
     let made_at = body["account"]["wechat"]["bound_at"].as_i64().unwrap();
@@ -2074,6 +2078,15 @@ async fn the_mini_program_signs_up_renames_and_deletes_an_account() {
     let read = mini.account(&session).await.json();
     assert_eq!(read["can_change_username"], false);
     assert_eq!(read["has_password"], false);
+    // A web login password does not keep an account made by a sign-up from deleting itself.
+    sqlx::query("UPDATE users SET password_hash = 'x' WHERE id = ?")
+        .bind(user.id)
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    let read = mini.account(&session).await.json();
+    assert_eq!(read["has_password"], true);
+    assert_eq!(read["can_delete"], true);
 
     // Deleting needs a fresh code of the same WeChat and the username.
     let delete = |code: &str, confirm: &str| {

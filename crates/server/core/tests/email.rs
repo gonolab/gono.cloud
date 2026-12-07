@@ -571,9 +571,14 @@ async fn deleting_an_account_removes_its_codes_and_frees_its_address() {
     let (_dir, pool, alice, bob) = fixture().await;
     bind(&pool, alice, "alice@example.com", NOW).await;
     code(&pool, alice, Purpose::Reset, "alice@example.com", NOW + 10).await;
-    users::delete(&pool, &Username::new("alice").unwrap())
-        .await
-        .unwrap();
+    users::delete(
+        &pool,
+        &Username::new("alice").unwrap(),
+        audit::Actor::Cli,
+        None,
+    )
+    .await
+    .unwrap();
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM email_codes WHERE user_id = ?")
         .bind(alice)
         .fetch_one(&pool)

@@ -396,6 +396,8 @@ async fn a_welcome_over_the_event_limit_gets_the_newest_events() {
     assert_eq!(seqs, expected, "the newest three, oldest first");
 }
 
+/// The devices and their events go with the account; the audit records stay for their
+/// retention (`audit::RETENTION_SECS`), the last naming the account.
 #[tokio::test]
 async fn deleting_an_account_removes_its_devices() {
     let (_dir, pool) = fixture().await;
@@ -405,10 +407,15 @@ async fn deleting_an_account_removes_its_devices() {
     devices::revoke(&pool, alice, &[key(2)], RevokedBy::Admin, None, 110)
         .await
         .unwrap();
-    users::delete(&pool, &Username::new("alice").unwrap())
-        .await
-        .unwrap();
-    for table in ["devices", "app_passwords", "device_events", "audit_log"] {
+    users::delete(
+        &pool,
+        &Username::new("alice").unwrap(),
+        audit::Actor::Cli,
+        None,
+    )
+    .await
+    .unwrap();
+    for table in ["devices", "app_passwords", "device_events"] {
         let remaining: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
                 .fetch_one(&pool)
@@ -416,6 +423,21 @@ async fn deleting_an_account_removes_its_devices() {
                 .unwrap();
         assert_eq!(remaining, 0, "{table}");
     }
+    let kinds: Vec<String> = audit::list(&pool, Some(alice), None, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "account.deleted",
+            "device.revoked",
+            "device.registered",
+            "device.registered"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -427,9 +449,14 @@ async fn a_revoked_key_stays_revoked_after_its_account_is_deleted() {
     devices::revoke(&pool, alice, &[key(1)], RevokedBy::Admin, None, 110)
         .await
         .unwrap();
-    users::delete(&pool, &Username::new("alice").unwrap())
-        .await
-        .unwrap();
+    users::delete(
+        &pool,
+        &Username::new("alice").unwrap(),
+        audit::Actor::Cli,
+        None,
+    )
+    .await
+    .unwrap();
     let kept: Vec<(Vec<u8>, i64)> =
         sqlx::query_as("SELECT endpoint_id, revoked_at FROM revoked_keys")
             .fetch_all(&pool)
@@ -458,9 +485,14 @@ async fn the_name_of_a_deleted_account_that_registered_devices_is_retired() {
     let (_dir, pool) = fixture().await;
     let carol = user(&pool, "carol").await;
     register(&pool, carol, &new_device(3, "Laptop"), 100).await;
-    users::delete(&pool, &Username::new("carol").unwrap())
-        .await
-        .unwrap();
+    users::delete(
+        &pool,
+        &Username::new("carol").unwrap(),
+        audit::Actor::Cli,
+        None,
+    )
+    .await
+    .unwrap();
     let again = users::create(
         &pool,
         &NewUser {
@@ -479,9 +511,14 @@ async fn the_name_of_a_deleted_account_that_registered_devices_is_retired() {
     );
     // An account that never registered a device leaves its name free.
     user(&pool, "dave").await;
-    users::delete(&pool, &Username::new("dave").unwrap())
-        .await
-        .unwrap();
+    users::delete(
+        &pool,
+        &Username::new("dave").unwrap(),
+        audit::Actor::Cli,
+        None,
+    )
+    .await
+    .unwrap();
     user(&pool, "dave").await;
 }
 

@@ -141,8 +141,10 @@ pub enum UserCommand {
 
     /// Delete a user account with its app passwords, sessions and metadata.
     ///
-    /// The user's files are not deleted: they are moved to `<data_dir>/deleted/` so that a new
-    /// account can never inherit them. The last enabled admin cannot be deleted.
+    /// The user's files are moved to `<data_dir>/deleted/`, so that a new account can never
+    /// inherit them, and the running server erases them after `storage.deleted_retention_days`
+    /// (7 by default). The account's audit records and orders stay for their own retention. The
+    /// last enabled admin cannot be deleted.
     Delete {
         /// Account to delete.
         username: Username,

@@ -225,6 +225,11 @@ pub enum Error {
     /// know, or seats out of range.
     #[error("invalid entitlement: {0}")]
     InvalidEntitlement(&'static str),
+
+    /// An order cannot be placed or settled as asked: a product the server does not know, a
+    /// malformed channel, amount or currency.
+    #[error("invalid order: {0}")]
+    InvalidOrder(&'static str),
 }
 
 /// Errors raised while loading or validating the configuration file.

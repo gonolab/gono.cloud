@@ -154,6 +154,27 @@ pub struct StorageConfig {
     /// Directory that holds user files. It belongs to the server; changes made behind its back
     /// are only picked up by `gono-cloud rescan`.
     pub data_dir: PathBuf,
+
+    /// How many days the files of a deleted account wait in `deleted/` before the server
+    /// removes them for good (0 to [`MAX_DELETED_RETENTION_DAYS`]; 0 removes them at the next
+    /// cleanup pass). Default 7: with the 7 days an account waits after asking for its
+    /// deletion, its files are gone two weeks after the request.
+    #[serde(default = "default_deleted_retention_days")]
+    pub deleted_retention_days: u32,
+}
+
+/// The longest `storage.deleted_retention_days` (10 years).
+pub const MAX_DELETED_RETENTION_DAYS: u32 = 3650;
+
+fn default_deleted_retention_days() -> u32 {
+    7
+}
+
+impl StorageConfig {
+    /// How long the files of a deleted account are kept, in seconds.
+    pub fn deleted_retention_secs(&self) -> i64 {
+        i64::from(self.deleted_retention_days) * 24 * 60 * 60
+    }
 }
 
 /// `[db]` table.
@@ -1327,6 +1348,15 @@ impl Config {
         if self.storage.data_dir.as_os_str().is_empty() {
             reject("storage.data_dir", "must not be empty".to_owned());
         }
+        if self.storage.deleted_retention_days > MAX_DELETED_RETENTION_DAYS {
+            reject(
+                "storage.deleted_retention_days",
+                format!(
+                    "must be 0 to {MAX_DELETED_RETENTION_DAYS}, got {}",
+                    self.storage.deleted_retention_days
+                ),
+            );
+        }
 
         // [db]
         self.db.validate(&mut reject);
@@ -2310,7 +2340,25 @@ mod tests {
         assert!(config.admin.enabled);
         assert!(config.files_ui.enabled);
         assert_eq!(config.admin.path, "/manage");
+        assert_eq!(config.storage.deleted_retention_days, 7);
+        assert_eq!(config.storage.deleted_retention_secs(), 7 * 24 * 60 * 60);
         assert!(config.warnings().is_empty());
+    }
+
+    #[test]
+    fn deleted_retention_is_bounded() {
+        let with = |days: u32| {
+            parse(&MINIMAL.replace(
+                "[storage]\n",
+                &format!("[storage]\ndeleted_retention_days = {days}\n"),
+            ))
+        };
+        assert!(issue_keys(&with(0)).is_empty());
+        assert!(issue_keys(&with(MAX_DELETED_RETENTION_DAYS)).is_empty());
+        assert_eq!(
+            issue_keys(&with(MAX_DELETED_RETENTION_DAYS + 1)),
+            ["storage.deleted_retention_days"]
+        );
     }
 
     #[test]

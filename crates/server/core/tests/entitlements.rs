@@ -256,7 +256,7 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
     );
 
     // Deleting the account takes everything along.
-    users::delete(&pool, &Username::new("alice").unwrap())
+    users::delete(&pool, &Username::new("alice").unwrap(), Actor::Cli, None)
         .await
         .unwrap();
     assert!(entitlements::list(&pool, alice).await.unwrap().is_empty());

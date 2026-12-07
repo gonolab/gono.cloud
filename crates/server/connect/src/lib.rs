@@ -16,7 +16,8 @@
 //! - **The background task** ([`Connect::run`]) sends the logged events of the database to
 //!   the connected devices (whatever process wrote them, the CLI included), ends the access of
 //!   revoked devices at the relay and on the control channel, keeps the [`Directory`] current,
-//!   expires pairing requests, and purges old events and audit records.
+//!   and expires pairing requests. Old events and audit records are purged by the server's
+//!   janitor, which runs whether or not this service does.
 //!
 //! Trust between devices is never decided here: the server carries requests and signed
 //! statements, and refuses only what the authorization rules of protocol 10 refuse.
@@ -60,9 +61,6 @@ const TICK: Duration = Duration::from_secs(2);
 /// changes made by another process (the CLI) and by account changes.
 const REFRESH_SECS: i64 = 30;
 
-/// How often old events and audit records are purged.
-const PURGE_SECS: i64 = 60 * 60;
-
 /// How often a refused tombstone is recorded in the audit log, per key.
 const REFUSAL_RECORD_SECS: i64 = 10 * 60;
 
@@ -75,8 +73,6 @@ pub struct ConnectConfig {
     /// needs it; without it the server registers devices of licence-only products only and
     /// serves no control channel.
     pub relay_url: Option<Url>,
-    /// How long audit records are kept, in seconds.
-    pub audit_retention_secs: i64,
     /// `connect.require_two_factor`: whether remote access needs two-step verification on the
     /// account (protocol 13). False only while remote control is in development.
     pub require_two_factor: bool,
@@ -473,7 +469,6 @@ impl Connect {
             }
         };
         let mut refreshed_at = db::unix_now();
-        let mut purged_at = 0;
         loop {
             let poked = tokio::select! {
                 () = self.poke.notified() => true,
@@ -489,10 +484,6 @@ impl Connect {
             // the time could not reach yet.
             self.sweep_relay();
             self.expire_requests(now).await;
-            if now - purged_at >= PURGE_SECS {
-                purged_at = now;
-                self.purge(now).await;
-            }
         }
     }
 
@@ -620,24 +611,6 @@ impl Connect {
             if let Err(err) = audit::record(&self.pool, &record, now).await {
                 tracing::warn!(error = %err, "cannot write the audit log");
             }
-        }
-    }
-
-    async fn purge(&self, now: i64) {
-        let events = devices::purge_events(&self.pool, now - devices::EVENT_RETENTION_SECS).await;
-        let records = audit::purge(&self.pool, now - self.config.audit_retention_secs).await;
-        match (events, records) {
-            (Ok(events), Ok(records)) if events + records > 0 => {
-                tracing::debug!(
-                    events,
-                    records,
-                    "purged old device events and audit records"
-                );
-            }
-            (Err(err), _) | (_, Err(err)) => {
-                tracing::warn!(error = %err, "cannot purge old device events and audit records");
-            }
-            _ => {}
         }
     }
 }

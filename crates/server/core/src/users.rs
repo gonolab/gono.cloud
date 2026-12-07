@@ -379,11 +379,19 @@ async fn keep_an_admin(tx: &mut db::Tx, username: &Username) -> Result<()> {
     }
 }
 
-/// Deletes an account. App passwords, sessions, file metadata, locks and devices go with it
-/// through `ON DELETE CASCADE`; the storage directories are left to the caller. Revoked keys
-/// stay in `revoked_keys`, and the name of an account that registered devices is retired: it
-/// is never given to another account (protocol 9.1). The last enabled admin cannot be deleted.
-pub async fn delete(pool: &Pool, username: &Username) -> Result<User> {
+/// Deletes an account. App passwords, sessions, file metadata, locks, devices and
+/// entitlements go with it through `ON DELETE CASCADE`; the storage directories are left to the
+/// caller. Revoked keys stay in `revoked_keys`, and the name of an account that registered
+/// devices is retired: it is never given to another account (protocol 9.1). Its audit records
+/// and orders stay until their own retention ends ([`audit::RETENTION_SECS`],
+/// [`crate::orders::RETENTION_SECS`]); `account.deleted`, by `actor`, records the username
+/// they belonged to. The last enabled admin cannot be deleted.
+pub async fn delete(
+    pool: &Pool,
+    username: &Username,
+    actor: Actor,
+    client_ip: Option<std::net::IpAddr>,
+) -> Result<User> {
     let mut tx = db::begin_immediate(pool).await?;
     keep_an_admin(&mut tx, username).await?;
     let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE username = ?");
@@ -416,6 +424,17 @@ pub async fn delete(pool: &Pool, username: &Username) -> Result<User> {
         .bind(user.id)
         .execute(&mut *tx)
         .await?;
+    audit::record_in(
+        &mut tx,
+        &Record::new(user.id, "account.deleted", actor)
+            .client_ip(client_ip)
+            .details(serde_json::json!({
+                "username": user.username.as_str(),
+                "via": user.created_via.as_str(),
+            })),
+        db::unix_now(),
+    )
+    .await?;
     tx.commit().await?;
     Ok(user)
 }
@@ -908,11 +927,28 @@ pub async fn rename(
     Ok(Renamed::Done)
 }
 
-/// Asks for the deletion of account `user_id`, which has no web login password: it is
-/// disabled at once (its mini program sessions end, its devices are refused; app passwords
-/// stay) and deleted [`DELETION_DELAY_SECS`] from `now` unless the request is undone. Records
-/// `account.deletion_requested` by `actor`. Returns when it will be deleted, or `None` if the
-/// account has a password, waits already or is an admin (nothing changed).
+/// The accounts that may ask for their own deletion ([`request_deletion`]), as an SQL condition
+/// on `users`: no admin, and made by a sign-up, or without a web login password. An account
+/// that an admin or the operator made for someone, with a password, is deleted by them. The
+/// mini program's `can_delete` (`crate::wechat::Account`) follows the same rule.
+const SELF_DELETABLE: &str =
+    "is_admin = 0 AND (password_hash IS NULL OR created_via NOT IN ('admin', 'cli'))";
+
+/// Whether account `user_id` may ask for its own deletion ([`request_deletion`]).
+pub async fn may_delete_itself(pool: &Pool, user_id: i64) -> Result<bool> {
+    let sql = format!("SELECT 1 FROM users WHERE id = ? AND {SELF_DELETABLE}");
+    let row: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Asks for the deletion of account `user_id`, which may delete itself ([`may_delete_itself`]):
+/// it is disabled at once (its browser and mini program sessions end, its devices are refused;
+/// app passwords stay) and deleted [`DELETION_DELAY_SECS`] from `now` unless the request is
+/// undone. Records `account.deletion_requested` by `actor`. Returns when it will be deleted, or
+/// `None` if the account may not delete itself or waits already (nothing changed).
 pub async fn request_deletion(
     pool: &Pool,
     user_id: i64,
@@ -922,16 +958,17 @@ pub async fn request_deletion(
 ) -> Result<Option<i64>> {
     let mut tx = db::begin_immediate(pool).await?;
     let until = now.saturating_add(DELETION_DELAY_SECS);
-    let asked = sqlx::query(
+    let sql = format!(
         "UPDATE users SET enabled = 0, deleting_at = ?, updated_at = ? WHERE id = ? \
-         AND password_hash IS NULL AND deleting_at IS NULL AND is_admin = 0",
-    )
-    .bind(until)
-    .bind(now)
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
+         AND deleting_at IS NULL AND {SELF_DELETABLE}"
+    );
+    let asked = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(until)
+        .bind(now)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
         == 1;
     if !asked {
         return Ok(None);

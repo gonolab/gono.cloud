@@ -871,7 +871,13 @@ async fn signed_in(
         }
         Ok(SignedIn::DeletionPending { user_id, until }) => {
             tracing::info!(%client, provider = provider.as_str(), "third-party sign-in of an account waiting for its deletion");
-            return crate::signup::deletion_pending(state, headers, user_id, until);
+            return crate::signup::deletion_pending(
+                state,
+                headers,
+                user_id,
+                until,
+                crate::signup::SignedInWith::Identity,
+            );
         }
         Ok(SignedIn::Disabled) => {
             tracing::info!(%client, provider = provider.as_str(), "third-party sign-in of an account that cannot sign in");

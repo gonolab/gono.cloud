@@ -170,9 +170,13 @@
     <section class="panel danger" id="delete"><div class="panel-body">
       <h2>{{ chrome.t.account_delete_title }}</h2>
       <p class="muted small">{{ chrome.t.delete_note }}</p>
-      {%- if confirm.confirmed %}
+      {%- if !confirm.needs_sign_in() %}
       <form method="post" action="/account/delete">
         <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <input type="text" name="username" value="{{ frame.username }}" autocomplete="username" hidden>
+        {%- if confirm.ask_password() %}
+        <label class="field" for="delete-password"><span>{{ chrome.t.tf_password }}</span><input id="delete-password" type="password" name="password" autocomplete="current-password" required></label>
+        {%- endif %}
         <label class="field" for="delete-confirm"><span>{{ chrome.t.delete_confirm_name }}</span><input id="delete-confirm" type="text" name="confirm" autocapitalize="none" spellcheck="false" autocomplete="off" required></label>
         <button class="btn danger block" type="submit">{{ chrome.t.delete_button }}</button>
       </form>

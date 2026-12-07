@@ -330,5 +330,8 @@ is refused, and so is the token with any byte of either part changed.
 | `entitlements` | One row per account and product: account ID, plan, `paid_until`, seats |
 | `entitlement_grants` | The grants, append-only |
 | `licences` | Each device's latest token: when it took its seat, when the token was issued and expires. Deleted when the device is signed out, revoked or moves to another product |
+| `orders` | What the account bought: product, plan, payment channel and the channel's transaction id, amount and currency, status (`pending`, `paid`, `refunded`, `closed`). Nothing places orders yet; payments will, and a paid order's grant names it (`source` `order`) |
 
-Deleting an account deletes its entitlements, grants and licences.
+Deleting an account deletes its entitlements, grants and licences. Its orders stay three years
+after their last change, as transaction records must, and its audit records 180 days
+(`docs/deployment.md`, "Deleted accounts").

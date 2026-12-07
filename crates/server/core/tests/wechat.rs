@@ -212,7 +212,7 @@ async fn a_ticket_binds_the_openid_of_a_signup_token() {
     assert_eq!(account.display_name, "alice Example");
     assert!(account.services.webdav && !account.services.s3);
     assert_eq!(account.bound_at, NOW + 5);
-    assert!(account.has_password && !account.can_change_username);
+    assert!(account.has_password && !account.can_change_username && !account.can_delete);
     let bound = identity(&pool, alice, APP).await.unwrap();
     assert_eq!(
         (
@@ -750,8 +750,10 @@ async fn sessions_end_with_unbinding_disabling_and_deleting() {
     assert_eq!(count(&pool, "wechat_bind_tickets", alice).await, 1);
 
     // Deleting an account removes its identity, tickets and sessions.
-    users::delete(&pool, &username).await.unwrap();
-    users::delete(&pool, &Username::new("alice").unwrap())
+    users::delete(&pool, &username, Actor::Cli, None)
+        .await
+        .unwrap();
+    users::delete(&pool, &Username::new("alice").unwrap(), Actor::Cli, None)
         .await
         .unwrap();
     for table in ["external_identities", "wechat_bind_tickets"] {

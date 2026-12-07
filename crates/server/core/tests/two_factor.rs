@@ -212,7 +212,9 @@ async fn sign_ins_continue_with_the_account_of_their_id() {
         .unwrap();
     assert_eq!(account.username.as_str(), "alice");
     let name = Username::new("alice").unwrap();
-    users::delete(&pool, &name).await.unwrap();
+    users::delete(&pool, &name, gono_server_core::audit::Actor::Cli, None)
+        .await
+        .unwrap();
     assert!(
         two_factor::sign_in_account(&pool, alice)
             .await

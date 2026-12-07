@@ -37,10 +37,15 @@ trusted_proxies = ["127.0.0.1", "::1"]
 #   files/<user id>/    each user's files
 #   uploads/<user id>/  chunked uploads in progress
 #   tmp/                partial uploads, emptied at startup
-#   deleted/            files of deleted users
+#   deleted/            files of deleted users, erased after deleted_retention_days
 # File names are stored in Unicode NFC; names in other forms are hidden until `rescan`.
 # Required.
 data_dir = "data"
+
+# Days the files of a deleted account wait in deleted/ before the server erases them: 0 to 3650,
+# 0 erases them at the next cleanup pass. An account that asks for its own deletion waits 7 days
+# before that. Default: 7.
+# deleted_retention_days = 7
 
 [db]
 # The database with accounts and file metadata: "sqlite" (built in) or "mysql" (MySQL 5.7.44 or

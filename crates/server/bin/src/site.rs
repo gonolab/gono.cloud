@@ -455,6 +455,16 @@ pub async fn login(
             &next,
             (None, Some(t.wrong_password)),
         ),
+        Verified::DeletionPending { user_id, until } => {
+            tracing::info!(%client, user = %user, "password sign-in of an account waiting for its deletion");
+            crate::signup::deletion_pending(
+                &state,
+                &headers,
+                user_id,
+                until,
+                crate::signup::SignedInWith::Password,
+            )
+        }
         Verified::RateLimited(wait) => web::too_many_attempts(Chrome::for_request(&headers), wait),
         Verified::Unavailable => web::unavailable(Chrome::for_request(&headers)),
     }

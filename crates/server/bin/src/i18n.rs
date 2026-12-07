@@ -674,7 +674,7 @@ texts! {
     restore_expired: "The page to undo the deletion is valid for 10 minutes. Sign in again.", "撤销注销的页面只在 10 分钟内有效，请重新登录。";
     notice_restored: "The deletion was undone.", "已撤销注销。";
     account_delete_title: "Delete this account", "注销账号";
-    delete_note: "The account is disabled at once: its sessions end and its devices lose remote access. For 7 days a sign-in with one of its ways to sign in can undo it; then the account, its files and its devices are deleted for good.", "账号会马上停用：会话结束，设备不能再远程连接。7 天内用它的登录方式登录可以撤销；7 天后账号、它的文件和设备记录都会被删除，不能恢复。";
+    delete_note: "The account is disabled at once: its sessions end and its devices lose remote access. For 7 days, signing in again undoes it. Then the account and its devices are deleted, and its files soon after. Only what the law asks to keep stays, for as long as it asks: security logs for 6 months, orders for 3 years.", "账号会马上停用：会话结束，设备不能再远程连接。7 天内重新登录可以撤销；之后账号和设备记录会被删除，文件随后清除。只有法律要求保存的记录会按规定期限保留：安全日志 6 个月，订单 3 年。";
     delete_confirm_name: "Type the username to confirm", "输入用户名确认";
     delete_button: "Delete account", "确认注销";
     err_delete_name: "That is not this account's username.", "用户名不对。";
@@ -978,7 +978,7 @@ texts! {
     a_enabled: "Enabled", "已启用";
     a_disabled: "Disabled", "已停用";
     a_manage: "Manage", "管理";
-    a_deleted_notice: "The user was deleted. Their files were moved to deleted/.", "用户已删除，其文件已移到 deleted/。";
+    a_deleted_notice: "The user was deleted. Their files were moved to deleted/, which keeps them for storage.deleted_retention_days.", "用户已删除，其文件已移到 deleted/，按 storage.deleted_retention_days 保留。";
     a_new_user_sub: "The user signs in to the web pages and Login Flow with this password; devices get their own app passwords.", "用户用这个密码登录网页和 Login Flow；设备会得到各自的 app password。";
     a_username_hint: "Lowercase letters, digits, “.”, “_”, “-” and “@”. Part of every WebDAV URL.", "小写字母、数字、“.”、“_”、“-” 和 “@”。会出现在所有 WebDAV 地址中。";
     a_optional: "Optional.", "可选。";
@@ -1025,7 +1025,7 @@ texts! {
     a_repeat: "Repeat", "再次输入";
     a_set_password: "Set password", "设置密码";
     a_delete_user: "Delete user", "删除用户";
-    a_delete_user_note: "Removes the account, its app passwords and metadata. Files are moved to deleted/, not erased.", "删除账号、它的 app password 和元数据。文件会移到 deleted/，不会被擦除。";
+    a_delete_user_note: "Removes the account, its app passwords and metadata. Files are moved to deleted/ and erased after storage.deleted_retention_days (7 by default).", "删除账号、它的 app password 和元数据。文件会移到 deleted/，storage.deleted_retention_days（默认 7 天）后清除。";
     a_cannot_delete_self: "You cannot delete the account you are signed in with.", "不能删除你当前登录的账号。";
     a_cannot_disable_self: "You cannot disable the account you are signed in with.", "不能停用你当前登录的账号。";
     a_cannot_demote_self: "You cannot demote the account you are signed in with.", "不能取消你当前登录账号的管理员身份。";
@@ -1050,7 +1050,7 @@ texts! {
     a_delete_undone: "This cannot be undone from the admin UI.", "在管理界面中无法撤销。";
     a_delete_effect_one: "The account, its app password and its browser sessions are removed; its devices are signed out.", "账号、它的 1 个 app password 和浏览器会话都会被删除，设备会退出登录。";
     a_delete_effect: "The account, its {} app passwords and its browser sessions are removed; its devices are signed out.", "账号、它的 {} 个 app password 和浏览器会话都会被删除，设备会退出登录。";
-    a_delete_files: "Its files are moved to deleted/ in the data directory; nothing is erased.", "它的文件会移到数据目录的 deleted/ 中，不会被擦除。";
+    a_delete_files: "Its files are moved to deleted/ in the data directory and erased after storage.deleted_retention_days (7 by default).", "它的文件会移到数据目录的 deleted/ 中，storage.deleted_retention_days（默认 7 天）后清除。";
     a_new_app_password_crumb: "New app password", "新建 app password";
     a_nothing_to_show: "Nothing to show", "没有可显示的内容";
     a_nothing_to_show_lead: "A new app password is shown only once, right after it was created. Create another one if it was not written down.", "新的 app password 只在创建后显示一次。如果没有记下，请再创建一个。";

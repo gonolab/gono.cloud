@@ -179,7 +179,8 @@ impl DataLayout {
         self.check_same_file_system(&[files, uploads, self.tmp_dir()])
     }
 
-    /// Moves the directories of a deleted account to `deleted/<id>-<username>-<unix time>/`.
+    /// Moves the directories of a deleted account to `deleted/<id>-<username>-<unix time>/`,
+    /// where they wait for [`DataLayout::purge_deleted`].
     ///
     /// Returns the new location, or `None` if the account had no directories.
     pub fn retire_user(&self, user_id: i64, username: &str, now: i64) -> Result<Option<PathBuf>> {
@@ -199,6 +200,37 @@ impl DataLayout {
             }
         }
         Ok(Some(target))
+    }
+
+    /// Removes the trees of deleted accounts that [`DataLayout::retire_user`] moved to
+    /// `deleted/` `retention_secs` before `now` or earlier, as the time in their names says.
+    /// Entries named otherwise are left alone. Returns the trees removed.
+    pub fn purge_deleted(&self, now: i64, retention_secs: i64) -> Result<Vec<PathBuf>> {
+        let root = self.deleted_root();
+        let entries = match fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(io_error(&root, err)),
+        };
+        let cutoff = now.saturating_sub(retention_secs);
+        let mut removed = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| io_error(&root, err))?;
+            let Some(deleted_at) = entry.file_name().to_str().and_then(deleted_at) else {
+                continue;
+            };
+            // Never follows a link: only real directories are removed.
+            let is_dir = entry
+                .file_type()
+                .map_err(|err| io_error(&entry.path(), err))?
+                .is_dir();
+            if is_dir && deleted_at <= cutoff {
+                let path = entry.path();
+                fs::remove_dir_all(&path).map_err(|err| io_error(&path, err))?;
+                removed.push(path);
+            }
+        }
+        Ok(removed)
     }
 
     /// Whether the file system of the data directory treats names that differ only in case
@@ -332,6 +364,18 @@ pub fn upload_session_dir_name(upload_id: &str) -> String {
         .collect()
 }
 
+/// When the account of a tree in `deleted/` was deleted: the UNIX time that ends the name
+/// [`DataLayout::retire_user`] gives it, `<id>-<username>-<unix time>`.
+fn deleted_at(name: &str) -> Option<i64> {
+    let (rest, time) = name.rsplit_once('-')?;
+    let (id, username) = rest.split_once('-')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(id) || username.is_empty() || !digits(time) {
+        return None;
+    }
+    time.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +502,43 @@ mod tests {
         assert!(!layout.user_files(3).exists());
         layout.create_user(3).expect("the id is free again");
         assert_eq!(layout.retire_user(9, "nobody", 1).unwrap(), None);
+    }
+
+    #[test]
+    fn deleted_trees_are_purged_after_the_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = DataLayout::new(dir.path());
+        layout.create().unwrap();
+        for (id, at) in [(3, 1000), (4, 1500)] {
+            layout.create_user(id).unwrap();
+            fs::write(layout.user_files(id).join("old.txt"), b"old").unwrap();
+            layout.retire_user(id, "a-b", at).unwrap().unwrap();
+        }
+        // Not made by `retire_user`: left alone.
+        let foreign = layout.deleted_root().join("backup-1000");
+        fs::create_dir(&foreign).unwrap();
+        fs::write(layout.deleted_root().join("5-carol-1000"), b"a file").unwrap();
+
+        assert!(layout.purge_deleted(1099, 100).unwrap().is_empty());
+        assert_eq!(
+            layout.purge_deleted(1100, 100).unwrap(),
+            [layout.deleted_root().join("3-a-b-1000")]
+        );
+        assert!(layout.deleted_root().join("4-a-b-1500").is_dir());
+        assert!(foreign.is_dir());
+        assert!(layout.deleted_root().join("5-carol-1000").is_file());
+        assert_eq!(layout.purge_deleted(1600, 100).unwrap().len(), 1);
+        assert!(!layout.deleted_root().join("4-a-b-1500").exists());
+    }
+
+    #[test]
+    fn deleted_tree_names_carry_their_time() {
+        assert_eq!(deleted_at("3-bob-1700"), Some(1700));
+        assert_eq!(deleted_at("12-a-b-c-5"), Some(5));
+        for name in [
+            "bob-1700", "3--1700", "3-bob-", "x-bob-1", "3-bob-1x", "3-bob",
+        ] {
+            assert_eq!(deleted_at(name), None, "{name}");
+        }
     }
 }

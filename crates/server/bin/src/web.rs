@@ -328,6 +328,15 @@ pub enum Verified {
     Ok(User),
     /// Unknown account, wrong password or disabled account.
     Invalid,
+    /// The password is right, and the account waits for the deletion it asked for until
+    /// `until` (UNIX seconds): only the sign-in page offers to undo it
+    /// ([`crate::signup::deletion_pending`]); elsewhere it is [`Verified::Invalid`].
+    DeletionPending {
+        /// The account.
+        user_id: i64,
+        /// When it will be deleted.
+        until: i64,
+    },
     /// Too many failures from this client; retry after the given time.
     RateLimited(Duration),
     /// The password could not be checked because the database failed.
@@ -1112,6 +1121,16 @@ impl Web {
             .unwrap_or(false);
         match account {
             Some((user, _)) if verified && has_password && user.enabled => Verified::Ok(user),
+            Some((user, _))
+                if verified
+                    && has_password
+                    && user.deleting_at.is_some_and(|until| until > db::unix_now()) =>
+            {
+                Verified::DeletionPending {
+                    user_id: user.id,
+                    until: user.deleting_at.unwrap_or_default(),
+                }
+            }
             _ => {
                 self.limiter.record_failure(client);
                 tracing::info!(%client, user = %username.trim(), "rejected web sign-in");
@@ -1269,7 +1288,7 @@ impl Web {
                 Started::SecondStep(cookie) => SignIn::SecondStep(cookie),
                 Started::Unavailable => SignIn::Unavailable,
             },
-            Verified::Invalid => SignIn::Invalid,
+            Verified::Invalid | Verified::DeletionPending { .. } => SignIn::Invalid,
             Verified::RateLimited(wait) => SignIn::RateLimited(wait),
             Verified::Unavailable => SignIn::Unavailable,
         }

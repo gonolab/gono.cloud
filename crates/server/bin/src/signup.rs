@@ -16,10 +16,12 @@
 //! - **The terms box** shows only when `[sign_in] terms_url` is set, and must be ticked then.
 //! - **Limits.** A client network signs up [`users::SIGNUPS_PER_NET_PER_DAY`] accounts a day at
 //!   most, and the server [`users::SIGNUPS_PER_DAY`].
-//! - **Undoing a deletion.** A sign-in with a bound identity of an account that waits for its
-//!   deletion opens no session: it leads to one page, which says when the account goes and
-//!   offers to undo it. The page's form is bound to the browser by the [`RESTORE_COOKIE`] (in
-//!   memory for 10 minutes), so only the browser that just signed in can undo it.
+//! - **Undoing a deletion.** A sign-in of an account that waits for its deletion, with a bound
+//!   identity or with its web login password, opens no session: it leads to one page, which
+//!   says when the account goes and offers to undo it. The page's form is bound to the browser
+//!   by the [`RESTORE_COOKIE`] (in memory for 10 minutes), so only the browser that just signed
+//!   in can undo it. Undoing it signs in as that sign-in would have: after a password, an
+//!   account with two-step verification still gives its second step.
 
 use std::{
     collections::HashMap,
@@ -69,28 +71,51 @@ const RESTORE_TTL_SECS: i64 = 10 * 60;
 /// Accounts waiting to be restored at most.
 const MAX_RESTORES: usize = 1000;
 
+/// How the account that waits for its deletion just signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignedInWith {
+    /// A bound third-party identity, which asks for no second step.
+    Identity,
+    /// The web login password, after which two-step verification asks for its second step.
+    Password,
+}
+
+/// A sign-in waiting on the page that undoes its account's deletion.
+#[derive(Debug, Clone, Copy)]
+struct Restore {
+    user_id: i64,
+    with: SignedInWith,
+    until: i64,
+}
+
 /// The accounts that signed in during their cooling-off period, by the digest of the browser's
-/// [`RESTORE_COOKIE`]: the account and until when.
+/// [`RESTORE_COOKIE`].
 #[derive(Debug, Default)]
-pub struct Restores(Mutex<HashMap<[u8; 32], (i64, i64)>>);
+pub struct Restores(Mutex<HashMap<[u8; 32], Restore>>);
 
 impl Restores {
-    fn put(&self, token: &str, user_id: i64, now: i64) {
+    fn put(&self, token: &str, user_id: i64, with: SignedInWith, now: i64) {
         let mut restores = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        restores.retain(|_, (_, until)| *until > now);
+        restores.retain(|_, restore| restore.until > now);
         if restores.len() >= MAX_RESTORES {
             restores.clear();
         }
-        restores.insert(secret::digest(token), (user_id, now + RESTORE_TTL_SECS));
+        restores.insert(
+            secret::digest(token),
+            Restore {
+                user_id,
+                with,
+                until: now + RESTORE_TTL_SECS,
+            },
+        );
     }
 
-    fn take(&self, token: &str, now: i64) -> Option<i64> {
+    fn take(&self, token: &str, now: i64) -> Option<Restore> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&secret::digest(token))
-            .filter(|(_, until)| *until > now)
-            .map(|(user_id, _)| user_id)
+            .filter(|restore| restore.until > now)
     }
 }
 
@@ -321,17 +346,18 @@ pub async fn signup(
     )
 }
 
-/// The page of a sign-in of account `user_id`, which waits for its deletion `until`: when it
-/// goes, and the form that undoes it, bound to this browser.
+/// The page of a sign-in of account `user_id` `with` an identity or its password, which waits
+/// for its deletion `until`: when it goes, and the form that undoes it, bound to this browser.
 pub fn deletion_pending(
     state: &AppState,
     headers: &HeaderMap,
     user_id: i64,
     until: i64,
+    with: SignedInWith,
 ) -> Response {
     let token = secret::random_token(43).expose_secret().to_owned();
     let now = db::unix_now();
-    state.restores.put(&token, user_id, now);
+    state.restores.put(&token, user_id, with, now);
     let (csrf, csrf_cookie) = state.web.login_csrf(headers);
     let chrome = Chrome::for_request(headers);
     let t = chrome.t;
@@ -368,10 +394,10 @@ pub async fn restore(
         return site::blocked(&headers, |t| t.form_expired_sign_in);
     }
     let now = db::unix_now();
-    let user_id = web::cookie(&headers, &state.web.cookie_name(RESTORE_COOKIE))
+    let restore = web::cookie(&headers, &state.web.cookie_name(RESTORE_COOKIE))
         .and_then(|token| state.restores.take(&token, now));
     let chrome = Chrome::for_request(&headers);
-    let Some(user_id) = user_id else {
+    let Some(Restore { user_id, with, .. }) = restore else {
         let t = chrome.t;
         let mut page = Message::new(
             chrome,
@@ -405,11 +431,26 @@ pub async fn restore(
     if let Some(connect) = &state.connect {
         connect.poke();
     }
-    let Some(session) = state.web.open_session(client, &user).await else {
+    let next = format!("{}?done=restored", crate::files::account::OVERVIEW);
+    let session = match with {
+        SignedInWith::Identity => state.web.open_session(client, &user).await,
+        // A password alone signs in only without two-step verification.
+        SignedInWith::Password => match state.web.start_session(client, &user, &next).await {
+            web::Started::Session(token) => Some(token),
+            web::Started::SecondStep(cookie) => {
+                return web::see_other(
+                    web::TWO_STEP_PATH,
+                    &[cookie, state.web.removal_cookie(RESTORE_COOKIE)],
+                );
+            }
+            web::Started::Unavailable => None,
+        },
+    };
+    let Some(session) = session else {
         return web::unavailable(chrome);
     };
     web::see_other(
-        &format!("{}?done=restored", crate::files::account::OVERVIEW),
+        &next,
         &[
             state.web.session_cookie(&session),
             state.web.removal_cookie(RESTORE_COOKIE),

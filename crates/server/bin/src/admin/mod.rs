@@ -565,7 +565,8 @@ async fn login(
                 Some(error),
             )
         }
-        Verified::Invalid => {
+        // Admins never wait for a deletion: they cannot ask for one.
+        Verified::Invalid | Verified::DeletionPending { .. } => {
             let error = t.wrong_password;
             login_form(
                 &state,
@@ -685,9 +686,15 @@ async fn relay_view(
             None => key.short(),
         },
     };
+    // Records outlive their accounts (`audit::RETENTION_SECS`): a deleted one shows its id.
     let account_of = |user_id: Option<i64>| {
         user_id
-            .and_then(|id| usernames.get(&id).cloned())
+            .map(|id| {
+                usernames
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{id}"))
+            })
             .unwrap_or_default()
     };
 
@@ -2210,6 +2217,7 @@ async fn delete_confirmation(
 
 async fn delete_user(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(name): Path<String>,
     Form(form): Form<CsrfForm>,
@@ -2230,22 +2238,24 @@ async fn delete_user(
         return delete_confirmation(&state, &admin, &session, &user, None, StatusCode::CONFLICT)
             .await;
     }
-    let deleted = match users::delete(&state.db, &user.username).await {
-        Ok(deleted) => deleted,
-        Err(err @ CoreError::LastAdmin(_)) => {
-            let error = Some(core_message(session.chrome.t, &err));
-            return delete_confirmation(
-                &state,
-                &admin,
-                &session,
-                &user,
-                error,
-                StatusCode::CONFLICT,
-            )
-            .await;
-        }
-        Err(err) => return internal_error(&session.chrome, &err),
-    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let deleted =
+        match users::delete(&state.db, &user.username, audit::Actor::Admin, Some(client)).await {
+            Ok(deleted) => deleted,
+            Err(err @ CoreError::LastAdmin(_)) => {
+                let error = Some(core_message(session.chrome.t, &err));
+                return delete_confirmation(
+                    &state,
+                    &admin,
+                    &session,
+                    &user,
+                    error,
+                    StatusCode::CONFLICT,
+                )
+                .await;
+            }
+            Err(err) => return internal_error(&session.chrome, &err),
+        };
     account_changed(&state, deleted.id);
     let layout = state.dav.fs().layout().clone();
     let retired = tokio::task::spawn_blocking(move || {

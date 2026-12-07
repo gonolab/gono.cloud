@@ -12,7 +12,7 @@
 //! | `POST /account/display-name` | Change the display name. |
 //! | `POST /account/password` | Change the web login password (needs the current one). The other browser sessions end; this one stays. |
 //! | `POST /account/username` | Change the username of an account made by a sign-up, until a device or app signed in to it (once a day). |
-//! | `POST /account/delete` | An account without a web login password asks for its deletion: disabled at once, deleted after 7 days unless a sign-in undoes it. |
+//! | `POST /account/delete` | An account made by a sign-up or without a web login password (no admin) asks for its deletion: disabled at once, deleted after 7 days unless a sign-in undoes it. |
 //! | `POST /account/password/set` | Set the first web login password of an account without one, after confirming it is you with one of its identities. The other browser sessions stay. |
 //! | `POST /account/email`, `POST /account/email/confirm`, `POST /account/email/remove` | Add, replace or remove the email address with a mailed code (see [`email`]). |
 //! | `GET`/`POST /account/identities/wechat/bind`, `GET`/`POST /account/identities/<provider>/unbind` | Show a QR code that binds WeChat for the mini program, or unbind an identity (see [`methods`]). |
@@ -425,7 +425,7 @@ struct OverviewPage {
     confirm: ConfirmView,
     /// The account may still change its username (made by a sign-up, no device or app yet).
     rename: bool,
-    /// The account deletes itself (it has no web login password and is no admin).
+    /// The account may ask for its deletion ([`users::may_delete_itself`]).
     deletable: bool,
 }
 
@@ -713,9 +713,13 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
                 Ok(rename) => rename,
                 Err(err) => return internal(visitor, "username", &err),
             };
+            let deletable = match users::may_delete_itself(&state.db, visitor.user.user_id).await {
+                Ok(deletable) => deletable,
+                Err(err) => return internal(visitor, "account deletion", &err),
+            };
             let page = OverviewPage {
                 rename,
-                deletable: !visitor.user.has_password && !visitor.user.is_admin,
+                deletable,
                 chrome,
                 frame,
                 services: service_lines(state, visitor),
@@ -944,7 +948,9 @@ async fn confirmation(
             state.web.confirm(&visitor.user);
             Confirmation::Confirmed
         }
-        Verified::Ok(_) | Verified::Invalid => Confirmation::Refused(t.err_current_password),
+        Verified::Ok(_) | Verified::Invalid | Verified::DeletionPending { .. } => {
+            Confirmation::Refused(t.err_current_password)
+        }
         Verified::RateLimited(wait) => Confirmation::Halt(Box::new(web::too_many_attempts(
             visitor.chrome(Nav::Account),
             wait,
@@ -1748,7 +1754,7 @@ pub async fn set_password(
         .await
     {
         Verified::Ok(user) if user.id == visitor.user.user_id => {}
-        Verified::Ok(_) | Verified::Invalid => {
+        Verified::Ok(_) | Verified::Invalid | Verified::DeletionPending { .. } => {
             return fail(t.err_current_password.to_owned()).await;
         }
         Verified::RateLimited(wait) => {
@@ -1837,11 +1843,16 @@ pub struct DeleteForm {
     csrf: String,
     #[serde(default)]
     confirm: String,
+    /// The web login password, when the account has one and the session is not confirmed.
+    #[serde(default)]
+    password: String,
 }
 
-/// `POST /account/delete`: an account without a web login password asks for its deletion
-/// (`plan/third-party-sign-in-design.md`, 4.6), after confirming it is you and typing its
-/// username. It is disabled at once and deleted after 7 days unless a sign-in undoes it.
+/// `POST /account/delete`: an account that may delete itself ([`users::may_delete_itself`]:
+/// made by a sign-up, or without a web login password, and no admin) asks for its deletion
+/// (`plan/third-party-sign-in-design.md`, 4.6), after confirming it is you ([`confirmation`]:
+/// its password, or a recent sign-in) and typing its username. It is disabled at once and
+/// deleted after 7 days unless a sign-in undoes it.
 pub async fn delete_account(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1854,10 +1865,17 @@ pub async fn delete_account(
         Err(response) => return *response,
     };
     let t = visitor.t();
-    if visitor.user.has_password || visitor.user.is_admin {
-        return Tab::Overview.back();
+    match users::may_delete_itself(&state.db, visitor.user.user_id).await {
+        Ok(true) => {}
+        Ok(false) => return Tab::Overview.back(),
+        Err(err) => return internal(&visitor, "account deletion", &err),
     }
-    if !state.web.is_confirmed(&visitor.user) {
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    if visitor.user.has_password {
+        if let Err(response) = confirm_you(&state, &visitor, client, form.password).await {
+            return *response;
+        }
+    } else if !state.web.is_confirmed(&visitor.user) {
         return show_error(
             &state,
             &visitor,
@@ -1875,7 +1893,6 @@ pub async fn delete_account(
         )
         .await;
     }
-    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     let now = db::unix_now();
     let until = match users::request_deletion(
         &state.db,

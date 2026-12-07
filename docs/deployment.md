@@ -331,7 +331,7 @@ user's directories, would belong to root and could no longer be written by the s
 | `user promote NAME`, `user demote NAME` | Grant or withdraw access to the admin UI. |
 | `user services NAME [--enable LIST] [--disable LIST]` | Show or switch the services of an account (see below). |
 | `user disable NAME`, `user enable NAME` | Block or allow signing in; disabling stops the user's app passwords too. |
-| `user delete NAME` | Delete the account; its files move to `data/deleted/`. The name of an account that registered devices for remote access cannot be given to a new account afterwards, and its revoked devices stay revoked. |
+| `user delete NAME` | Delete the account; its files move to `data/deleted/`, which erases them after `storage.deleted_retention_days` ("Deleted accounts" below). The name of an account that registered devices for remote access cannot be given to a new account afterwards, and its revoked devices stay revoked. |
 | `app-password add NAME --label LABEL [--scope ...] [--expires-in-days N]` | Create an app password, shown once. |
 | `app-password list NAME`, `app-password delete NAME ID` | List or revoke app passwords. |
 | `user reset-two-factor NAME` | Turn the user's two-step verification off (a lost phone without recovery codes). |
@@ -341,6 +341,33 @@ user's directories, would belong to root and could no longer be written by the s
 
 At least one enabled admin always remains: disabling, demoting or deleting the last one is
 refused. `gono-cloud <command> --help` explains every command and option.
+
+### Deleted accounts
+
+An administrator deletes an account with `user delete` or in the admin UI, at once. An account
+made by a sign-up (WeChat, Google, GitHub), with or without a web login password, and any
+account without one, may also ask for its own deletion on the account page or in the mini
+program, after confirming it is its user; admins and the accounts an admin or the CLI made with
+a password may not. Such an account is disabled at once; signing in within 7 days, with a bound
+identity or the password, leads to a page that undoes it; then the server deletes it as an
+administrator would. What goes and what stays:
+
+| What | When it goes |
+|---|---|
+| The account, its sessions, app passwords, identities, email address, devices, entitlements, licences and file metadata | With the account. |
+| Its files | Moved to `data/deleted/<id>-<username>-<time>/` with the account, erased after `storage.deleted_retention_days` (7 by default, at most 3650; 0 erases them at the next cleanup pass, within 10 minutes). |
+| Its audit records | 180 days after each was written, as for any account: network logs must be kept for six months (Cybersecurity Law of the PRC, art. 21). `account.deleted` records the username they belonged to and how the account was made. |
+| Its orders | Three years after their last change: transaction records must be kept that long (E-Commerce Law of the PRC, art. 31). |
+| Its username | Never given to another account if it registered devices for remote access, free otherwise. Revoked device keys stay revoked. |
+
+```toml
+[storage]
+data_dir = "/var/lib/gono-cloud/data"
+deleted_retention_days = 7
+```
+
+Backups made before keep what they held until they expire themselves, and the journal and the
+reverse proxy keep their logs for as long as they are set to ("Logs").
 
 ### Two-step verification
 
@@ -773,10 +800,10 @@ What users see:
   every account. A network signs up 5 accounts a day at most, the server 200. With
   `[sign_in] terms_url`, the page links the terms and asks to accept them. The admin UI marks
   such accounts ("Self-service: Google") and lists them under "Self-service"; administrators get
-  no notice. An account without a password deletes itself on the account page: it is disabled at
-  once, a sign-in within 7 days undoes it, and then the server deletes it with its files and
-  devices as an administrator would. The admin UI shows the pending deletion and undoes it or
-  deletes at once.
+  no notice. Such an account deletes itself on the account page, with or without a password
+  ("Deleted accounts"): it is disabled at once, a sign-in within 7 days undoes it, and then the
+  server deletes it with its files and devices as an administrator would. The admin UI shows the
+  pending deletion and undoes it or deletes at once.
 
 ```toml
 [oauth.google]
@@ -1029,7 +1056,8 @@ protocol is [connect-protocol.md](connect-protocol.md), and
   A running server picks the revocation up within seconds: it closes the device's control
   channel and disconnects it from the relay.
 - **The audit log** records registrations, revocations, connection requests, pairings and the
-  sessions devices report, never what they send each other, for 180 days.
+  sessions devices report, never what they send each other, for 180 days, also after the
+  account is deleted ("Deleted accounts").
 - **The reverse proxy** forwards the WebSocket upgrade of `/gono/v1/ws`, as for `/push/ws`
   ([reverse-proxy.md](reverse-proxy.md#nginx)).
 
@@ -1101,6 +1129,11 @@ dependencies log only warnings and errors. For debugging, the `GONO_CLOUD_LOG` e
 variable replaces the whole filter, for example `GONO_CLOUD_LOG=info,sqlx=debug` (set it in a
 drop-in, see above). `logging.file` writes to a file instead of standard output; under systemd
 the file must be in a writable path.
+
+The request lines carry client addresses. Where network logs must be kept for six months
+(Cybersecurity Law of the PRC, art. 21), keep the journal (`MaxRetentionSec=` and
+`SystemMaxUse=` in `journald.conf`) and the reverse proxy's access logs that long, and not much
+longer; the server's audit log keeps its records for 180 days by itself.
 
 ## Upgrading
 
@@ -1188,7 +1221,8 @@ A complete backup consists of:
   if the server issues licences ("Licences" above);
 - the database, `/var/lib/gono-cloud/gono-cloud.db` (or the MySQL database): accounts, app
   passwords, file metadata (ids, ETags, favorites, locks) and the instance id;
-- the data directory, `/var/lib/gono-cloud/data/`: the users' files.
+- the data directory, `/var/lib/gono-cloud/data/`: the users' files, and in `deleted/` those of
+  deleted accounts until `storage.deleted_retention_days` ends ("Deleted accounts").
 
 ### The database
 
