@@ -1191,6 +1191,7 @@ sudo systemctl restart gono-cloud
   [sales.input-show]
   currency = "CNY"                           # the default
   terms_url = "https://example.com/terms"    # optional: the page links to it
+  utc_offset = "+08:00"                      # times in reminders; the default is UTC
 
   [sales.input-show.prices]
   month = "28.80"
@@ -1210,6 +1211,12 @@ sudo systemctl restart gono-cloud
   products are sold, and only with `[licence]`. Payment channels come with later releases:
   until one is configured, the page says that payment is not open and links to the redeem form.
   `/account/redeem` leads to that form too.
+- **Renewal reminders.** Five days before a subscription to a product on sale ends, its
+  account is told once per end: the products tab and the purchase page say so, and the server
+  mails the account's address (in Chinese and English, the end given in the sale's
+  `utc_offset`, with the link to the purchase page). The mail needs `[smtp]` and is sent by the
+  background cleanup, at most 100 messages every ten minutes; a message that cannot be sent is
+  tried again ten minutes later. Accounts without an address are told on their pages only.
 
 ## Logs
 

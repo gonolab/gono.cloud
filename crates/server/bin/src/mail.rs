@@ -276,6 +276,58 @@ pub fn identity_bound(
     }
 }
 
+/// The reminder that the subscription of `username` to `product` ends at `paid_until`
+/// ([`gono_server_core::sales::REMIND_SECS`] before it), with the link to its purchase page.
+/// The server keeps no language per account, so the message is in Chinese and in English; the
+/// end is given in `utc_offset` (seconds east of UTC, `[sales.<product>] utc_offset`).
+pub fn subscription_ending(
+    base_url: &Url,
+    username: &str,
+    product: &str,
+    paid_until: i64,
+    utc_offset: i64,
+) -> Composed {
+    let origin = origin(base_url);
+    let link = format!(
+        "{}/account/purchase/{product}",
+        base_url.as_str().trim_end_matches('/')
+    );
+    let part = |lang: Lang| {
+        let t = lang.t();
+        let name = gono_server_core::products::name(product, lang == Lang::Zh);
+        let end = local_time(lang, paid_until, utc_offset);
+        (
+            fill(t.mail_ending_subject, &[&name]),
+            fill(t.mail_ending_text, &[&name, username, &origin, &end, &link]),
+        )
+    };
+    let (zh_subject, zh_text) = part(Lang::Zh);
+    let (en_subject, en_text) = part(Lang::En);
+    Composed {
+        subject: format!("{zh_subject} / {en_subject}"),
+        text: format!("{zh_text}\n----\n\n{en_text}"),
+    }
+}
+
+/// `secs` as a date and time `utc_offset` seconds east of UTC, which it names.
+fn local_time(lang: Lang, secs: i64, utc_offset: i64) -> String {
+    let (y, mo, d, h, mi, _) = crate::files::view::civil(secs + utc_offset);
+    let zone = if utc_offset == 0 {
+        "UTC".to_owned()
+    } else {
+        let sign = if utc_offset < 0 { '-' } else { '+' };
+        let abs = utc_offset.abs();
+        format!("UTC{sign}{:02}:{:02}", abs / 3600, abs % 3600 / 60)
+    };
+    match lang {
+        Lang::En => {
+            let month = crate::files::view::MONTHS[(mo - 1) as usize];
+            format!("{month} {d}, {y}, {h:02}:{mi:02} ({zone})")
+        }
+        Lang::Zh => format!("{y}年{mo}月{d}日 {h:02}:{mi:02}（{zone}）"),
+    }
+}
+
 /// Sends `message` to `to` on a task of its own, so that the request does not wait for the mail
 /// server (and its time does not depend on whether a message was sent at all). Failures are
 /// logged with `what`.
@@ -566,5 +618,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_reminder_is_in_both_languages_at_the_sales_offset() {
+        let base_url = Url::parse("https://cloud.example.com/").unwrap();
+        // 2027-02-28 16:30 UTC, 2027-03-01 00:30 in Beijing.
+        let ends = 1_803_832_200;
+        let mail = subscription_ending(&base_url, "alice", "input-show", ends, 8 * 3600);
+        assert_eq!(
+            mail.subject,
+            "Gono Cloud：Input Show 订阅即将到期 / Input Show subscription ends soon"
+        );
+        for part in [
+            "账号 alice，https://cloud.example.com",
+            "2027年3月1日 00:30（UTC+08:00） 到期",
+            "account alice at https://cloud.example.com",
+            "Mar 1, 2027, 00:30 (UTC+08:00)",
+            "https://cloud.example.com/account/purchase/input-show",
+        ] {
+            assert!(mail.text.contains(part), "{part} in {}", mail.text);
+        }
+        let utc = subscription_ending(&base_url, "alice", "input-show", ends, 0);
+        assert!(
+            utc.text.contains("Feb 28, 2027, 16:30 (UTC)"),
+            "{}",
+            utc.text
+        );
+        let west = subscription_ending(&base_url, "alice", "input-show", ends, -(5 * 3600 + 1800));
+        assert!(west.text.contains("11:00 (UTC-05:30)"), "{}", west.text);
     }
 }

@@ -9,6 +9,10 @@
 //!   plan, for good, after a lapse too ([`crate::orders::fulfil`], table `price_locks`); a lock
 //!   is never changed afterwards. A lock in another currency than the product's (the
 //!   configuration changed) counts for nothing.
+//! - **Reminders.** An account is told [`REMIND_SECS`] before its subscription of a product on
+//!   sale ends, once per end: [`due_reminders`] finds the entitlements to tell, [`reminded`]
+//!   records that the end was told (`entitlements.reminded_until`). A grant moves the end, and
+//!   the new end is told in its turn.
 
 use sqlx::FromRow;
 
@@ -19,6 +23,100 @@ use crate::{
     error::{Error, Result},
     orders::Order,
 };
+
+/// How long before its paid-up date an account is reminded that a subscription ends: 5 days,
+/// as China's rules on automatic renewal ask before each renewal.
+pub const REMIND_SECS: i64 = 5 * 86_400;
+
+/// Whether an entitlement paid until `paid_until` ends within [`REMIND_SECS`] after `now`,
+/// and has not ended.
+pub fn ends_soon(paid_until: i64, now: i64) -> bool {
+    now < paid_until && paid_until <= now + REMIND_SECS
+}
+
+/// An entitlement whose end is near, to remind its account of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// The account.
+    pub user_id: i64,
+    /// Its username.
+    pub username: String,
+    /// Its email address, if it has one.
+    pub email: Option<String>,
+    /// The product.
+    pub product: String,
+    /// The end to tell of.
+    pub paid_until: i64,
+}
+
+#[derive(FromRow)]
+struct DueRow {
+    user_id: i64,
+    username: db::Text,
+    email: Option<db::Text>,
+    product: db::Text,
+    paid_until: i64,
+}
+
+/// The entitlements to `products` that end soon ([`ends_soon`]) and whose account is enabled
+/// and was not reminded of that end: at most `limit`, the soonest first.
+pub async fn due_reminders(
+    pool: &Pool,
+    products: &[&str],
+    now: i64,
+    limit: i64,
+) -> Result<Vec<Due>> {
+    if products.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; products.len()].join(", ");
+    let sql = format!(
+        "SELECT e.user_id, u.username, u.email, e.product, e.paid_until \
+         FROM entitlements e JOIN users u ON u.id = e.user_id \
+         WHERE e.product IN ({marks}) AND e.paid_until > ? AND e.paid_until <= ? \
+         AND u.enabled = 1 AND (e.reminded_until IS NULL OR e.reminded_until <> e.paid_until) \
+         ORDER BY e.paid_until, e.user_id LIMIT ?"
+    );
+    let mut query = sqlx::query_as::<_, DueRow>(sqlx::AssertSqlSafe(sql));
+    for product in products {
+        query = query.bind(*product);
+    }
+    let rows = query
+        .bind(now)
+        .bind(now + REMIND_SECS)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Due {
+            user_id: row.user_id,
+            username: row.username.0,
+            email: row.email.map(|email| email.0),
+            product: row.product.0,
+            paid_until: row.paid_until,
+        })
+        .collect())
+}
+
+/// Records that `due`'s account was told of its end. Returns `false` if the end moved
+/// meanwhile (a grant): the new end is told in its turn.
+pub async fn reminded(pool: &Pool, due: &Due) -> Result<bool> {
+    let mut tx = db::begin_immediate(pool).await?;
+    let changed = sqlx::query(
+        "UPDATE entitlements SET reminded_until = paid_until \
+         WHERE user_id = ? AND product = ? AND paid_until = ?",
+    )
+    .bind(due.user_id)
+    .bind(due.product.as_str())
+    .bind(due.paid_until)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    tx.commit().await?;
+    Ok(changed)
+}
 
 /// What an account pays for a plan now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +293,7 @@ mod tests {
                 year: Some(9880),
             }),
             terms_url: None,
+            utc_offset: 0,
         }
     }
 

@@ -29,7 +29,7 @@ use crate::{
     app::{self, AppState},
     auth::Authenticator,
     files::Files,
-    janitor::Janitor,
+    janitor::{Janitor, Reminders},
     logging::{self, Destination},
     mail::{Mailer, SmtpMailer},
     oauth::OAuth,
@@ -349,6 +349,16 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         s3: s3.as_ref().map(|(state, _)| state.clone()),
         layout: dav.fs().layout().clone(),
         deleted_retention_secs: config.storage.deleted_retention_secs(),
+        // The reminders link to the purchase page, which needs licences; they carry no code,
+        // so they do not wait for two_factor.key_file like the other mail.
+        reminders: mailer
+            .as_ref()
+            .filter(|_| licences.is_some() && !config.sales.is_empty())
+            .map(|(_, mailer)| Reminders {
+                mailer: mailer.clone(),
+                base_url: config.server.base_url.clone(),
+                sales: Arc::new(config.sales.clone()),
+            }),
     }
     .spawn();
     let auth = Arc::new(Authenticator::new(

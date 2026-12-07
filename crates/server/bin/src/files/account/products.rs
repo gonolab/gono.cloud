@@ -23,7 +23,7 @@ use gono_server_core::{
     audit::Actor,
     devices::{self, Device, EndpointId},
     entitlements::{self, Plan},
-    products,
+    products, sales,
 };
 use serde::Deserialize;
 
@@ -52,6 +52,8 @@ pub struct ProductBlock {
     pub devices: Vec<ProductDeviceRow>,
     /// The purchase page, when the server sells the product ([`super::purchase`]).
     pub purchase: Option<String>,
+    /// The notice that the subscription ends soon ([`ending`]).
+    pub ending: Option<String>,
 }
 
 /// One registered device of a licence-only product.
@@ -137,9 +139,24 @@ pub(super) async fn view(
             devices,
             purchase: super::purchase::sale(state, product)
                 .map(|_| format!("{}/purchase/{product}", super::ACCOUNT)),
+            ending: view
+                .entitlement
+                .as_ref()
+                .and_then(|entitlement| ending(t, entitlement.paid_until, now)),
         });
     }
     Ok(Some(blocks))
+}
+
+/// The notice that a subscription paid until `paid_until` ends within
+/// [`sales::REMIND_SECS`] ([`sales::ends_soon`]), the time the renewal reminder is mailed.
+pub(super) fn ending(t: &Text, paid_until: i64, now: i64) -> Option<String> {
+    sales::ends_soon(paid_until, now).then(|| {
+        fill(
+            t.product_ending,
+            &[&(sales::REMIND_SECS / 86_400).to_string()],
+        )
+    })
 }
 
 fn device_row(

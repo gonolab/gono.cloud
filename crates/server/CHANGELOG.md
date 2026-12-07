@@ -27,6 +27,10 @@ compatible within a major version: released clients keep working with newer serv
 - `continue` on the consent page of a device's sign-in (`/login/v2/flow/<token>?continue=<path>`):
   once the user grants the device, the browser goes on to that page of the server, such as the
   purchase page. Only a local path is taken, and every detour of the sign-in keeps it.
+- Renewal reminders: five days before a subscription to a product on sale ends, the products
+  tab and the purchase page say so, and the account's address gets one message per end, in
+  Chinese and English, with the link to the purchase page. `utc_offset` in `[sales.<product>]`
+  sets the time zone of the message.
 - Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
 
 ## [3.3.0] - 2026-12-07

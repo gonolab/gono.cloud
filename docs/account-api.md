@@ -404,7 +404,7 @@ is refused, and so is the token with any byte of either part changed.
 
 | Table | Content |
 |---|---|
-| `entitlements` | One row per account and product: account ID, plan, `paid_until`, seats |
+| `entitlements` | One row per account and product: account ID, plan, `paid_until`, seats, and the end the account was last reminded of (8) |
 | `code_batches` | Batches of activation codes: name, product, plan, size, who made it and when, when it was disabled |
 | `codes` | Each code's SHA-256, its batch, and once redeemed the account and the time. The account becomes empty when it is deleted; the code stays used |
 | `entitlement_grants` | The grants, append-only |
@@ -435,6 +435,10 @@ offer, lower prices for plans bought between two times.
   lands after its account was deleted marks the order paid and grants nothing, for a refund.
   Payment channels (WeChat Pay, Alipay) come with later releases; until a server has one, its
   purchase page says that payment is not open.
+- **Reminders.** Within five days of the end of a subscription to a product on sale, the
+  products tab and the purchase page say that it ends soon, and the server mails the account's
+  address once per end (`entitlements.reminded_until` records the end it told of), with the
+  link to the purchase page. A grant moves the end; the new end is told in its turn.
 
 The products open these pages in the browser. Each signs the visitor in first if need be and
 comes back to the page:

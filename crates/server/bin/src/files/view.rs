@@ -95,12 +95,12 @@ pub fn when(lang: Lang, now: i64, secs: i64) -> (String, String) {
     (text, iso)
 }
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
 /// Year, month, day, hour, minute and second of UNIX seconds (UTC).
-fn civil(secs: i64) -> (i64, u32, u32, i64, i64, i64) {
+pub(crate) fn civil(secs: i64) -> (i64, u32, u32, i64, i64, i64) {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let z = days + 719_468;

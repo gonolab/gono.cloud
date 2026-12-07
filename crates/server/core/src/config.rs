@@ -124,6 +124,11 @@ pub struct SaleConfig {
     /// The terms of sale the purchase page links to, an `http(s)` URL. Optional.
     #[serde(default, deserialize_with = "empty_url_is_none")]
     pub terms_url: Option<Url>,
+    /// The offset from UTC of the times in the reminders mailed before a subscription ends,
+    /// `+08:00` for China: mail has no browser to show times in its time zone. `+00:00` (UTC)
+    /// by default; as seconds.
+    #[serde(default, deserialize_with = "utc_offset")]
+    pub utc_offset: i64,
 }
 
 impl SaleConfig {
@@ -239,6 +244,32 @@ pub fn parse_price(text: &str) -> Result<i64, String> {
         ));
     }
     Ok(amount)
+}
+
+/// An offset from UTC written `+08:00` or `-05:30`, as seconds: at most 14 hours.
+fn utc_offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    parse_utc_offset(&text).map_err(D::Error::custom)
+}
+
+/// The seconds of an offset from UTC written `+08:00` or `-05:30` (see [`utc_offset`]).
+pub fn parse_utc_offset(text: &str) -> Result<i64, String> {
+    let wrong = || format!("must be an offset from UTC like \"+08:00\", got {text:?}");
+    let bytes = text.as_bytes();
+    if bytes.len() != 6
+        || !matches!(bytes[0], b'+' | b'-')
+        || bytes[3] != b':'
+        || ![1, 2, 4, 5].iter().all(|&i| bytes[i].is_ascii_digit())
+    {
+        return Err(wrong());
+    }
+    let hours: i64 = text[1..3].parse().map_err(|_| wrong())?;
+    let minutes: i64 = text[4..6].parse().map_err(|_| wrong())?;
+    if hours > 14 || minutes > 59 || (hours == 14 && minutes > 0) {
+        return Err(wrong());
+    }
+    let seconds = hours * 3600 + minutes * 60;
+    Ok(if bytes[0] == b'-' { -seconds } else { seconds })
 }
 
 /// A TOML offset date-time (`2027-01-15T00:00:00+08:00`) as UNIX seconds. A local date or
@@ -4168,6 +4199,12 @@ mod tests {
         config.validate().expect("the sale should be valid");
         let sale = &config.sales["input-show"];
         assert_eq!(sale.currency, "CNY");
+        assert_eq!(sale.utc_offset, 0);
+        assert_eq!(parse_utc_offset("+08:00"), Ok(8 * 3600));
+        assert_eq!(parse_utc_offset("-05:30"), Ok(-(5 * 3600 + 1800)));
+        for wrong in ["08:00", "+8:00", "+15:00", "+08:60", "UTC", "+08:00:00"] {
+            assert!(parse_utc_offset(wrong).is_err(), "{wrong}");
+        }
         assert_eq!(
             sale.prices,
             PlanPrices {

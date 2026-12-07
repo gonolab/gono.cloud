@@ -27,22 +27,35 @@
 //!   older than 45 days ([`devices::EVENT_RETENTION_SECS`]), and the orders of deleted
 //!   accounts three years after their last change ([`orders::RETENTION_SECS`]).
 //!
+//! It also reminds accounts by mail that their subscription to a product on sale ends within
+//! [`sales::REMIND_SECS`] ([`sales::due_reminders`]), when mail and licences are on
+//! ([`Reminders`]): once per end, at most [`REMINDERS_PER_PASS`] a pass. A message that cannot
+//! be sent is tried again in the next pass; an account without an address is only told on its
+//! account pages.
+//!
 //! Every pass is independent: a failure is logged and the next pass tries again.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use gono_server_core::{
     audit::{self, Actor},
-    db, devices, direct_downloads, email, identities, login_flows, orders, sign_in_codes,
+    config::SaleConfig,
+    db, devices, direct_downloads, email, identities, login_flows, orders, sales, sign_in_codes,
     storage::DataLayout,
     users, web_sessions, wechat,
 };
 use gono_server_nextcloud::chunking::ChunkedUploads;
 use gono_server_s3::S3State;
 use tokio::task::JoinHandle;
+use url::Url;
+
+use crate::mail::{self, Mailer};
 
 /// Time between two cleanup passes.
 pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// The most renewal reminders one pass sends; the rest wait for the next pass.
+pub const REMINDERS_PER_PASS: i64 = 100;
 
 /// What the janitor cleans.
 #[derive(Debug, Clone)]
@@ -58,6 +71,20 @@ pub struct Janitor {
     /// How long the files of deleted accounts stay in `deleted/`, in seconds
     /// (`storage.deleted_retention_days`).
     pub deleted_retention_secs: i64,
+    /// Renewal reminders, when mail and licences are on and something is on sale.
+    pub reminders: Option<Reminders>,
+}
+
+/// What renewal reminders need.
+#[derive(Debug, Clone)]
+pub struct Reminders {
+    /// The mail server.
+    pub mailer: Arc<dyn Mailer>,
+    /// `server.base_url`, for the link to the purchase page.
+    pub base_url: Url,
+    /// `[sales]`: the products whose subscriptions are reminded of, and the offset from UTC
+    /// their messages give times in.
+    pub sales: Arc<BTreeMap<String, SaleConfig>>,
 }
 
 impl Janitor {
@@ -107,6 +134,9 @@ impl Janitor {
         self.delete_due_accounts(now).await;
         self.purge_deleted(now).await;
         self.purge_records(now).await;
+        if let Some(reminders) = &self.reminders {
+            self.remind(reminders, now).await;
+        }
         if let Some(s3) = &self.s3 {
             match gono_server_s3::multipart::purge(s3).await {
                 Ok(0) => {}
@@ -185,6 +215,51 @@ impl Janitor {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "removed the orders of deleted accounts"),
             Err(err) => tracing::warn!(error = %err, "cannot clean up orders"),
+        }
+    }
+
+    /// Reminds the accounts whose subscription ends soon, and records whom it told.
+    async fn remind(&self, reminders: &Reminders, now: i64) {
+        let products: Vec<&str> = reminders.sales.keys().map(String::as_str).collect();
+        let due = match sales::due_reminders(&self.db, &products, now, REMINDERS_PER_PASS).await {
+            Ok(due) => due,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot look for subscriptions that end soon");
+                return;
+            }
+        };
+        let (mut sent, mut failed) = (0_u32, 0_u32);
+        for due in due {
+            if let Some(address) = &due.email {
+                let utc_offset = reminders
+                    .sales
+                    .get(&due.product)
+                    .map_or(0, |sale| sale.utc_offset);
+                let message = mail::subscription_ending(
+                    &reminders.base_url,
+                    &due.username,
+                    &due.product,
+                    due.paid_until,
+                    utc_offset,
+                );
+                if let Err(err) = reminders
+                    .mailer
+                    .send(address, &message.subject, &message.text)
+                    .await
+                {
+                    // Not recorded: the next pass tries again.
+                    tracing::warn!(user = %due.username, product = %due.product, error = %err, "cannot send a renewal reminder");
+                    failed += 1;
+                    continue;
+                }
+                sent += 1;
+            }
+            if let Err(err) = sales::reminded(&self.db, &due).await {
+                tracing::warn!(user = %due.username, product = %due.product, error = %err, "cannot record a renewal reminder");
+            }
+        }
+        if sent > 0 || failed > 0 {
+            tracing::info!(sent, failed, "renewal reminders");
         }
     }
 

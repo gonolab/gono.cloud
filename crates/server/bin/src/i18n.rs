@@ -608,6 +608,7 @@ texts! {
     buy_redeem: "Redeem a code", "兑换激活码";
     buy_terms: "Terms of sale", "购买条款";
     product_buy: "Buy or renew", "购买或续费";
+    product_ending: "This subscription ends within {} days: renew it, or redeem a code, to keep it.", "这个订阅将在 {} 天内到期：续费或兑换激活码即可延续。";
     notice_code_redeemed: "Code redeemed. The subscription below shows its new end.", "兑换成功。下方订阅已显示新的到期时间。";
     err_code_invalid: "This code does not exist or can no longer be used. Check what you typed.", "激活码不存在或已停用，请检查输入是否正确。";
     err_code_used: "This code was redeemed before.", "这个激活码已经被兑换过。";
@@ -1166,6 +1167,8 @@ texts! {
     mail_replaced_text: "The email address of the account {} at\n{} was changed: this address no longer receives\nits password reset codes. If you did not do this, contact your\nadministrator at once.\n", "账号 {}（{}）\n的邮箱已更换：这个邮箱以后不会再收到它的密码重置验证码。\n如果不是你本人操作，请立即联系管理员。\n";
     mail_identity_subject: "Gono Cloud: a sign-in was linked to your account", "Gono Cloud：有一种登录方式关联到了你的账号";
     mail_identity_text: "Your {} account {} was linked to the account {} at\n{}, because it has this address. It signs in to\nthe account from now on, without two-step verification.\n\nIf this was you, there is nothing to do. If it was not, unbind it on\nthe account page (Ways to sign in), change your password, and secure\nthis mailbox: whoever can read it could do the same.\n", "你的 {} 账号 {} 已关联到 {}（{}）\n上的账号，因为它使用这个邮箱。以后可以用它登录这个账号，\n不需要两步验证。\n\n如果是你本人操作，无需处理。如果不是，请在账户页的\n“登录方式”中解除它，修改密码，并保护好这个邮箱：\n能读这个邮箱的人也能这样做。\n";
+    mail_ending_subject: "{} subscription ends soon", "Gono Cloud：{} 订阅即将到期";
+    mail_ending_text: "Your {} subscription (account {} at {}) ends on\n{}.\n\nTo renew it, or to redeem a code, go to\n{}\n\nIf you renewed already, there is nothing to do.\n", "你的 {} 订阅（账号 {}，{}）将于\n{} 到期。\n\n续费或兑换激活码，请前往\n{}\n\n如果已经续费，无需处理。\n";
     mail_removed_subject: "Gono Cloud: your email address was removed", "Gono Cloud：你的邮箱已删除";
     mail_removed_text: "This address was removed from the account {} at\n{}: it no longer receives its password reset\ncodes. If you did not do this, contact your administrator at once.\n", "这个邮箱已从账号 {}（{}）\n中删除，以后不会再收到它的密码重置验证码。\n如果不是你本人操作，请立即联系管理员。\n";
 }

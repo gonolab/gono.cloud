@@ -1071,6 +1071,7 @@ async fn an_account_without_a_password_deletes_itself_and_undoes_it_by_signing_i
         s3: None,
         layout: f.state.dav.fs().layout().clone(),
         deleted_retention_secs: 7 * 24 * 60 * 60,
+        reminders: None,
     }
     .run_once()
     .await;
@@ -1095,6 +1096,7 @@ async fn an_account_without_a_password_deletes_itself_and_undoes_it_by_signing_i
         s3: None,
         layout: f.state.dav.fs().layout().clone(),
         deleted_retention_secs: 0,
+        reminders: None,
     }
     .run_once()
     .await;

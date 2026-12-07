@@ -76,6 +76,8 @@ struct PurchasePage {
     title: String,
     /// The subscription as it is: "Yearly, paid until …" or "No subscription".
     current: String,
+    /// The notice that the subscription ends soon.
+    ending: Option<String>,
     /// The launch offer while it runs.
     offer: Option<OfferNote>,
     /// Otherwise the note on the prices the account keeps, if any.
@@ -174,6 +176,9 @@ pub async fn page(
     let starts = entitlement
         .as_ref()
         .map_or(now, |entitlement| entitlement.paid_until.max(now));
+    let ending = entitlement
+        .as_ref()
+        .and_then(|entitlement| products::ending(t, entitlement.paid_until, now));
     let plans = quotes
         .iter()
         .map(|quote| plan_row(&visitor, quote, starts, now))
@@ -192,6 +197,7 @@ pub async fn page(
             frame: AccountFrame::new(&state, &visitor, Tab::Products, None, None),
             title: fill(t.buy_title, &[&name]),
             current,
+            ending,
             offer,
             note,
             plans,

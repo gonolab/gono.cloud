@@ -5,6 +5,9 @@
     <div class="panel-head"><div><h2 id="buy-title">{{ title }}</h2><p class="muted small">{{ chrome.t.buy_lead }}</p></div></div>
     <div class="panel-body">
       <dl class="facts"><dt>{{ chrome.t.product_subscription }}</dt><dd>{{ current }}</dd></dl>
+      {%- if let Some(ending) = ending %}
+      <div class="flash warn" role="status">{{ ending }}</div>
+      {%- endif %}
       {%- if let Some(offer) = offer %}
       <p class="small">{{ offer.before }}<time datetime="{{ offer.ends_iso }}">{{ offer.ends }}</time>{{ offer.after }}</p>
       {%- endif %}

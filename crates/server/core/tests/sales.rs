@@ -56,6 +56,7 @@ fn sale() -> SaleConfig {
             year: Some(9880),
         }),
         terms_url: None,
+        utc_offset: 0,
     }
 }
 
@@ -252,6 +253,77 @@ async fn an_order_outlives_its_account_and_its_lock_does_not() {
     );
     assert!(
         sales::locks(&pool, bob, "input-show")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn each_end_of_a_subscription_is_reminded_of_once() {
+    use gono_server_core::entitlements::{NewGrant, Source};
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let grant = |plan| NewGrant {
+        product: "input-show",
+        plan,
+        source: Source::Admin,
+        source_ref: "",
+        actor: Actor::Cli,
+        client_ip: None,
+    };
+    // 2026-11-09 plus a month ends 4 days after NOW; 2026-11-15 plus a month 10 days after.
+    entitlements::grant(&pool, alice, &grant(Plan::Month), NOW - 26 * DAY)
+        .await
+        .unwrap();
+    entitlements::grant(&pool, bob, &grant(Plan::Month), NOW - 20 * DAY)
+        .await
+        .unwrap();
+    assert!(
+        sales::due_reminders(&pool, &[], NOW, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let due = sales::due_reminders(&pool, &["input-show"], NOW, 10)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        (due[0].user_id, due[0].username.as_str(), due[0].paid_until),
+        (alice, "alice", NOW + 4 * DAY)
+    );
+    assert_eq!(due[0].email, None);
+    assert!(sales::ends_soon(due[0].paid_until, NOW));
+    assert!(!sales::ends_soon(due[0].paid_until, NOW + 4 * DAY));
+
+    assert!(sales::reminded(&pool, &due[0]).await.unwrap());
+    assert!(
+        sales::due_reminders(&pool, &["input-show"], NOW, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A grant moves the end: the old one is not recorded again, the new one is told in turn.
+    entitlements::grant(&pool, alice, &grant(Plan::Month), NOW)
+        .await
+        .unwrap();
+    assert!(!sales::reminded(&pool, &due[0]).await.unwrap());
+    let later = add_months(NOW + 4 * DAY, 1) - 3 * DAY;
+    let due = sales::due_reminders(&pool, &["input-show"], later, 10)
+        .await
+        .unwrap();
+    let users: Vec<i64> = due.iter().map(|due| due.user_id).collect();
+    assert_eq!(users, [alice]);
+    // Bob's end, 10 days after NOW, is due from 5 days before it; not once it passed.
+    let due = sales::due_reminders(&pool, &["input-show"], NOW + 5 * DAY, 10)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].user_id, bob);
+    assert!(
+        sales::due_reminders(&pool, &["input-show"], NOW + 10 * DAY, 10)
             .await
             .unwrap()
             .is_empty()

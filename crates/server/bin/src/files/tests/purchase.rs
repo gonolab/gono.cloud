@@ -34,6 +34,7 @@ fn sale(starts: i64, ends: i64) -> SaleConfig {
             year: Some(9880),
         }),
         terms_url: Some("https://input.show/terms".parse().unwrap()),
+        utc_offset: 0,
     }
 }
 
@@ -265,4 +266,140 @@ async fn continue_is_a_local_path_and_used_after_grant_only() {
         .post(&page, &[("csrf", &csrf), ("action", "deny")])
         .await;
     assert_eq!(denied.status, StatusCode::OK, "{}", denied.text());
+}
+
+#[tokio::test]
+async fn accounts_are_told_once_that_their_subscription_ends_soon() {
+    use gono_server_core::{
+        audit::Actor,
+        entitlements::{self, NewGrant, Source},
+        sales,
+    };
+
+    use crate::{
+        janitor::{Janitor, Reminders},
+        mail::MemoryMailer,
+    };
+
+    let now = db::unix_now();
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    let mut beijing = sale(now - DAY, now + 30 * DAY);
+    beijing.utc_offset = 8 * 3600;
+    sell(&mut f, beijing);
+    let alice = users::get(&f.state.db, &Username::new("alice").unwrap())
+        .await
+        .unwrap()
+        .id;
+    // A month granted 27 days ago ends 1 to 4 days from now.
+    let (entitlement, _) = entitlements::grant(
+        &f.state.db,
+        alice,
+        &NewGrant {
+            product: "input-show",
+            plan: Plan::Month,
+            source: Source::Admin,
+            source_ref: "",
+            actor: Actor::Cli,
+            client_ip: None,
+        },
+        now - 27 * DAY,
+    )
+    .await
+    .unwrap();
+    assert!(sales::ends_soon(entitlement.paid_until, now));
+
+    // The products tab and the purchase page say so.
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    for page in ["/account/products", "/account/purchase/input-show"] {
+        let text = browser.get(page).await.text();
+        assert!(
+            text.contains("This subscription ends within 5 days"),
+            "{page}: {text}"
+        );
+    }
+
+    let mailer = Arc::new(MemoryMailer::default());
+    let janitor = Janitor {
+        db: f.state.db.clone(),
+        uploads: f.state.uploads.clone(),
+        s3: None,
+        layout: f.state.dav.fs().layout().clone(),
+        deleted_retention_secs: 7 * DAY,
+        reminders: Some(Reminders {
+            mailer: mailer.clone(),
+            base_url: super::ORIGIN.parse().unwrap(),
+            sales: f.state.sales.clone(),
+        }),
+    };
+    let reminded_until = || async {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT reminded_until FROM entitlements WHERE user_id = ? AND product = ?",
+        )
+        .bind(alice)
+        .bind("input-show")
+        .fetch_one(&f.state.db)
+        .await
+        .unwrap()
+    };
+
+    // Without an address, only the pages tell; the end counts as told.
+    janitor.run_once().await;
+    assert!(mailer.sent().is_empty());
+    assert_eq!(reminded_until().await, Some(entitlement.paid_until));
+
+    // With one, a message that cannot be sent is tried again in the next pass.
+    sqlx::query("UPDATE entitlements SET reminded_until = NULL WHERE user_id = ?")
+        .bind(alice)
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET email = 'alice@example.com' WHERE id = ?")
+        .bind(alice)
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    mailer.fail(true);
+    janitor.run_once().await;
+    assert_eq!(reminded_until().await, None);
+    mailer.fail(false);
+    janitor.run_once().await;
+    let sent = mailer.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].to, "alice@example.com");
+    assert!(
+        sent[0].subject.contains("Input Show"),
+        "{}",
+        sent[0].subject
+    );
+    for part in [
+        "account alice at",
+        "(UTC+08:00)",
+        "/account/purchase/input-show",
+    ] {
+        assert!(sent[0].text.contains(part), "{part}: {}", sent[0].text);
+    }
+    assert_eq!(reminded_until().await, Some(entitlement.paid_until));
+    // Once per end.
+    janitor.run_once().await;
+    assert_eq!(mailer.sent().len(), 1);
+
+    // No reminders for what is not on sale.
+    f.state.sales = Arc::default();
+    sqlx::query("UPDATE entitlements SET reminded_until = NULL WHERE user_id = ?")
+        .bind(alice)
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    let unsold = Janitor {
+        reminders: Some(Reminders {
+            mailer: mailer.clone(),
+            base_url: super::ORIGIN.parse().unwrap(),
+            sales: f.state.sales.clone(),
+        }),
+        ..janitor.clone()
+    };
+    unsold.run_once().await;
+    assert_eq!(mailer.sent().len(), 1);
 }
