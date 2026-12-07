@@ -106,6 +106,10 @@ pub struct Config {
     /// `[pages]`: the product pages, Markdown files of the operator. None by default.
     #[serde(default)]
     pub pages: PagesConfig,
+    /// `[payments.<id>]`: the payment channels, each a plugin ([`crate::payments`]). None by
+    /// default: nothing can be paid.
+    #[serde(default)]
+    pub payments: std::collections::BTreeMap<String, crate::payments::PaymentConfig>,
 }
 
 /// `[pages]`: the public pages of the products, `/products/<product>` and
@@ -1589,6 +1593,9 @@ impl Config {
         for app in &mut self.wechat.mobile_apps {
             resolve(&mut app.secret_file);
         }
+        for payment in self.payments.values_mut() {
+            payment.resolve_relative_paths(base_dir);
+        }
     }
 
     /// Checks every value that parsing alone cannot guarantee.
@@ -1764,6 +1771,11 @@ impl Config {
         // [sales.<product>]
         for (slug, sale) in &self.sales {
             validate_sale(slug, sale, self.licence.is_some(), &mut reject);
+        }
+
+        // [payments.<id>]
+        for (id, payment) in &self.payments {
+            crate::payments::validate(id, payment, self.wechat.enabled, &mut reject);
         }
 
         // [pages]
