@@ -10,6 +10,14 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+### Fixed
+
+- **Signing in from a page of the account comes back to it.** A signed-out visit to a tab of
+  the account page (`/account/products`, `/account/webdav`, …) or another of its pages led to
+  the overview after signing in; it now leads back to the page, with its query, so that a
+  product's link to `/account/products` lands there. A signed-out form post still leads to the
+  overview, since the post cannot be repeated.
+
 ## [3.2.0] - 2026-12-07
 
 Activation codes: batches of codes, made with the CLI, that grant a plan of a licence-only

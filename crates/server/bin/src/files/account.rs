@@ -550,11 +550,24 @@ page!(
     RecoveryCodesPage
 );
 
-/// The signed-in user, or a redirect to the sign-in page.
+/// The signed-in user of a page of the account, or a redirect to the sign-in page, which comes
+/// back to this page (`uri`, with its query): a link to a tab, such as the one a product opens
+/// to redeem a code on `/account/products`, still leads there after signing in.
 async fn account_visitor(
     state: &AppState,
     headers: &HeaderMap,
     uri: &Uri,
+) -> Result<Visitor, Box<Response>> {
+    let here = uri.path_and_query().map_or(OVERVIEW, |pq| pq.as_str());
+    signed_in(state, headers, uri, here).await
+}
+
+/// The signed-in user, or a redirect to the sign-in page, which goes on to `back`.
+async fn signed_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    back: &str,
 ) -> Result<Visitor, Box<Response>> {
     if state.files.is_none() {
         return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
@@ -562,20 +575,21 @@ async fn account_visitor(
     match visitor(state, headers, uri).await {
         Some(visitor) => Ok(visitor),
         None => Err(Box::new(web::see_other(
-            &format!("/login?next={}", super::view::encode_query(OVERVIEW)),
+            &format!("/login?next={}", super::view::encode_query(back)),
             &[],
         ))),
     }
 }
 
-/// Like [`account_visitor`] for a form post: also checks the origin and the token.
+/// Like [`account_visitor`] for a form post: also checks the origin and the token. Signed out,
+/// it leads to the overview after signing in: the post itself cannot be repeated.
 async fn form_visitor(
     state: &AppState,
     headers: &HeaderMap,
     uri: &Uri,
     csrf: &str,
 ) -> Result<Visitor, Box<Response>> {
-    let visitor = account_visitor(state, headers, uri).await?;
+    let visitor = signed_in(state, headers, uri, OVERVIEW).await?;
     if !state.web.same_origin(headers) {
         return Err(Box::new(blocked(&visitor, |t| t.from_other_site)));
     }

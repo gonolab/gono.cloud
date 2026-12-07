@@ -1625,6 +1625,50 @@ async fn the_products_tab_redeems_activation_codes() {
     assert!(text.contains("Try again in a few minutes"), "{text}");
 }
 
+#[tokio::test]
+async fn signing_in_from_a_tab_of_the_account_comes_back_to_it() {
+    let f = fixture().await;
+    let mut browser = Browser::new(&f.state);
+    // A tab, with its query.
+    for (page, next) in [
+        ("/account/products", "/login?next=%2Faccount%2Fproducts"),
+        (
+            "/account/webdav?done=created",
+            "/login?next=%2Faccount%2Fwebdav%3Fdone%3Dcreated",
+        ),
+        ("/account/", "/login?next=%2Faccount%2F"),
+    ] {
+        assert_eq!(browser.get(page).await.location(), next, "{page}");
+    }
+    // A form post cannot be repeated: it leads to the overview.
+    let post = browser
+        .post("/account/codes/redeem", &[("csrf", "x"), ("code", "x")])
+        .await;
+    assert_eq!(post.location(), "/login?next=%2Faccount%2F");
+
+    // Signing in on that page goes on to the tab.
+    let form = browser.get("/login?next=%2Faccount%2Fproducts").await;
+    let csrf = form.field("name=\"csrf\" value=\"");
+    assert!(
+        form.text()
+            .contains("name=\"next\" value=\"/account/products\""),
+        "{}",
+        form.text()
+    );
+    let signed_in = browser
+        .post(
+            "/login",
+            &[
+                ("csrf", &csrf),
+                ("user", "alice"),
+                ("password", ALICE_PASSWORD),
+                ("next", "/account/products"),
+            ],
+        )
+        .await;
+    assert_eq!(signed_in.location(), "/account/products");
+}
+
 /// Decodes RFC 4648 base32 (spaces allowed), the key the enrolment page shows.
 fn base32_decode(text: &str) -> Vec<u8> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
