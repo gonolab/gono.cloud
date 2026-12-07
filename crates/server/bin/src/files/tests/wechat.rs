@@ -292,6 +292,7 @@ async fn connect_on(f: &mut Fixture) {
             base_url: super::ORIGIN.parse().unwrap(),
             relay_url: Some("https://relay.example.com".parse().unwrap()),
             require_two_factor: false,
+            products: Arc::new(gono_server_core::products::testing()),
         },
     )
     .await
@@ -462,7 +463,7 @@ async fn a_qr_code_on_the_account_page_binds_the_mini_program() {
     assert_eq!(read.status, StatusCode::OK);
     // `account` adds the products, which the answers that hand over a session leave out.
     let mut read = read.json();
-    assert_eq!(read["products"][0]["product"], "input-show");
+    assert_eq!(read["products"][0]["product"], "example-app");
     read.as_object_mut().unwrap().remove("products");
     assert_eq!(read, account);
     let entries = audit::list(&f.state.db, Some(alice(&f).await.id), None, 10)
@@ -2228,7 +2229,7 @@ async fn the_session_lists_the_devices_of_its_account() {
     let laptop = super::register_device(&f.state, alice_id, 2, "Laptop").await;
     let old = super::register_device(&f.state, alice_id, 3, "Old PC").await;
     // A licence-only device has a page of its own, not a place in the list.
-    let input = super::register_device_as(&f.state, alice_id, 5, "Input Mac", "input-show").await;
+    let app = super::register_device_as(&f.state, alice_id, 5, "App Mac", "example-app").await;
     let bob = add_user_with_direct(&f, "bob").await;
     super::register_device(&f.state, bob, 4, "Bob's PC").await;
     let now = db::unix_now();
@@ -2237,6 +2238,7 @@ async fn the_session_lists_the_devices_of_its_account() {
         .unwrap();
     devices::revoke(
         &f.state.db,
+        &f.state.products,
         alice_id,
         &[old.endpoint_id],
         devices::RevokedBy::AccountPage,
@@ -2269,8 +2271,8 @@ async fn the_session_lists_the_devices_of_its_account() {
             "endpoint_id": home.endpoint_id.to_hex(),
             "short_id": home.endpoint_id.short(),
             "name": "Home PC",
-            "product": "desk-show",
-            "product_name": "方片远程",
+            "product": "example-remote",
+            "product_name": "示例远程",
             "platform": "windows",
             "platform_name": "Windows",
             "version": "",
@@ -2305,7 +2307,7 @@ async fn the_session_lists_the_devices_of_its_account() {
     let hidden = mini
         .with_bearer(
             "GET",
-            &format!("/gono/v1/wechat/devices/{}", input.endpoint_id.to_hex()),
+            &format!("/gono/v1/wechat/devices/{}", app.endpoint_id.to_hex()),
             &session,
         )
         .await;
@@ -2369,6 +2371,7 @@ async fn the_session_shows_a_device_with_the_devices_it_introduced() {
     let now = db::unix_now();
     devices::revoke(
         &f.state.db,
+        &f.state.products,
         alice_id,
         &[work.endpoint_id],
         devices::RevokedBy::AccountPage,
@@ -2526,6 +2529,7 @@ async fn the_mini_program_stops_remote_access_for_a_device_with_a_fresh_code() {
     // A revoked device, and another account's.
     devices::revoke(
         &f.state.db,
+        &f.state.products,
         alice_id,
         &[lost.endpoint_id],
         devices::RevokedBy::AccountPage,
@@ -2579,20 +2583,20 @@ async fn the_mini_program_stops_remote_access_for_a_device_with_a_fresh_code() {
 }
 
 #[tokio::test]
-async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_code() {
-    use gono_server_core::entitlements::{self, NewGrant, Plan, Source};
+async fn the_mini_program_shows_a_licence_only_product_and_removes_its_devices_with_a_fresh_code() {
+    use gono_server_core::entitlements::{self, NewGrant, Source};
 
     let (mut f, api, _) = with_wechat(None).await;
     let session = alice_session(&f, &Mini::new(&f), &api).await;
     let alice_id = alice(&f).await.id;
     connect_on(&mut f).await;
     let mini = Mini::new(&f);
-    let laptop = super::register_device_as(&f.state, alice_id, 1, "Laptop", "input-show").await;
-    let desk = super::register_device_as(&f.state, alice_id, 2, "Desk", "input-show").await;
-    // A device of a remote product is not one of Input Show's.
+    let laptop = super::register_device_as(&f.state, alice_id, 1, "Laptop", "example-app").await;
+    let desk = super::register_device_as(&f.state, alice_id, 2, "Desk", "example-app").await;
+    // A device of a remote product is not one of Example App's.
     super::register_device(&f.state, alice_id, 3, "Home PC").await;
     let bob = add_user_with_direct(&f, "bob").await;
-    let bobs = super::register_device_as(&f.state, bob, 4, "Bob's", "input-show").await;
+    let bobs = super::register_device_as(&f.state, bob, 4, "Bob's", "example-app").await;
     insert_identity(&f, bob, BOB_OPENID).await;
 
     // Without an entitlement: the product is listed all the same, with no seat taken.
@@ -2601,7 +2605,7 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
     let account = account.json();
     let products = account["products"].as_array().unwrap();
     assert_eq!(products.len(), 1, "{products:?}");
-    assert_eq!(products[0]["product"], "input-show");
+    assert_eq!(products[0]["product"], "example-app");
     assert!(products[0]["entitlement"].is_null());
     assert_eq!(products[0]["seats"], json!({ "taken": 0, "limit": 5 }));
 
@@ -2611,8 +2615,8 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
         &f.state.db,
         alice_id,
         &NewGrant {
-            product: "input-show",
-            plan: Plan::Year,
+            product: f.state.products.find("example-app").unwrap(),
+            plan: f.state.products.plan("example-app", "year").unwrap().1,
             source: Source::Admin,
             source_ref: "",
             actor: audit::Actor::Cli,
@@ -2624,7 +2628,7 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
     .unwrap();
     sqlx::query(
         "INSERT INTO licences (device_id, user_id, product, token_id, kid, token, seated_at, \
-         issued_at, expires_at) VALUES (?, ?, 'input-show', 'l_0000000000000001', 'k', 't', ?, ?, ?)",
+         issued_at, expires_at) VALUES (?, ?, 'example-app', 'l_0000000000000001', 'k', 't', ?, ?, ?)",
     )
     .bind(laptop.id)
     .bind(alice_id)
@@ -2642,11 +2646,11 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
 
     // The product's page lists alice's two devices, the laptop with its seat.
     let page = mini
-        .with_bearer("GET", "/gono/v1/wechat/products/input-show", &session)
+        .with_bearer("GET", "/gono/v1/wechat/products/example-app", &session)
         .await;
     assert_eq!(page.status, StatusCode::OK);
     let page = page.json();
-    assert_eq!(page["product"], "input-show");
+    assert_eq!(page["product"], "example-app");
     assert_eq!(page["seats"], json!({ "taken": 1, "limit": 5 }));
     assert_eq!(page["licences_offered"], false);
     let listed = page["devices"].as_array().unwrap();
@@ -2661,7 +2665,7 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
     assert_eq!(entry["endpoint_id"], desk.endpoint_id.to_hex());
     assert!(entry["licensed_until"].is_null());
     // Only licence-only products have a page.
-    for slug in ["desk-show", "nothing"] {
+    for slug in ["example-remote", "nothing"] {
         assert_eq!(
             mini.with_bearer("GET", &format!("/gono/v1/wechat/products/{slug}"), &session)
                 .await
@@ -2673,7 +2677,7 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
 
     let path = |device: &devices::Device| {
         format!(
-            "/gono/v1/wechat/products/input-show/devices/{}/remove",
+            "/gono/v1/wechat/products/example-app/devices/{}/remove",
             device.endpoint_id.to_hex()
         )
     };
@@ -2729,7 +2733,7 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
         ("device.removed", "mini_program")
     );
     let page = mini
-        .with_bearer("GET", "/gono/v1/wechat/products/input-show", &session)
+        .with_bearer("GET", "/gono/v1/wechat/products/example-app", &session)
         .await
         .json();
     assert_eq!(page["seats"], json!({ "taken": 0, "limit": 5 }));
@@ -2747,7 +2751,7 @@ async fn the_mini_program_shows_input_show_and_removes_its_devices_with_a_fresh_
     assert_eq!(
         mini.send(
             "GET",
-            "/gono/v1/wechat/products/input-show",
+            "/gono/v1/wechat/products/example-app",
             &[],
             Body::empty()
         )
@@ -2867,7 +2871,7 @@ async fn the_mini_program_revokes_a_device_and_the_devices_ticked_with_it() {
         );
     }
     // The other devices learn who revoked it.
-    let (events, _) = devices::events_since(&f.state.db, alice_id, "desk-show", 0, 100)
+    let (events, _) = devices::events_since(&f.state.db, alice_id, "example-remote", 0, 100)
         .await
         .unwrap();
     let by: Vec<Value> = events
@@ -3353,10 +3357,7 @@ async fn the_server_sends_what_the_wechat_subscribed_to() {
 
 #[tokio::test]
 async fn the_mini_program_redeems_a_code_with_the_session_alone() {
-    use gono_server_core::{
-        codes::{self, Code, NewBatch},
-        entitlements::Plan,
-    };
+    use gono_server_core::codes::{self, Code, NewBatch};
 
     const REDEEM: &str = "/gono/v1/wechat/codes/redeem";
     let (f, api, _) = with_wechat(None).await;
@@ -3364,10 +3365,11 @@ async fn the_mini_program_redeems_a_code_with_the_session_alone() {
     let session = alice_session(&f, &mini, &api).await;
     let (_, made) = codes::create(
         &f.state.db,
+        &f.state.products,
         &NewBatch {
             name: "launch",
-            product: "input-show",
-            plan: Plan::Quarter,
+            product: "example-app",
+            plan: "quarter",
             size: 2,
             actor: audit::Actor::Cli,
         },
@@ -3406,7 +3408,7 @@ async fn the_mini_program_redeems_a_code_with_the_session_alone() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|product| product["product"] == "input-show")
+        .find(|product| product["product"] == "example-app")
         .unwrap();
     assert_eq!(&body, listed);
 

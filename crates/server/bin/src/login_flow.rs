@@ -34,7 +34,9 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use gono_server_core::{db, devices, login_flows, products, services::Service, two_factor};
+use gono_server_core::{
+    db, devices, login_flows, products::Products, services::Service, two_factor,
+};
 use gono_server_nextcloud::login_flow;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -216,21 +218,21 @@ struct DeviceFacts {
 }
 
 impl DeviceFacts {
-    fn of(flow: &login_flows::Flow, lang: Lang) -> Option<Self> {
+    fn of(products: &Products, flow: &login_flows::Flow, lang: Lang) -> Option<Self> {
         let device = flow.device.as_ref()?;
         Some(Self {
-            product: product_name(&device.product, lang),
+            product: product_name(products, &device.product, lang),
             platform: platform_name(&device.platform),
             short_id: device.endpoint_id.short(),
-            remote: device.is_remote(),
+            remote: device.is_remote(products),
         })
     }
 }
 
-/// A readable name of a product slug, in the page's language
-/// ([`gono_server_core::products`]).
-pub(crate) fn product_name(slug: &str, lang: Lang) -> String {
-    products::name(slug, lang == Lang::Zh)
+/// A readable name of a product slug, in the page's language: its configured name, or the
+/// slug of a product the configuration does not name ([`Products::name`]).
+pub(crate) fn product_name(products: &Products, slug: &str, lang: Lang) -> String {
+    products.name(slug, lang == Lang::Zh)
 }
 
 /// A readable name of a platform slug.
@@ -323,7 +325,7 @@ fn consent_page(
     let csrf = state.web.session_csrf(token);
     let chrome = Chrome::for_request(headers);
     let not_you = fill(chrome.t.not_you, &[&account]);
-    let device = DeviceFacts::of(flow, chrome.t.lang());
+    let device = DeviceFacts::of(&state.products, flow, chrome.t.lang());
     web::render(
         StatusCode::OK,
         &ConsentPage {
@@ -381,10 +383,11 @@ async fn device_refusal(
     page: &str,
 ) -> Option<Response> {
     let checked = async {
-        let two_factor_ok = !device.is_remote()
+        let two_factor_ok = !device.is_remote(&state.products)
             || !state.remote_access_needs_two_factor()
             || two_factor::is_enrolled(&state.db, user_id).await?;
-        let devices = devices::count_active(&state.db, user_id, &device.product).await?;
+        let devices =
+            devices::count_active(&state.db, &state.products, user_id, &device.product).await?;
         Ok::<_, gono_server_core::Error>((two_factor_ok, devices))
     }
     .await;
@@ -408,15 +411,17 @@ async fn device_refusal(
             }
             Some(message.respond(StatusCode::FORBIDDEN))
         }
-        Ok((true, count)) if count >= devices::device_cap(&device.product) => Some(
-            Message::new(
-                chrome,
-                t.too_many_devices,
-                t.too_many_devices,
-                t.too_many_devices_lead,
+        Ok((true, count)) if count >= devices::device_cap(&state.products, &device.product) => {
+            Some(
+                Message::new(
+                    chrome,
+                    t.too_many_devices,
+                    t.too_many_devices,
+                    t.too_many_devices_lead,
+                )
+                .respond(StatusCode::FORBIDDEN),
             )
-            .respond(StatusCode::FORBIDDEN),
-        ),
+        }
         Ok(_) => None,
         Err(err) => {
             tracing::error!(error = %err, "cannot check a device registration");
@@ -492,7 +497,8 @@ pub async fn page(
         }
         // A licence-only product needs no service of the account.
         Some((user, _))
-            if flow.registers_remote_device() && !user.services.has(Service::Direct) =>
+            if flow.registers_remote_device(&state.products)
+                && !user.services.has(Service::Direct) =>
         {
             direct_refusal(&state, &headers, flow.id).await
         }
@@ -594,7 +600,7 @@ pub async fn submit(
         return webdav_refusal(&headers);
     }
     if form.action == "grant"
-        && flow.registers_remote_device()
+        && flow.registers_remote_device(&state.products)
         && !user.services.has(Service::Direct)
     {
         return direct_refusal(&state, &headers, flow.id).await;

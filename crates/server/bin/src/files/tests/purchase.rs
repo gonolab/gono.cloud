@@ -1,15 +1,13 @@
-//! The purchase page (`/account/purchase/<product>`, `[sales.<product>]`) and the redeem link,
-//! through the router.
+//! The purchase page (`/account/purchase/<product>`, `[products.<product>.sale]`) and the
+//! redeem link, through the router.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::{body::Body, http::StatusCode};
 use gono_server_core::{
-    Username,
-    config::{OfferConfig, PlanPrices, SaleConfig},
-    db,
-    entitlements::Plan,
+    Username, db,
     orders::{self, Fulfilment, NewOrder},
+    products::{self, Products},
     users,
 };
 
@@ -17,71 +15,94 @@ use super::{Browser, Fixture, fixture, offer_products};
 
 const DAY: i64 = 86_400;
 
-/// Input Show's prices, with a launch offer from `starts` to `ends`.
-fn sale(starts: i64, ends: i64) -> SaleConfig {
-    SaleConfig {
-        currency: "CNY".to_owned(),
-        prices: PlanPrices {
-            month: Some(2880),
-            quarter: Some(6880),
-            year: Some(19_880),
-        },
-        offer: Some(OfferConfig {
-            starts,
-            ends,
-            month: None,
-            quarter: Some(5880),
-            year: Some(9880),
-        }),
-        terms_url: Some("https://input.show/terms".parse().unwrap()),
-        utc_offset: 0,
-    }
+/// The test products with `example-app` on sale: in CNY, then USD, with a launch offer from
+/// `starts` to `ends`, its times given in `utc_offset`.
+fn on_sale(starts: i64, ends: i64, utc_offset: &str) -> Products {
+    let at = |secs| crate::files::view::when(crate::i18n::Lang::En, 0, secs).1;
+    Products::from_toml(&format!(
+        r#"{}
+[products.example-app.sale]
+terms_url = "https://app.example.com/terms"
+utc_offset = "{utc_offset}"
+
+[products.example-app.sale.prices.CNY]
+month = "28.80"
+quarter = "68.80"
+year = "198.80"
+
+[products.example-app.sale.prices.USD]
+year = "29.99"
+
+[products.example-app.sale.offer]
+starts = {}
+ends = {}
+
+[products.example-app.sale.offer.prices.CNY]
+quarter = "58.80"
+year = "98.80"
+
+[products.example-app.sale.offer.prices.USD]
+year = "19.99"
+"#,
+        products::TESTING,
+        at(starts),
+        at(ends)
+    ))
+    .unwrap()
 }
 
-fn sell(f: &mut Fixture, sale: SaleConfig) {
-    f.state.sales = Arc::new(BTreeMap::from([("input-show".to_owned(), sale)]));
+fn sell(f: &mut Fixture, products: Products) {
+    f.state.products = Arc::new(products);
 }
 
 #[tokio::test]
 async fn the_purchase_page_shows_what_the_account_pays() {
     let now = db::unix_now();
     let mut f = fixture().await;
-    sell(&mut f, sale(now - DAY, now + 30 * DAY));
+    sell(&mut f, on_sale(now - DAY, now + 30 * DAY, "+00:00"));
     // Not without licences.
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
-    let page = browser.get("/account/purchase/input-show").await;
+    let page = browser.get("/account/purchase/example-app").await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
 
     offer_products(&mut f).await;
     let mut browser = Browser::new(&f.state);
     // Signed out, it shows the prices, with a button to sign in and come back.
-    let page = browser.get("/account/purchase/input-show").await;
+    let page = browser.get("/account/purchase/example-app").await;
     assert_eq!(page.status, StatusCode::OK);
     let text = page.text();
     for shown in [
-        "Buy Input Show",
+        // The tab title is the page's alone; the masthead shows the product's site name.
+        "<title>Buy Example App</title>",
+        "translate=\"no\">Example App Site</a>",
         "Launch offer prices until",
         // In the sale's time zone, which the script leaves as it is.
         "data-zoned>",
         " (UTC)</time>, standard prices after that. An account that bought a quarter or a year at the launch offer price",
         "<b>¥58.80</b> <s class=\"muted\"><span class=\"sr-only\">Standard price </span>¥68.80</s> <span class=\"badge ok\">Launch offer</span>",
-        "href=\"/login?next=%2Faccount%2Fpurchase%2Finput-show\"",
+        "href=\"/login?next=%2Faccount%2Fpurchase%2Fexample-app\"",
         "Sign in to buy",
-        "href=\"https://input.show/terms\"",
+        "href=\"https://app.example.com/terms\"",
     ] {
         assert!(text.contains(shown), "{shown} is missing: {text}");
     }
-    // Neither the account's subscription nor the account tabs.
-    for hidden in ["No subscription", "href=\"/account/products\""] {
+    // Neither the account's subscription nor the account tabs, nor the other currency.
+    for hidden in [
+        "No subscription",
+        "href=\"/account/products\"",
+        "29.99",
+        "Gono Cloud",
+    ] {
         assert!(!text.contains(hidden), "{hidden} is shown: {text}");
     }
     browser.sign_in().await;
-    let page = browser.get("/account/purchase/input-show").await;
+    let page = browser.get("/account/purchase/example-app").await;
     assert_eq!(page.status, StatusCode::OK);
     let text = page.text();
     for shown in [
-        "Buy Input Show",
+        "<title>Buy Example App</title>",
+        "translate=\"no\">Example App Site</a>",
         "No subscription",
         "Launch offer prices until",
         "¥28.80",
@@ -90,7 +111,7 @@ async fn the_purchase_page_shows_what_the_account_pays() {
         "12 months",
         "Payment is not open on this server yet",
         "href=\"/account/redeem\"",
-        "href=\"https://input.show/terms\"",
+        "href=\"https://app.example.com/terms\"",
     ] {
         assert!(text.contains(shown), "{shown} is missing: {text}");
     }
@@ -99,12 +120,17 @@ async fn the_purchase_page_shows_what_the_account_pays() {
     // The products tab links to it.
     let products = browser.get("/account/products").await.text();
     assert!(
-        products.contains("href=\"/account/purchase/input-show\""),
+        products.contains("href=\"/account/purchase/example-app\""),
+        "{products}"
+    );
+    // Account pages keep the server's name.
+    assert!(
+        products.contains("<title>Products – Gono Cloud</title>"),
         "{products}"
     );
 
     // Other products are not sold here.
-    for other in ["desk-show", "no-such-product"] {
+    for other in ["example-remote", "no-such-product"] {
         let page = browser.get(&format!("/account/purchase/{other}")).await;
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{other}");
     }
@@ -113,7 +139,7 @@ async fn the_purchase_page_shows_what_the_account_pays() {
     let wechat = browser
         .send(
             "GET",
-            "/account/purchase/input-show",
+            "/account/purchase/example-app",
             &[(
                 "User-Agent",
                 "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 MicroMessenger/8.0.50",
@@ -141,11 +167,12 @@ async fn an_account_keeps_the_offer_price_it_paid() {
     // Alice bought a year at the offer price, which has ended since.
     let order = orders::create(
         &f.state.db,
+        &f.state.products,
         &NewOrder {
             user_id: alice,
-            product: "input-show",
-            plan: Plan::Year,
-            channel: "wechat_pay",
+            product: "example-app",
+            plan: "year",
+            channel: "example-pay",
             amount: 9880,
             currency: "CNY",
             offer: true,
@@ -154,15 +181,22 @@ async fn an_account_keeps_the_offer_price_it_paid() {
     )
     .await
     .unwrap();
-    let paid = orders::fulfil(&f.state.db, order.id, "4200001", None, now - 10 * DAY)
-        .await
-        .unwrap();
+    let paid = orders::fulfil(
+        &f.state.db,
+        &f.state.products,
+        order.id,
+        "4200001",
+        None,
+        now - 10 * DAY,
+    )
+    .await
+    .unwrap();
     assert!(matches!(paid, Fulfilment::Paid { locked: true, .. }));
-    sell(&mut f, sale(now - 60 * DAY, now - DAY));
+    sell(&mut f, on_sale(now - 60 * DAY, now - DAY, "+00:00"));
 
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
-    let text = browser.get("/account/purchase/input-show").await.text();
+    let text = browser.get("/account/purchase/example-app").await.text();
     for shown in [
         "Yearly, paid until",
         "<b>¥98.80</b> <s class=\"muted\"><span class=\"sr-only\">Standard price </span>¥198.80</s> <span class=\"badge ok\">Your price</span>",
@@ -183,7 +217,7 @@ async fn the_redeem_link_leads_to_the_redeem_form() {
     assert_eq!(reply.location(), "/account/products#redeem-code");
 }
 
-/// A device flow of Input Show, and its page with `continue` set to `next` (encoded).
+/// A device flow of `example-app`, and its page with `continue` set to `next` (encoded).
 async fn device_flow(f: &Fixture, next: &str) -> (String, String) {
     use gono_server_core::{
         devices::{EndpointId, NewDevice},
@@ -192,7 +226,7 @@ async fn device_flow(f: &Fixture, next: &str) -> (String, String) {
     use secrecy::ExposeSecret as _;
     let new = NewDevice {
         endpoint_id: EndpointId([8; 32]),
-        product: "input-show".to_owned(),
+        product: "example-app".to_owned(),
         platform: "windows".to_owned(),
         name: "Desk".to_owned(),
         version: String::new(),
@@ -211,7 +245,7 @@ async fn device_flow(f: &Fixture, next: &str) -> (String, String) {
 async fn a_device_sign_in_goes_on_to_its_continue_page() {
     let mut f = fixture().await;
     offer_products(&mut f).await;
-    let (_, page) = device_flow(&f, "/account/purchase/input-show").await;
+    let (_, page) = device_flow(&f, "/account/purchase/example-app").await;
     let mut browser = Browser::new(&f.state);
     // Signed out: the sign-in form of the flow page comes back to it, `continue` and all.
     let form = browser.get(&page).await;
@@ -241,7 +275,7 @@ async fn a_device_sign_in_goes_on_to_its_continue_page() {
         .post(&page, &[("csrf", &csrf), ("action", "grant")])
         .await;
     assert_eq!(granted.status, StatusCode::SEE_OTHER, "{}", granted.text());
-    assert_eq!(granted.location(), "/account/purchase/input-show");
+    assert_eq!(granted.location(), "/account/purchase/example-app");
 }
 
 #[tokio::test]
@@ -271,7 +305,7 @@ async fn continue_is_a_local_path_and_used_after_grant_only() {
     }
 
     // Cancelling shows the usual page.
-    let (_, page) = device_flow(&f, "/account/purchase/input-show").await;
+    let (_, page) = device_flow(&f, "/account/purchase/example-app").await;
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
     let consent = browser.get(&page).await;
@@ -298,9 +332,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
     let now = db::unix_now();
     let mut f = fixture().await;
     offer_products(&mut f).await;
-    let mut beijing = sale(now - DAY, now + 30 * DAY);
-    beijing.utc_offset = 8 * 3600;
-    sell(&mut f, beijing);
+    sell(&mut f, on_sale(now - DAY, now + 30 * DAY, "+08:00"));
     let alice = users::get(&f.state.db, &Username::new("alice").unwrap())
         .await
         .unwrap()
@@ -310,8 +342,8 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
         &f.state.db,
         alice,
         &NewGrant {
-            product: "input-show",
-            plan: Plan::Month,
+            product: f.state.products.find("example-app").unwrap(),
+            plan: f.state.products.plan("example-app", "month").unwrap().1,
             source: Source::Admin,
             source_ref: "",
             actor: Actor::Cli,
@@ -326,7 +358,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
     // The products tab and the purchase page say so.
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
-    for page in ["/account/products", "/account/purchase/input-show"] {
+    for page in ["/account/products", "/account/purchase/example-app"] {
         let text = browser.get(page).await.text();
         assert!(
             text.contains("This subscription ends within 5 days"),
@@ -344,7 +376,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
         reminders: Some(Reminders {
             mailer: mailer.clone(),
             base_url: super::ORIGIN.parse().unwrap(),
-            sales: f.state.sales.clone(),
+            products: f.state.products.clone(),
         }),
     };
     let reminded_until = || async {
@@ -352,7 +384,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
             "SELECT reminded_until FROM entitlements WHERE user_id = ? AND product = ?",
         )
         .bind(alice)
-        .bind("input-show")
+        .bind("example-app")
         .fetch_one(&f.state.db)
         .await
         .unwrap()
@@ -383,14 +415,14 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].to, "alice@example.com");
     assert!(
-        sent[0].subject.contains("Input Show"),
+        sent[0].subject.contains("Example App"),
         "{}",
         sent[0].subject
     );
     for part in [
         "account alice at",
         "(UTC+08:00)",
-        "/account/purchase/input-show",
+        "/account/purchase/example-app",
     ] {
         assert!(sent[0].text.contains(part), "{part}: {}", sent[0].text);
     }
@@ -400,7 +432,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
     assert_eq!(mailer.sent().len(), 1);
 
     // No reminders for what is not on sale.
-    f.state.sales = Arc::default();
+    f.state.products = Arc::new(products::testing());
     sqlx::query("UPDATE entitlements SET reminded_until = NULL WHERE user_id = ?")
         .bind(alice)
         .execute(&f.state.db)
@@ -410,7 +442,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
         reminders: Some(Reminders {
             mailer: mailer.clone(),
             base_url: super::ORIGIN.parse().unwrap(),
-            sales: f.state.sales.clone(),
+            products: f.state.products.clone(),
         }),
         ..janitor.clone()
     };

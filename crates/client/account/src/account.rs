@@ -296,7 +296,7 @@ mod tests {
             device: serde_json::from_value::<DeviceEntry>(serde_json::json!({
                 "endpoint_id": ID,
                 "name": "Mac",
-                "product": "input-show",
+                "product": "example-app",
                 "platform": "macos",
                 "version": "1.0.0",
                 "registered_at": 1,
@@ -332,8 +332,10 @@ mod tests {
         let account = serde_json::json!({
             "username": "alice",
             "display_name": "Alice",
-            "product": "input-show",
-            "entitlement": { "plan": "year", "paid_until": 100, "active": true, "later": 1 },
+            "product": "example-app",
+            "entitlement": {
+                "plan": "year", "tier": "default", "paid_until": 100, "active": true, "later": 1,
+            },
             "seats": { "taken": 1, "limit": 5 },
             "devices": [device_json(true)],
             "licence": null,
@@ -342,9 +344,9 @@ mod tests {
         });
         let issued = serde_json::json!({ "token": "a.b", "expires_at": 9, "renew_after": 5 });
         let redeemed = serde_json::json!({
-            "product": "input-show",
+            "product": "example-app",
             "plan": "year",
-            "entitlement": { "plan": "year", "paid_until": 200, "active": true },
+            "entitlement": { "plan": "year", "tier": "default", "paid_until": 200, "active": true },
         });
         let too_many = serde_json::json!({
             "error": "too_many_devices",
@@ -419,7 +421,7 @@ mod tests {
         };
         assert_eq!(
             (answer.product.as_str(), answer.entitlement.paid_until),
-            ("input-show", 200)
+            ("example-app", 200)
         );
         assert_eq!(
             client.redeem_code(&credentials, "x").await.unwrap(),

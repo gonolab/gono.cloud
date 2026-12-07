@@ -32,16 +32,6 @@ pub mod paths {
     pub const REDEEM: &str = "/gono/v1/codes/redeem";
 }
 
-/// The plans an entitlement can come from: a grant adds one, three or twelve calendar months.
-pub mod plans {
-    /// One month.
-    pub const MONTH: &str = "month";
-    /// Three months.
-    pub const QUARTER: &str = "quarter";
-    /// Twelve months.
-    pub const YEAR: &str = "year";
-}
-
 /// Error codes of the account API, in `{"error": "<code>"}`.
 pub mod errors {
     /// The account has no entitlement to the device's product, or it has lapsed (`403`).
@@ -86,8 +76,11 @@ pub struct AccountInfo {
 /// An account's entitlement to a product.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entitlement {
-    /// The plan of the latest grant: one of [`plans`]. Other values may come.
+    /// The plan of the latest grant, as the server's configuration names it (`year`).
     pub plan: String,
+    /// The tier of that plan: what the entitlement unlocks (`default` for a product without
+    /// tiers).
+    pub tier: String,
     /// Paid up until then, UNIX seconds.
     pub paid_until: i64,
     /// Whether it entitles the account now, by the server's clock: `paid_until` (and the
@@ -163,7 +156,7 @@ pub struct RedeemCode {
 pub struct RedeemedCode {
     /// The product the code granted.
     pub product: String,
-    /// The plan it granted: one of [`plans`]. Other values may come.
+    /// The plan it granted, as the server's configuration names it.
     pub plan: String,
     /// The account's entitlement to the product afterwards.
     pub entitlement: Entitlement,

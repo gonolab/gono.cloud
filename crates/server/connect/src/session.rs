@@ -27,7 +27,6 @@ use gono_server_core::{
     db,
     devices::{self, Device, EndpointId, RemoteAccessRefusal, Settings},
     error::Error,
-    products,
 };
 use rand::RngExt as _;
 use serde_json::json;
@@ -202,7 +201,7 @@ impl Connect {
                 "the server offers no remote access",
             ));
         }
-        if !products::is_remote(&login.device.product) {
+        if !self.config.products.is_remote(&login.device.product) {
             return Err(fail(
                 ErrorCode::NotPermitted,
                 "the device's product has no remote access",

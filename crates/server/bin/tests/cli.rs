@@ -1075,7 +1075,13 @@ fn the_licence_key_is_made_once_and_entitlements_are_granted() {
     assert!(shown(&["config", "check"]).contains("no licences issued"));
     assert!(shown(&["config", "check"]).contains("no product pages"));
     let mut config = std::fs::read_to_string(instance.config()).unwrap();
-    config.push_str("\n[licence]\nkey_id = \"test-1\"\n");
+    config.push_str(
+        "\n[licence]\nkey_id = \"test-1\"\n\n\
+         [products.example-app]\nname = \"Example App\"\nclass = \"licence-only\"\n\n\
+         [products.example-app.plans.year]\nmonths = 12\n\n\
+         [products.example-app.plans.week]\ndays = 7\n\n\
+         [products.example-remote]\nname = \"Example Remote\"\n",
+    );
     std::fs::write(instance.config(), config).unwrap();
     assert!(refused(&["licence", "public-key"]).contains("licence keygen"));
 
@@ -1104,11 +1110,15 @@ fn the_licence_key_is_made_once_and_entitlements_are_granted() {
         check.contains("test-1") && !check.contains("(missing)"),
         "{check}"
     );
+    assert!(
+        check.contains("licence-only; tiers default; plans week (7 days), year (12 months)"),
+        "{check}"
+    );
 
     // Entitlements.
-    let none = shown(&["user", "entitlement", "admin", "--product", "input-show"]);
+    let none = shown(&["user", "entitlement", "admin", "--product", "example-app"]);
     assert!(
-        none.contains("admin has no entitlement to input-show"),
+        none.contains("admin has no entitlement to example-app"),
         "{none}"
     );
     let granted = shown(&[
@@ -1116,17 +1126,18 @@ fn the_licence_key_is_made_once_and_entitlements_are_granted() {
         "entitlement",
         "admin",
         "--product",
-        "input-show",
+        "example-app",
         "--grant",
         "year",
     ]);
     assert!(
-        granted.contains("Granted admin a year of input-show"),
+        granted.contains("Granted admin the plan year (default) of example-app"),
         "{granted}"
     );
     assert!(granted.contains("(active)"), "{granted}");
     assert!(granted.contains("0 of 5 taken"), "{granted}");
-    assert!(granted.contains("No device of input-show"), "{granted}");
+    assert!(granted.contains("No device of example-app"), "{granted}");
+    assert!(granted.contains("Tier:       default"), "{granted}");
     assert!(
         granted
             .lines()
@@ -1138,7 +1149,7 @@ fn the_licence_key_is_made_once_and_entitlements_are_granted() {
         "entitlement",
         "admin",
         "--product",
-        "input-show",
+        "example-app",
         "--seats",
         "3",
     ]);
@@ -1153,11 +1164,11 @@ fn the_licence_key_is_made_once_and_entitlements_are_granted() {
             "entitlement",
             "admin",
             "--product",
-            "input-show",
+            "example-app",
             "--grant",
-            "week"
+            "month"
         ])
-        .contains("not a plan")
+        .contains("its plans are week, year")
     );
     assert!(
         refused(&[
@@ -1165,7 +1176,7 @@ fn the_licence_key_is_made_once_and_entitlements_are_granted() {
             "entitlement",
             "admin",
             "--product",
-            "desk-show",
+            "example-remote",
             "--seats",
             "2"
         ])
@@ -1218,7 +1229,7 @@ async fn devices_can_be_listed_and_revoked_after_a_confirmation() {
     .unwrap();
     sqlx::query(
         "INSERT INTO devices (id, user_id, endpoint_id, app_password_id, product, platform, \
-         name, registered_at) VALUES (?, 1, ?, ?, 'desk-show', 'android', 'Phone', 0)",
+         name, registered_at) VALUES (?, 1, ?, ?, 'example-remote', 'android', 'Phone', 0)",
     )
     .bind(next_id("devices").await)
     .bind(vec![1u8; 32])

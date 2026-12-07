@@ -37,7 +37,6 @@ use gono_server_core::{
     devices::{self, Device, EndpointId},
     entitlements::{self, Issued, LicenceSettings, ProductView},
     licence::LicenceKey,
-    products,
 };
 
 use crate::{
@@ -144,7 +143,8 @@ pub fn seats(view: &ProductView) -> Seats {
 /// The wire form of an entitlement, active by `grace` at `now`.
 pub fn entitlement(entitlement: &entitlements::Entitlement, grace: i64, now: i64) -> Entitlement {
     Entitlement {
-        plan: entitlement.plan.as_str().to_owned(),
+        plan: entitlement.plan.clone(),
+        tier: entitlement.tier.clone(),
         paid_until: entitlement.paid_until,
         active: entitlement.is_active(now, grace),
     }
@@ -169,11 +169,18 @@ pub async fn account(
         Err(response) => return *response,
     };
     let now = db::unix_now();
-    let view =
-        match entitlements::product_view(&state.db, device.user_id, &device.product, now).await {
-            Ok(view) => view,
-            Err(err) => return unavailable(&err, "read the account's product"),
-        };
+    let view = match entitlements::product_view(
+        &state.db,
+        &state.products,
+        device.user_id,
+        &device.product,
+        now,
+    )
+    .await
+    {
+        Ok(view) => view,
+        Err(err) => return unavailable(&err, "read the account's product"),
+    };
     let current = match entitlements::current(&state.db, device.id, &device.product, now).await {
         Ok(current) => current,
         Err(err) => return unavailable(&err, "read a device's licence"),
@@ -225,6 +232,7 @@ pub async fn licence(
     let now = db::unix_now();
     match entitlements::issue(
         &state.db,
+        &state.products,
         &licences.key,
         &licences.settings,
         &device,
@@ -284,7 +292,7 @@ pub async fn remove_device(
         Ok(Some(target))
             if target.user_id == device.user_id
                 && target.product == device.product
-                && !products::is_remote(&target.product)
+                && !state.products.is_remote(&target.product)
                 && target.is_active()
                 && target.id != device.id =>
         {

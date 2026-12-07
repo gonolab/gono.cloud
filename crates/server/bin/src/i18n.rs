@@ -597,8 +597,9 @@ texts! {
     buy_price: "Price", "价格";
     buy_until: "Paid until, if bought now", "现在购买，有效期至";
     buy_months_1: "1 month", "1 个月";
-    buy_months_3: "3 months", "3 个月";
-    buy_months_12: "12 months", "12 个月";
+    buy_months: "{} months", "{} 个月";
+    buy_days_1: "1 day", "1 天";
+    buy_days: "{} days", "{} 天";
     buy_offer_badge: "Launch offer", "首发优惠";
     buy_locked_badge: "Your price", "保留价";
     buy_offer_note: "Launch offer prices until {}, standard prices after that. An account that bought {} at the launch offer price during the offer keeps that price whenever it buys or renews the same period later.", "首发优惠价截至 {}，之后按标准价。在优惠期内以首发优惠价买过{}的账号，以后再购买或续费同一期限，一直按首发优惠价。";

@@ -44,7 +44,7 @@ use gono_server_core::{
     db::{self, Pool},
     devices::{self, Device, EndpointId, NewDevice, Registration},
     login_flows::{self, DeviceCompletion, DevicePoll},
-    products,
+    products::Products,
 };
 use gono_server_relay::{Admission, RelayStatus, Tier};
 use serde_json::{Value, json};
@@ -76,6 +76,8 @@ pub struct ConnectConfig {
     /// `connect.require_two_factor`: whether remote access needs two-step verification on the
     /// account (protocol 13). False only while remote control is in development.
     pub require_two_factor: bool,
+    /// `[products.*]`: which products are remote; a product it does not name is.
+    pub products: Arc<Products>,
 }
 
 impl ConnectConfig {
@@ -114,7 +116,11 @@ pub struct Connect {
 impl Connect {
     /// Creates the state of remote connectivity and reads the directory.
     pub async fn new(pool: Pool, config: ConnectConfig) -> gono_server_core::Result<Arc<Self>> {
-        let directory = Arc::new(Directory::new(pool.clone(), config.require_two_factor));
+        let directory = Arc::new(Directory::new(
+            pool.clone(),
+            config.require_two_factor,
+            Arc::clone(&config.products),
+        ));
         directory.refresh().await?;
         Ok(Arc::new(Self {
             origin: origin(&config.base_url),
@@ -241,7 +247,7 @@ impl Connect {
             }
         };
         // Without the relay, devices of licence-only products only (protocol 4.1).
-        if !self.offers_remote_access() && products::is_remote(&device.product) {
+        if !self.offers_remote_access() && self.config.products.is_remote(&device.product) {
             return (404, json!({ "error": "not_offered" }));
         }
         match login_flows::create_device(&self.pool, &device, now).await {
@@ -313,13 +319,16 @@ impl Connect {
         if !proven {
             return (400, json!({ "error": "bad_proof" }));
         }
-        let completed = match login_flows::complete_device(&self.pool, &poll.token, now).await {
-            Ok(completed) => completed,
-            Err(err) => {
-                tracing::error!(error = %err, "cannot complete a device registration");
-                return (503, json!({ "error": "unavailable" }));
-            }
-        };
+        let completed =
+            match login_flows::complete_device(&self.pool, &self.config.products, &poll.token, now)
+                .await
+            {
+                Ok(completed) => completed,
+                Err(err) => {
+                    tracing::error!(error = %err, "cannot complete a device registration");
+                    return (503, json!({ "error": "unavailable" }));
+                }
+            };
         match completed {
             DeviceCompletion::Gone => (404, json!({ "error": "not_found" })),
             DeviceCompletion::ServiceNotEnabled => (404, json!({ "error": "service_not_enabled" })),
@@ -654,6 +663,8 @@ pub struct Directory {
     pool: Pool,
     /// `connect.require_two_factor`.
     require_two_factor: bool,
+    /// `[products.*]`: devices of licence-only products are never admitted.
+    products: Arc<Products>,
     /// Held while the directory is read, so that an older read never replaces a newer one.
     refreshing: tokio::sync::Mutex<()>,
     /// The admitted devices with their tier: full with the relay service, limited with direct
@@ -666,10 +677,11 @@ pub struct Directory {
 }
 
 impl Directory {
-    fn new(pool: Pool, require_two_factor: bool) -> Self {
+    fn new(pool: Pool, require_two_factor: bool, products: Arc<Products>) -> Self {
         Self {
             pool,
             require_two_factor,
+            products,
             refreshing: tokio::sync::Mutex::new(()),
             admitted: RwLock::new(HashMap::new()),
             revoked: RwLock::new(HashMap::new()),
@@ -681,7 +693,7 @@ impl Directory {
     pub async fn refresh(&self) -> gono_server_core::Result<()> {
         let _serialized = self.refreshing.lock().await;
         let admitted: HashMap<EndpointId, Tier> =
-            devices::admissible(&self.pool, self.require_two_factor)
+            devices::admissible(&self.pool, &self.products, self.require_two_factor)
                 .await?
                 .into_iter()
                 .map(|(key, relay)| (key, if relay { Tier::Full } else { Tier::Limited }))

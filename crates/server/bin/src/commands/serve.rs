@@ -176,6 +176,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         "listening"
     );
 
+    let products = Arc::new(config.products.clone());
     // The account service (device registration and signing out) needs an HTTPS origin, since
     // devices send their credentials to it. With the relay it also serves remote connectivity:
     // the device directory admits devices to the relay, and the control channel.
@@ -199,6 +200,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
                 base_url: base_url.clone(),
                 relay_url,
                 require_two_factor: config.connect.require_two_factor,
+                products: Arc::clone(&products),
             },
         )
         .await
@@ -353,11 +355,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         // so they do not wait for two_factor.key_file like the other mail.
         reminders: mailer
             .as_ref()
-            .filter(|_| licences.is_some() && !config.sales.is_empty())
+            .filter(|_| licences.is_some() && products.iter().any(|product| product.sale.is_some()))
             .map(|(_, mailer)| Reminders {
                 mailer: mailer.clone(),
                 base_url: config.server.base_url.clone(),
-                sales: Arc::new(config.sales.clone()),
+                products: Arc::clone(&products),
             }),
     }
     .spawn();
@@ -455,7 +457,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         terms_url: config.sign_in.terms_url.clone().map(Arc::new),
         restores: Default::default(),
         code_attempts: Default::default(),
-        sales: Arc::new(config.sales.clone()),
+        products,
         pages: config.pages.dir.clone().map(Arc::new),
         licences,
     };

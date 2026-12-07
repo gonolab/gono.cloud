@@ -740,7 +740,7 @@ async fn relay_view(
                 what: entry.map_or_else(String::new, |entry| {
                     format!(
                         "{} · {}",
-                        crate::login_flow::product_name(&entry.product, t.lang()),
+                        crate::login_flow::product_name(&state.products, &entry.product, t.lang()),
                         crate::login_flow::platform_name(&entry.platform)
                     )
                 }),
@@ -1443,7 +1443,7 @@ async fn user_page_response(
             Ok(listed) => Some(
                 listed
                     .iter()
-                    .map(|(device, online)| remote_row(t, device, *online, now))
+                    .map(|(device, online)| remote_row(state, t, device, *online, now))
                     .collect(),
             ),
             Err(err) => return internal_error(&session.chrome, &err),
@@ -1563,7 +1563,13 @@ async fn reset_two_factor(
 }
 
 /// A device registered for remote access, as the admin UI lists it.
-fn remote_row(t: &Text, device: &Device, online: bool, now: i64) -> RemoteDeviceRow {
+fn remote_row(
+    state: &AppState,
+    t: &Text,
+    device: &Device,
+    online: bool,
+    now: i64,
+) -> RemoteDeviceRow {
     let status = match (
         device.revoked_at,
         device.left_at,
@@ -1581,7 +1587,7 @@ fn remote_row(t: &Text, device: &Device, online: bool, now: i64) -> RemoteDevice
         name: device.name.clone(),
         what: format!(
             "{} · {}",
-            crate::login_flow::product_name(&device.product, t.lang()),
+            crate::login_flow::product_name(&state.products, &device.product, t.lang()),
             crate::login_flow::platform_name(&device.platform)
         ),
         short: device.endpoint_id.short(),
@@ -1655,7 +1661,7 @@ async fn revoke_device_page(
         frame: admin.frame(&session, false, true),
         base: admin.user_url(user.username.as_str()),
         username: user.username.to_string(),
-        device: remote_row(session.chrome.t, &device, online, pages::now()),
+        device: remote_row(&state, session.chrome.t, &device, online, pages::now()),
         introduced: introduced
             .iter()
             .map(|other| {
@@ -1706,6 +1712,7 @@ async fn revoke_device(
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     match devices::revoke(
         &state.db,
+        &state.products,
         user.id,
         &keys,
         RevokedBy::Admin,

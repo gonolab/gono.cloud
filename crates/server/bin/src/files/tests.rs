@@ -100,7 +100,7 @@ async fn fixture_with(files: bool) -> Fixture {
         restores: Default::default(),
         code_sign_in: None,
         code_attempts: Default::default(),
-        sales: Default::default(),
+        products: Arc::new(gono_server_core::products::testing()),
         pages: None,
         licences: None,
     };
@@ -1140,7 +1140,7 @@ async fn register_device(
     seed: u8,
     name: &str,
 ) -> gono_server_core::devices::Device {
-    register_device_as(state, user_id, seed, name, "desk-show").await
+    register_device_as(state, user_id, seed, name, "example-remote").await
 }
 
 /// [`register_device`] as a device of `product`.
@@ -1174,12 +1174,16 @@ async fn register_device_as(
     login_flows::grant(&state.db, found.id, user_id, None, now)
         .await
         .unwrap();
-    let (_, registration) =
-        login_flows::complete_device(&state.db, flow.poll_token.expose_secret(), now)
-            .await
-            .unwrap()
-            .done()
-            .unwrap();
+    let (_, registration) = login_flows::complete_device(
+        &state.db,
+        &state.products,
+        flow.poll_token.expose_secret(),
+        now,
+    )
+    .await
+    .unwrap()
+    .done()
+    .unwrap();
     let Registration::Registered { device, .. } = registration else {
         panic!("registered");
     };
@@ -1197,6 +1201,7 @@ async fn remote_devices_are_revoked_after_a_second_confirmation() {
             base_url: ORIGIN.parse().unwrap(),
             relay_url: Some("https://relay.example.com".parse().unwrap()),
             require_two_factor: true,
+            products: Arc::new(gono_server_core::products::testing()),
         },
     )
     .await
@@ -1228,7 +1233,7 @@ async fn remote_devices_are_revoked_after_a_second_confirmation() {
     let text = page.text();
     assert!(text.contains("Remote devices"), "{text}");
     assert!(text.contains(&phone.endpoint_id.short()), "{text}");
-    assert!(text.contains("Desk Show · Windows"), "{text}");
+    assert!(text.contains("Example Remote · Windows"), "{text}");
     // The device credentials are not app passwords: only the fixture's own one is listed.
     let webdav = browser.get("/account/webdav").await.text();
     assert_eq!(webdav.matches("/delete\"").count(), 1, "{webdav}");
@@ -1322,6 +1327,7 @@ async fn remote_access_stops_for_a_device_without_revoking_it() {
             base_url: ORIGIN.parse().unwrap(),
             relay_url: Some("https://relay.example.com".parse().unwrap()),
             require_two_factor: true,
+            products: Arc::new(gono_server_core::products::testing()),
         },
     )
     .await
@@ -1373,6 +1379,7 @@ async fn offer_products(f: &mut Fixture) {
             base_url: ORIGIN.parse().unwrap(),
             relay_url: None,
             require_two_factor: false,
+            products: Arc::new(gono_server_core::products::testing()),
         },
     )
     .await
@@ -1394,7 +1401,7 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     use gono_server_core::{
         audit::Actor,
         devices,
-        entitlements::{self, NewGrant, Plan, Source},
+        entitlements::{self, NewGrant, Source},
     };
 
     let mut f = fixture().await;
@@ -1414,8 +1421,8 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     offer_products(&mut f).await;
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
-    let laptop = register_device_as(&f.state, alice, 1, "Laptop", "input-show").await;
-    let desk = register_device_as(&f.state, alice, 2, "Desk", "input-show").await;
+    let laptop = register_device_as(&f.state, alice, 1, "Laptop", "example-app").await;
+    let desk = register_device_as(&f.state, alice, 2, "Desk", "example-app").await;
     let home = register_device(&f.state, alice, 3, "Home PC").await;
 
     let overview = browser.get("/account/").await.text();
@@ -1424,7 +1431,7 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
         "{overview}"
     );
     let page = browser.get("/account/products").await.text();
-    assert!(page.contains("Input Show"), "{page}");
+    assert!(page.contains("Example App"), "{page}");
     assert!(page.contains("No subscription"), "{page}");
     assert!(page.contains("0 of 5 devices"), "{page}");
     assert!(page.contains("Laptop") && page.contains("Desk"), "{page}");
@@ -1437,8 +1444,8 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
         &f.state.db,
         alice,
         &NewGrant {
-            product: "input-show",
-            plan: Plan::Year,
+            product: f.state.products.find("example-app").unwrap(),
+            plan: f.state.products.plan("example-app", "year").unwrap().1,
             source: Source::Admin,
             source_ref: "",
             actor: Actor::Cli,
@@ -1450,7 +1457,7 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     .unwrap();
     sqlx::query(
         "INSERT INTO licences (device_id, user_id, product, token_id, kid, token, seated_at, \
-         issued_at, expires_at) VALUES (?, ?, 'input-show', 'l_0000000000000001', 'test-1', 't', \
+         issued_at, expires_at) VALUES (?, ?, 'example-app', 'l_0000000000000001', 'test-1', 't', \
          ?, ?, ?)",
     )
     .bind(laptop.id)
@@ -1493,7 +1500,7 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     )
     .await
     .unwrap();
-    let bobs = register_device_as(&f.state, bob, 4, "Bob's", "input-show").await;
+    let bobs = register_device_as(&f.state, bob, 4, "Bob's", "example-app").await;
     let other = browser.post(&remove(&bobs), &[("csrf", &csrf)]).await;
     assert_eq!(other.status, StatusCode::NOT_FOUND);
     for device in [&laptop, &home, &bobs] {
@@ -1524,16 +1531,16 @@ async fn the_products_tab_redeems_activation_codes() {
     use gono_server_core::{
         audit::Actor,
         codes::{self, Code, NewBatch},
-        entitlements::Plan,
     };
 
     let mut f = fixture().await;
     let (_, made) = codes::create(
         &f.state.db,
+        &f.state.products,
         &NewBatch {
             name: "launch",
-            product: "input-show",
-            plan: Plan::Quarter,
+            product: "example-app",
+            plan: "quarter",
             size: 2,
             actor: Actor::Cli,
         },
@@ -1914,6 +1921,7 @@ async fn the_account_page_says_whether_remote_access_needs_two_step_verification
                 base_url: ORIGIN.parse().unwrap(),
                 relay_url: Some("https://relay.example.com".parse().unwrap()),
                 require_two_factor: required,
+                products: Arc::new(gono_server_core::products::testing()),
             },
         )
         .await
@@ -3355,6 +3363,7 @@ async fn connect_with(
             base_url: ORIGIN.parse().unwrap(),
             relay_url: Some("https://relay.example.com".parse().unwrap()),
             require_two_factor,
+            products: Arc::new(gono_server_core::products::testing()),
         },
     )
     .await
@@ -3787,13 +3796,13 @@ async fn the_relay_tab_shows_the_rate_the_connected_devices_and_the_sessions() {
         (
             alice.id,
             "session.started",
-            serde_json::json!({ "service": "inputshow/1", "path": "relayed" }),
+            serde_json::json!({ "service": "example/1", "path": "relayed" }),
         ),
         (
             alice.id,
             "session.ended",
             serde_json::json!({
-                "service": "inputshow/1",
+                "service": "example/1",
                 "path": "direct",
                 "bytes_direct": 1_048_576,
                 "bytes_relayed": 2048,
@@ -3869,7 +3878,7 @@ async fn the_relay_tab_shows_the_rate_the_connected_devices_and_the_sessions() {
         )),
         "{text}"
     );
-    assert!(text.contains("inputshow/1"), "{text}");
+    assert!(text.contains("example/1"), "{text}");
     assert!(!text.contains("elsewhere/1"), "another account's: {text}");
     let zh = browser
         .send(
@@ -3913,7 +3922,7 @@ async fn the_relay_tab_shows_the_rate_the_connected_devices_and_the_sessions() {
     .unwrap();
     let text = browser.get("/account/relay").await.text();
     assert!(text.contains("not enabled for your account"), "{text}");
-    assert!(!text.contains("inputshow/1"), "{text}");
+    assert!(!text.contains("example/1"), "{text}");
     relay.run_until(async {}).await.unwrap();
 }
 
@@ -3927,7 +3936,7 @@ async fn a_device_that_needs_two_step_verification_is_sent_to_the_overview_and_b
     connect_with(&mut f, true).await;
     let new = NewDevice {
         endpoint_id: EndpointId([8; 32]),
-        product: "desk-show".to_owned(),
+        product: "example-remote".to_owned(),
         platform: "windows".to_owned(),
         name: "Work PC".to_owned(),
         version: String::new(),

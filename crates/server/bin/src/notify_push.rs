@@ -510,7 +510,7 @@ mod tests {
             restores: Default::default(),
             code_sign_in: None,
             code_attempts: Default::default(),
-            sales: Default::default(),
+            products: Arc::new(gono_server_core::products::testing()),
             pages: None,
             licences: None,
         };

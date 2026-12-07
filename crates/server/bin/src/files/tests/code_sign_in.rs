@@ -237,7 +237,7 @@ async fn an_unknown_address_signs_up_and_comes_back_to_the_device_it_signs_in() 
     let (f, mailer) = with_codes(true).await;
     let new = NewDevice {
         endpoint_id: EndpointId([8; 32]),
-        product: "input-show".to_owned(),
+        product: "example-app".to_owned(),
         platform: "windows".to_owned(),
         name: "Desk".to_owned(),
         version: String::new(),

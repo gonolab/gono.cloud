@@ -6,7 +6,7 @@ use gono_server_core::{
     db::{self, Pool},
     devices::{self, EndpointId, NewDevice, Registration, RevokedBy, Settings},
     login_flows::{self, DevicePoll},
-    two_factor,
+    products, two_factor,
     users::{self, NewUser},
     wechat::{self, Message},
 };
@@ -51,7 +51,7 @@ fn key(seed: u8) -> EndpointId {
 fn new_device(seed: u8, name: &str) -> NewDevice {
     NewDevice {
         endpoint_id: key(seed),
-        product: "desk-show".to_owned(),
+        product: "example-remote".to_owned(),
         platform: "windows".to_owned(),
         name: name.to_owned(),
         version: "1.0.0".to_owned(),
@@ -102,7 +102,7 @@ async fn register(pool: &Pool, user_id: i64, device: &NewDevice, now: i64) -> Re
             .unwrap()
             .is_none()
     );
-    let (_, registration) = login_flows::complete_device(pool, poll, now)
+    let (_, registration) = login_flows::complete_device(pool, &products::testing(), poll, now)
         .await
         .unwrap()
         .done()
@@ -167,7 +167,7 @@ async fn a_device_flow_registers_the_device_with_an_app_password_without_files()
             .unwrap()
     );
 
-    let (events, truncated) = devices::events_since(&pool, alice, "desk-show", 0, 100)
+    let (events, truncated) = devices::events_since(&pool, alice, "example-remote", 0, 100)
         .await
         .unwrap();
     assert!(!truncated);
@@ -213,7 +213,7 @@ async fn registering_again_replaces_the_credential_and_keys_stay_with_their_acco
             .unwrap()
             .is_some()
     );
-    let (events, _) = devices::events_since(&pool, alice, "desk-show", 0, 100)
+    let (events, _) = devices::events_since(&pool, alice, "example-remote", 0, 100)
         .await
         .unwrap();
     assert_eq!(events.len(), 1, "no second device.added");
@@ -238,6 +238,7 @@ async fn revocation_is_final_and_keeps_a_tombstone() {
     };
     let revoked = devices::revoke(
         &pool,
+        &products::testing(),
         alice,
         &[key(1), key(9)],
         RevokedBy::AccountPage,
@@ -257,10 +258,18 @@ async fn revocation_is_final_and_keeps_a_tombstone() {
     );
     // Revoking again changes nothing.
     assert!(
-        devices::revoke(&pool, alice, &[key(1)], RevokedBy::Cli, None, 160)
-            .await
-            .unwrap()
-            .is_empty()
+        devices::revoke(
+            &pool,
+            &products::testing(),
+            alice,
+            &[key(1)],
+            RevokedBy::Cli,
+            None,
+            160
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
     let listed = devices::list(&pool, alice).await.unwrap();
     assert_eq!(listed.len(), 1);
@@ -269,7 +278,7 @@ async fn revocation_is_final_and_keeps_a_tombstone() {
         register(&pool, alice, &new_device(1, "Laptop"), 200).await,
         Registration::Revoked
     ));
-    let (events, _) = devices::events_since(&pool, alice, "desk-show", 0, 100)
+    let (events, _) = devices::events_since(&pool, alice, "example-remote", 0, 100)
         .await
         .unwrap();
     assert_eq!(
@@ -312,7 +321,7 @@ async fn signing_out_keeps_the_key_bound_to_the_account() {
     // The entry stays: not counted, and not another account's to take.
     assert_eq!(devices::list(&pool, alice).await.unwrap().len(), 1);
     assert_eq!(
-        devices::count_active(&pool, alice, "desk-show")
+        devices::count_active(&pool, &products::testing(), alice, "example-remote")
             .await
             .unwrap(),
         0
@@ -329,12 +338,12 @@ async fn signing_out_keeps_the_key_bound_to_the_account() {
     };
     assert!(new && device.is_active() && device.left_at.is_none());
     assert_eq!(
-        devices::count_active(&pool, alice, "desk-show")
+        devices::count_active(&pool, &products::testing(), alice, "example-remote")
             .await
             .unwrap(),
         1
     );
-    let (events, _) = devices::events_since(&pool, alice, "desk-show", 0, 10)
+    let (events, _) = devices::events_since(&pool, alice, "example-remote", 0, 10)
         .await
         .unwrap();
     assert_eq!(
@@ -360,6 +369,7 @@ async fn a_signed_out_device_can_be_revoked() {
         .unwrap();
     let revoked = devices::revoke(
         &pool,
+        &products::testing(),
         alice,
         &[device.endpoint_id],
         RevokedBy::AccountPage,
@@ -383,11 +393,11 @@ async fn a_welcome_over_the_event_limit_gets_the_newest_events() {
     for seed in 1..=5 {
         register(&pool, alice, &new_device(seed, "x"), 100).await;
     }
-    let (all, truncated) = devices::events_since(&pool, alice, "desk-show", 0, 10)
+    let (all, truncated) = devices::events_since(&pool, alice, "example-remote", 0, 10)
         .await
         .unwrap();
     assert!(!truncated);
-    let (newest, truncated) = devices::events_since(&pool, alice, "desk-show", 0, 3)
+    let (newest, truncated) = devices::events_since(&pool, alice, "example-remote", 0, 3)
         .await
         .unwrap();
     assert!(truncated);
@@ -404,9 +414,17 @@ async fn deleting_an_account_removes_its_devices() {
     let alice = user(&pool, "alice").await;
     register(&pool, alice, &new_device(1, "Home PC"), 100).await;
     register(&pool, alice, &new_device(2, "Laptop"), 100).await;
-    devices::revoke(&pool, alice, &[key(2)], RevokedBy::Admin, None, 110)
-        .await
-        .unwrap();
+    devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(2)],
+        RevokedBy::Admin,
+        None,
+        110,
+    )
+    .await
+    .unwrap();
     users::delete(
         &pool,
         &Username::new("alice").unwrap(),
@@ -446,9 +464,17 @@ async fn a_revoked_key_stays_revoked_after_its_account_is_deleted() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     register(&pool, alice, &new_device(1, "Laptop"), 100).await;
-    devices::revoke(&pool, alice, &[key(1)], RevokedBy::Admin, None, 110)
-        .await
-        .unwrap();
+    devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(1)],
+        RevokedBy::Admin,
+        None,
+        110,
+    )
+    .await
+    .unwrap();
     users::delete(
         &pool,
         &Username::new("alice").unwrap(),
@@ -550,9 +576,17 @@ async fn an_account_holds_a_limited_number_of_devices() {
         register(&pool, alice, &new_device(200, "one more"), 100).await,
         Registration::TooMany
     ));
-    devices::revoke(&pool, alice, &[key(0)], RevokedBy::Cli, None, 110)
-        .await
-        .unwrap();
+    devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(0)],
+        RevokedBy::Cli,
+        None,
+        110,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         register(&pool, alice, &new_device(200, "one more"), 120).await,
         Registration::Registered { new: true, .. }
@@ -574,7 +608,7 @@ async fn settings_change_the_entry() {
         &Settings {
             name: Some(" Study ".to_owned()),
             accept_remote: Some(true),
-            services: Some(vec!["inputshow/1".to_owned()]),
+            services: Some(vec!["example/1".to_owned()]),
             ..Settings::default()
         },
         audit::Actor::Device,
@@ -585,7 +619,7 @@ async fn settings_change_the_entry() {
     .unwrap();
     assert_eq!(updated.name, "Study");
     assert!(updated.accept_remote && !updated.unattended);
-    assert_eq!(updated.services, ["inputshow/1"]);
+    assert_eq!(updated.services, ["example/1"]);
     assert!(
         devices::update_settings(
             &pool,
@@ -620,21 +654,44 @@ async fn the_relay_admits_active_devices_of_accounts_with_two_step_verification(
     register(&pool, alice, &new_device(1, "a1"), 100).await;
     register(&pool, alice, &new_device(2, "a2"), 100).await;
     register(&pool, bob, &new_device(3, "b1"), 100).await;
-    assert!(admitted_keys(devices::admissible(&pool, true).await.unwrap()).is_empty());
+    assert!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        )
+        .is_empty()
+    );
     assert!(!devices::remote_access(&pool, alice, true).await.unwrap());
 
     enroll(&pool, alice).await;
     assert!(two_factor::is_enrolled(&pool, alice).await.unwrap());
     assert!(devices::remote_access(&pool, alice, true).await.unwrap());
-    let mut admitted = admitted_keys(devices::admissible(&pool, true).await.unwrap());
+    let mut admitted = admitted_keys(
+        devices::admissible(&pool, &products::testing(), true)
+            .await
+            .unwrap(),
+    );
     admitted.sort();
     assert_eq!(admitted, [key(1), key(2)]);
 
-    devices::revoke(&pool, alice, &[key(2)], RevokedBy::Cli, None, 110)
-        .await
-        .unwrap();
+    devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(2)],
+        RevokedBy::Cli,
+        None,
+        110,
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        admitted_keys(devices::admissible(&pool, true).await.unwrap()),
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        ),
         [key(1)]
     );
     // A signed-out device is not admitted either.
@@ -642,16 +699,34 @@ async fn the_relay_admits_active_devices_of_accounts_with_two_step_verification(
     devices::leave(&pool, a1.id, audit::Actor::Device, 115)
         .await
         .unwrap();
-    assert!(admitted_keys(devices::admissible(&pool, true).await.unwrap()).is_empty());
+    assert!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        )
+        .is_empty()
+    );
     register(&pool, alice, &new_device(1, "a1"), 116).await;
     assert_eq!(
-        admitted_keys(devices::admissible(&pool, true).await.unwrap()),
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        ),
         [key(1)]
     );
     users::set_enabled(&pool, &Username::new("alice").unwrap(), false)
         .await
         .unwrap();
-    assert!(admitted_keys(devices::admissible(&pool, true).await.unwrap()).is_empty());
+    assert!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        )
+        .is_empty()
+    );
     assert!(!devices::remote_access(&pool, alice, true).await.unwrap());
 }
 
@@ -667,7 +742,11 @@ async fn remote_access_needs_no_two_step_verification_unless_required() {
 
     assert!(devices::remote_access(&pool, alice, false).await.unwrap());
     assert!(devices::remote_access(&pool, bob, false).await.unwrap());
-    let mut admitted = admitted_keys(devices::admissible(&pool, false).await.unwrap());
+    let mut admitted = admitted_keys(
+        devices::admissible(&pool, &products::testing(), false)
+            .await
+            .unwrap(),
+    );
     admitted.sort();
     assert_eq!(admitted, [key(1), key(2)]);
     let mut accounts = account_ids(devices::remote_access_accounts(&pool, false).await.unwrap());
@@ -677,7 +756,11 @@ async fn remote_access_needs_no_two_step_verification_unless_required() {
     // Required, only bob's account qualifies: the behaviour before the setting.
     assert!(!devices::remote_access(&pool, alice, true).await.unwrap());
     assert_eq!(
-        admitted_keys(devices::admissible(&pool, true).await.unwrap()),
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        ),
         [key(2)]
     );
     assert_eq!(
@@ -691,13 +774,24 @@ async fn remote_access_needs_no_two_step_verification_unless_required() {
         .await
         .unwrap();
     assert_eq!(
-        admitted_keys(devices::admissible(&pool, false).await.unwrap()),
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), false)
+                .await
+                .unwrap()
+        ),
         [key(2)]
     );
     users::set_enabled(&pool, &Username::new("bob").unwrap(), false)
         .await
         .unwrap();
-    assert!(admitted_keys(devices::admissible(&pool, false).await.unwrap()).is_empty());
+    assert!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), false)
+                .await
+                .unwrap()
+        )
+        .is_empty()
+    );
     assert!(!devices::remote_access(&pool, bob, false).await.unwrap());
     assert_eq!(
         account_ids(devices::remote_access_accounts(&pool, false).await.unwrap()),
@@ -741,9 +835,17 @@ async fn approvals_and_applied_revocations_are_recorded() {
         [ids[1]]
     );
 
-    devices::revoke(&pool, alice, &[key(1)], RevokedBy::AccountPage, None, 130)
-        .await
-        .unwrap();
+    devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(1)],
+        RevokedBy::AccountPage,
+        None,
+        130,
+    )
+    .await
+    .unwrap();
     // Only revoked devices of the same account count, and each only once.
     let recorded = devices::record_applied(&pool, ids[2], &[key(1), key(2), key(9)], 140)
         .await
@@ -773,26 +875,26 @@ async fn the_event_log_tells_a_device_when_it_fell_behind() {
     let alice = user(&pool, "alice").await;
     register(&pool, alice, &new_device(1, "a"), 100).await;
     register(&pool, alice, &new_device(2, "b"), 200).await;
-    let (events, truncated) = devices::events_since(&pool, alice, "desk-show", 0, 100)
+    let (events, truncated) = devices::events_since(&pool, alice, "example-remote", 0, 100)
         .await
         .unwrap();
     assert_eq!(events.len(), 2);
     assert!(!truncated);
     let first = events[0].seq;
 
-    let (after, truncated) = devices::events_since(&pool, alice, "desk-show", first, 100)
+    let (after, truncated) = devices::events_since(&pool, alice, "example-remote", first, 100)
         .await
         .unwrap();
     assert_eq!(after.len(), 1);
     assert!(!truncated);
-    let (limited, truncated) = devices::events_since(&pool, alice, "desk-show", 0, 1)
+    let (limited, truncated) = devices::events_since(&pool, alice, "example-remote", 0, 1)
         .await
         .unwrap();
     assert_eq!(limited.len(), 1);
     assert!(truncated, "more than the limit");
 
     assert_eq!(devices::purge_events(&pool, 150).await.unwrap(), 1);
-    let (after, truncated) = devices::events_since(&pool, alice, "desk-show", first, 100)
+    let (after, truncated) = devices::events_since(&pool, alice, "example-remote", first, 100)
         .await
         .unwrap();
     assert_eq!(after.len(), 1);
@@ -881,7 +983,7 @@ async fn devices_added_and_revoked_queue_the_mini_programs_messages() {
             serde_json::json!({
                 "endpoint_id": key(2).to_hex(),
                 "name": "Home PC",
-                "product": "desk-show",
+                "product": "example-remote",
                 "platform": "windows",
                 "at": 110,
             })
@@ -893,6 +995,7 @@ async fn devices_added_and_revoked_queue_the_mini_programs_messages() {
     // Devices revoked together are one message.
     let revoked = devices::revoke(
         &pool,
+        &products::testing(),
         alice,
         &[key(2), key(3), key(9)],
         RevokedBy::Admin,
@@ -903,9 +1006,17 @@ async fn devices_added_and_revoked_queue_the_mini_programs_messages() {
     .unwrap();
     assert_eq!(revoked.len(), 2);
     // Nothing revoked, nothing said.
-    devices::revoke(&pool, alice, &[key(2)], RevokedBy::Cli, None, 160)
-        .await
-        .unwrap();
+    devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(2)],
+        RevokedBy::Cli,
+        None,
+        160,
+    )
+    .await
+    .unwrap();
     let all = queued(&pool).await;
     assert_eq!(all.len(), 3, "{all:?}");
     assert_eq!(
@@ -954,63 +1065,75 @@ async fn each_licence_only_product_has_a_cap_of_its_own() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     assert_eq!(
-        devices::device_cap("input-show"),
+        devices::device_cap(&products::testing(), "example-app"),
         devices::MAX_LICENCE_DEVICES_PER_PRODUCT
     );
     assert_eq!(
-        devices::device_cap("desk-show"),
+        devices::device_cap(&products::testing(), "example-remote"),
         devices::MAX_DEVICES_PER_ACCOUNT
     );
-    // Desk Show and gono.md share the remote cap.
+    // Remote products share the remote cap, products the configuration does not name too.
     for seed in 0..devices::MAX_DEVICES_PER_ACCOUNT {
         let seed = u8::try_from(seed).unwrap();
         let product = if seed % 2 == 0 {
-            "desk-show"
+            "example-remote"
         } else {
-            "gono-md"
+            "example-unlisted"
         };
         register(&pool, alice, &device_of(seed, "d", product), 100).await;
     }
     assert!(matches!(
-        register(&pool, alice, &device_of(200, "one more", "gono-md"), 100).await,
+        register(
+            &pool,
+            alice,
+            &device_of(200, "one more", "example-unlisted"),
+            100
+        )
+        .await,
         Registration::TooMany
     ));
-    // Input Show's devices count apart.
+    // A licence-only product's devices count apart.
     for seed in 0..devices::MAX_LICENCE_DEVICES_PER_PRODUCT {
         let seed = 100 + u8::try_from(seed).unwrap();
         assert!(matches!(
-            register(&pool, alice, &device_of(seed, "i", "input-show"), 100).await,
+            register(&pool, alice, &device_of(seed, "i", "example-app"), 100).await,
             Registration::Registered { new: true, .. }
         ));
     }
     assert!(matches!(
-        register(&pool, alice, &device_of(201, "one more", "input-show"), 100).await,
+        register(
+            &pool,
+            alice,
+            &device_of(201, "one more", "example-app"),
+            100
+        )
+        .await,
         Registration::TooMany
     ));
     assert_eq!(
-        devices::count_active(&pool, alice, "desk-show")
+        devices::count_active(&pool, &products::testing(), alice, "example-remote")
             .await
             .unwrap(),
         devices::MAX_DEVICES_PER_ACCOUNT
     );
     assert_eq!(
-        devices::count_active(&pool, alice, "input-show")
+        devices::count_active(&pool, &products::testing(), alice, "example-app")
             .await
             .unwrap(),
         devices::MAX_LICENCE_DEVICES_PER_PRODUCT
     );
     // A device moving into a full cap is refused, and stays what it was.
     assert!(matches!(
-        register(&pool, alice, &device_of(0, "d", "input-show"), 110).await,
+        register(&pool, alice, &device_of(0, "d", "example-app"), 110).await,
         Registration::TooMany
     ));
     assert_eq!(
         devices::find(&pool, key(0)).await.unwrap().unwrap().product,
-        "desk-show"
+        "example-remote"
     );
     // Within the remote cap a device moves freely.
     assert!(matches!(
-        register(&pool, alice, &device_of(0, "d", "gono-md"), 110).await,
+        register(&pool, alice, &device_of(0, "d", "example-unlisted"), 110).await,
         Registration::Registered { new: false, .. }
     ));
 }
@@ -1030,52 +1153,82 @@ async fn licence_only_devices_stay_out_of_directories_events_and_the_relay() {
     .await
     .unwrap();
 
-    register(&pool, alice, &device_of(1, "Input", "input-show"), 100).await;
-    assert!(events_of(&pool, alice, "input-show").await.is_empty());
-    assert!(events_of(&pool, alice, "desk-show").await.is_empty());
+    register(&pool, alice, &device_of(1, "App", "example-app"), 100).await;
+    assert!(events_of(&pool, alice, "example-app").await.is_empty());
+    assert!(events_of(&pool, alice, "example-remote").await.is_empty());
     assert!(queued(&pool).await.is_empty(), "no mini program message");
-    assert!(admitted_keys(devices::admissible(&pool, true).await.unwrap()).is_empty());
-
-    // A Desk Show device is heard by Desk Show's devices only.
-    register(&pool, alice, &device_of(2, "Desk", "desk-show"), 110).await;
-    assert_eq!(
-        events_of(&pool, alice, "desk-show").await,
-        [("device.added".to_owned(), Some("desk-show".to_owned()))]
+    assert!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        )
+        .is_empty()
     );
-    assert!(events_of(&pool, alice, "gono-md").await.is_empty());
+
+    // A remote product's device is heard by that product's devices only.
+    register(&pool, alice, &device_of(2, "Remote", "example-remote"), 110).await;
     assert_eq!(
-        admitted_keys(devices::admissible(&pool, true).await.unwrap()),
+        events_of(&pool, alice, "example-remote").await,
+        [("device.added".to_owned(), Some("example-remote".to_owned()))]
+    );
+    assert!(events_of(&pool, alice, "example-unlisted").await.is_empty());
+    assert_eq!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        ),
         [key(2)]
     );
     assert_eq!(queued(&pool).await.len(), 1);
 
-    // Revoked together, only the Desk Show device is an event and in the message.
-    let revoked = devices::revoke(&pool, alice, &[key(1), key(2)], RevokedBy::Admin, None, 120)
-        .await
-        .unwrap();
+    // Revoked together, only the remote device is an event and in the message.
+    let revoked = devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(1), key(2)],
+        RevokedBy::Admin,
+        None,
+        120,
+    )
+    .await
+    .unwrap();
     assert_eq!(revoked.len(), 2);
-    let kinds = events_of(&pool, alice, "desk-show").await;
+    let kinds = events_of(&pool, alice, "example-remote").await;
     assert_eq!(kinds.len(), 2);
     assert_eq!(
         kinds[1],
-        ("device.revoked".to_owned(), Some("desk-show".to_owned()))
+        (
+            "device.revoked".to_owned(),
+            Some("example-remote".to_owned())
+        )
     );
-    assert!(events_of(&pool, alice, "input-show").await.is_empty());
+    assert!(events_of(&pool, alice, "example-app").await.is_empty());
     let all = queued(&pool).await;
     assert_eq!(all.len(), 2, "{all:?}");
     assert_eq!(
         all[1].1["devices"],
-        serde_json::json!([{ "endpoint_id": key(2).to_hex(), "name": "Desk" }])
+        serde_json::json!([{ "endpoint_id": key(2).to_hex(), "name": "Remote" }])
     );
 
     // Revoking licence-only devices alone sends no message, and takes no send.
     wechat::subscribe(&pool, identity, &[(Message::DeviceRevoked, "tR")], 125)
         .await
         .unwrap();
-    register(&pool, alice, &device_of(3, "Input 2", "input-show"), 130).await;
-    devices::revoke(&pool, alice, &[key(3)], RevokedBy::Cli, None, 140)
-        .await
-        .unwrap();
+    register(&pool, alice, &device_of(3, "App 2", "example-app"), 130).await;
+    devices::revoke(
+        &pool,
+        &products::testing(),
+        alice,
+        &[key(3)],
+        RevokedBy::Cli,
+        None,
+        140,
+    )
+    .await
+    .unwrap();
     assert_eq!(queued(&pool).await.len(), 2);
     assert_eq!(
         wechat::subscriptions(&pool, identity).await.unwrap().len(),
@@ -1088,28 +1241,46 @@ async fn a_device_registering_as_another_product_moves_to_its_directory() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     enroll(&pool, alice).await;
-    register(&pool, alice, &device_of(1, "PC", "input-show"), 100).await;
-    assert!(admitted_keys(devices::admissible(&pool, true).await.unwrap()).is_empty());
+    register(&pool, alice, &device_of(1, "PC", "example-app"), 100).await;
+    assert!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        )
+        .is_empty()
+    );
 
     // Into a remote product: its devices hear of it, and the relay admits it.
     assert!(matches!(
-        register(&pool, alice, &device_of(1, "PC", "desk-show"), 110).await,
+        register(&pool, alice, &device_of(1, "PC", "example-remote"), 110).await,
         Registration::Registered { new: false, .. }
     ));
     assert_eq!(
-        events_of(&pool, alice, "desk-show").await,
-        [("device.added".to_owned(), Some("desk-show".to_owned()))]
+        events_of(&pool, alice, "example-remote").await,
+        [("device.added".to_owned(), Some("example-remote".to_owned()))]
     );
     assert_eq!(
-        admitted_keys(devices::admissible(&pool, true).await.unwrap()),
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        ),
         [key(1)]
     );
     // Registering again as the same product adds nothing.
-    register(&pool, alice, &device_of(1, "PC", "desk-show"), 120).await;
-    assert_eq!(events_of(&pool, alice, "desk-show").await.len(), 1);
+    register(&pool, alice, &device_of(1, "PC", "example-remote"), 120).await;
+    assert_eq!(events_of(&pool, alice, "example-remote").await.len(), 1);
 
     // Out of it: the relay no longer admits it.
-    register(&pool, alice, &device_of(1, "PC", "input-show"), 130).await;
-    assert!(admitted_keys(devices::admissible(&pool, true).await.unwrap()).is_empty());
-    assert!(events_of(&pool, alice, "input-show").await.is_empty());
+    register(&pool, alice, &device_of(1, "PC", "example-app"), 130).await;
+    assert!(
+        admitted_keys(
+            devices::admissible(&pool, &products::testing(), true)
+                .await
+                .unwrap()
+        )
+        .is_empty()
+    );
+    assert!(events_of(&pool, alice, "example-app").await.is_empty());
 }

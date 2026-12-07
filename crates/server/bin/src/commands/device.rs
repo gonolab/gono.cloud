@@ -25,7 +25,7 @@ use crate::cli::DeviceCommand;
 
 /// Runs one `device` subcommand.
 pub async fn run(config_path: &Path, command: DeviceCommand) -> anyhow::Result<()> {
-    let (_, pool) = open_database(config_path).await?;
+    let (config, pool) = open_database(config_path).await?;
     let result = async {
         match command {
             DeviceCommand::List { username } => {
@@ -94,9 +94,16 @@ pub async fn run(config_path: &Path, command: DeviceCommand) -> anyhow::Result<(
                     println!("Revoke them as well if they should not be.");
                 }
                 confirmed(&key, confirm.as_deref())?;
-                let revoked =
-                    devices::revoke(&pool, user.id, &[key], RevokedBy::Cli, None, db::unix_now())
-                        .await?;
+                let revoked = devices::revoke(
+                    &pool,
+                    &config.products,
+                    user.id,
+                    &[key],
+                    RevokedBy::Cli,
+                    None,
+                    db::unix_now(),
+                )
+                .await?;
                 if revoked.is_empty() {
                     println!("Nothing to revoke: the device changed in the meantime.");
                 } else {

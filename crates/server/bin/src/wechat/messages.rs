@@ -747,7 +747,7 @@ mod tests {
             serde_json::json!({
                 "endpoint_id": "ab".repeat(32),
                 "name": "Home PC",
-                "product": "desk-show",
+                "product": "example-remote",
                 "platform": "macos",
                 "at": AT,
             }),

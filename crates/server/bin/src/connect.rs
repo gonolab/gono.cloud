@@ -38,7 +38,7 @@ use axum::{
 };
 use gono_protocol::connect::{LoginStart, PollRequest, close, limits};
 use gono_server_connect::{Connect, DeviceLogin, Outgoing, Session};
-use gono_server_core::{audit::Actor, db, products};
+use gono_server_core::{audit::Actor, db};
 
 use crate::{
     app::{AppState, authenticate},
@@ -211,7 +211,7 @@ pub async fn websocket(
         Err(response) => return *response,
     };
     // A licence-only product has no control channel (`gono_server_core::products`).
-    if !products::is_remote(&login.device.product) {
+    if !state.products.is_remote(&login.device.product) {
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade
@@ -473,6 +473,7 @@ mod tests {
                 base_url: base_url.clone(),
                 relay_url: relay.then(|| "https://relay.example.com".parse().unwrap()),
                 require_two_factor,
+                products: Arc::new(gono_server_core::products::testing()),
             },
         )
         .await
@@ -500,7 +501,7 @@ mod tests {
             restores: Default::default(),
             code_sign_in: None,
             code_attempts: Default::default(),
-            sales: Default::default(),
+            products: Arc::new(gono_server_core::products::testing()),
             pages: None,
             licences: None,
         };
@@ -579,10 +580,10 @@ mod tests {
             .await
         }
 
-        /// Starts a registration of `key` as a Desk Show device; returns the answer and the
+        /// Starts a registration of `key` as a Example Remote device; returns the answer and the
         /// login token.
         async fn start(&self, key: &SecretKey, name: &str) -> (LoginStarted, String) {
-            self.start_as(key, name, "desk-show").await
+            self.start_as(key, name, "example-remote").await
         }
 
         /// Starts a registration of `key` as a device of `product`.
@@ -619,10 +620,10 @@ mod tests {
                 .await
         }
 
-        /// Registers `key` as a Desk Show device, granting the flow directly, and returns its
+        /// Registers `key` as a Example Remote device, granting the flow directly, and returns its
         /// app password.
         async fn register(&self, key: &SecretKey, name: &str) -> String {
-            self.register_as(key, name, "desk-show").await
+            self.register_as(key, name, "example-remote").await
         }
 
         /// Registers `key` as a device of `product`, granting the flow directly.
@@ -670,7 +671,7 @@ mod tests {
                 features: Vec::new(),
                 settings: Some(SettingsChange {
                     accept_remote: Some(true),
-                    services: Some(vec!["inputshow/1".to_owned()]),
+                    services: Some(vec!["example/1".to_owned()]),
                     ..SettingsChange::default()
                 }),
             });
@@ -760,7 +761,7 @@ mod tests {
         let connect = ClientMessage::Connect {
             id: 1,
             target,
-            service: "inputshow/1".to_owned(),
+            service: "example/1".to_owned(),
             purpose: Purpose::Session,
             request_id: None,
         };
@@ -782,6 +783,7 @@ mod tests {
         // Revoking the phone closes its channel and tells the home PC.
         devices::revoke(
             &f.state.db,
+            &f.state.products,
             f.alice,
             &[EndpointId(*key(2).public().as_bytes())],
             RevokedBy::AccountPage,
@@ -862,7 +864,7 @@ mod tests {
     async fn a_licence_only_device_has_no_control_channel_and_signs_out() {
         // Without two-step verification on a server that requires it for remote access.
         let f = fixture_with(false, true).await;
-        let password = f.register_as(&key(5), "Mac", "input-show").await;
+        let password = f.register_as(&key(5), "Mac", "example-app").await;
         let mut request = format!("ws://{}{}", f.address, paths::WEBSOCKET)
             .into_client_request()
             .unwrap();
@@ -902,7 +904,7 @@ mod tests {
         // A remote product is refused at the start.
         let body = serde_json::json!({
             "endpoint_id": DeviceIdOf(&key(6)).hex(),
-            "product": "desk-show",
+            "product": "example-remote",
             "platform": "windows",
             "name": "PC",
         });
@@ -910,7 +912,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(body.contains("not_offered"), "{body}");
 
-        let password = f.register_as(&key(7), "Mac", "input-show").await;
+        let password = f.register_as(&key(7), "Mac", "example-app").await;
         let basic = format!("Basic {}", STANDARD.encode(format!("alice:{password}")));
         // No control channel at all.
         let (status, _) = f
@@ -933,7 +935,7 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
     }
 
-    /// The account API on a server without the relay, as Input Show uses it.
+    /// The account API on a server without the relay, as Example App uses it.
     #[tokio::test]
     async fn the_account_api_issues_licences_by_seat_and_removes_devices() {
         use gono_protocol::account::{
@@ -941,7 +943,7 @@ mod tests {
         };
         use gono_server_core::{
             audit::Actor,
-            entitlements::{self, LicenceSettings, NewGrant, Plan, Source},
+            entitlements::{self, LicenceSettings, NewGrant, Source},
             licence::LicenceKey,
         };
 
@@ -955,8 +957,8 @@ mod tests {
                 grace: 0,
             },
         }));
-        let first = f.register_as(&key(1), "Mac", "input-show").await;
-        let second = f.register_as(&key(2), "PC", "input-show").await;
+        let first = f.register_as(&key(1), "Mac", "example-app").await;
+        let second = f.register_as(&key(2), "PC", "example-app").await;
         let basic =
             |password: &str| format!("Basic {}", STANDARD.encode(format!("alice:{password}")));
         let (first, second) = (basic(&first), basic(&second));
@@ -972,7 +974,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let info: AccountInfo = serde_json::from_str(&body).unwrap();
         assert_eq!(info.username, "alice");
-        assert_eq!(info.product, "input-show");
+        assert_eq!(info.product, "example-app");
         assert_eq!(info.entitlement, None);
         assert_eq!((info.seats.taken, info.seats.limit), (0, 5));
         assert_eq!(info.devices.len(), 2);
@@ -991,8 +993,8 @@ mod tests {
             &f.state.db,
             f.alice,
             &NewGrant {
-                product: "input-show",
-                plan: Plan::Month,
+                product: f.state.products.find("example-app").unwrap(),
+                plan: f.state.products.plan("example-app", "month").unwrap().1,
                 source: Source::Admin,
                 source_ref: "",
                 actor: Actor::Cli,
@@ -1005,7 +1007,7 @@ mod tests {
         entitlements::set_seats(
             &f.state.db,
             f.alice,
-            "input-show",
+            "example-app",
             1,
             Actor::Cli,
             db::unix_now(),
@@ -1085,20 +1087,18 @@ mod tests {
     #[tokio::test]
     async fn a_device_redeems_a_code_once_and_failures_are_limited() {
         use gono_protocol::account::{AccountInfo, CodeUsed, RedeemedCode, paths as account};
-        use gono_server_core::{
-            codes::{self, NewBatch},
-            entitlements::Plan,
-        };
+        use gono_server_core::codes::{self, NewBatch};
 
         let f = fixture_on(false, true, false).await;
-        let password = f.register_as(&key(1), "Mac", "input-show").await;
+        let password = f.register_as(&key(1), "Mac", "example-app").await;
         let basic = format!("Basic {}", STANDARD.encode(format!("alice:{password}")));
         let (_, made) = codes::create(
             &f.state.db,
+            &f.state.products,
             &NewBatch {
                 name: "launch",
-                product: "input-show",
-                plan: Plan::Year,
+                product: "example-app",
+                plan: "year",
                 size: 2,
                 actor: Actor::Cli,
             },
@@ -1126,7 +1126,7 @@ mod tests {
         let redeemed: RedeemedCode = serde_json::from_str(&body).unwrap();
         assert_eq!(
             (redeemed.product.as_str(), redeemed.plan.as_str()),
-            ("input-show", "year")
+            ("example-app", "year")
         );
         assert_eq!(redeemed.entitlement.plan, "year");
         assert!(redeemed.entitlement.active);
@@ -1210,7 +1210,7 @@ mod tests {
             let short = gono_protocol::connect::DeviceId::from(key(4).public()).short();
             assert!(body.contains(&short), "{body}");
             assert!(
-                body.contains("Desk Show") && body.contains("Windows"),
+                body.contains("Example Remote") && body.contains("Windows"),
                 "{body}"
             );
             assert!(body.contains("for remote access?"), "{body}");
@@ -1240,7 +1240,7 @@ mod tests {
 
         // A licence-only device only signs in, without two-step verification.
         let f = fixture_with(false, true).await;
-        let (started, token) = f.start_as(&key(5), "Mac", "input-show").await;
+        let (started, token) = f.start_as(&key(5), "Mac", "example-app").await;
         let session = web_sessions::create(&f.state.db, f.alice, db::unix_now())
             .await
             .unwrap();
@@ -1250,7 +1250,7 @@ mod tests {
             .send("GET", &page, &[("Cookie", &cookie)], String::new())
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("Input Show"), "{body}");
+        assert!(body.contains("Example App"), "{body}");
         assert!(body.contains("Add this device to your account?"), "{body}");
         assert!(body.contains("cannot reach your other devices"), "{body}");
         let csrf = f.state.web.session_csrf(session.expose_secret());

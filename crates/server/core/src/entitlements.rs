@@ -1,10 +1,12 @@
 //! Entitlements, their grants, and the licences devices hold (`docs/account-api.md`).
 //!
-//! - **An entitlement** says that an account may use a product's paid features until
-//!   `paid_until`. It is generic: any product the server knows ([`crate::products`]) can have
-//!   one.
-//! - **A grant** adds 1, 3 or 12 calendar months ([`Plan`]) from the later of now and
-//!   `paid_until` ([`add_months`]). Grants are kept, append-only, with where they came from
+//! - **An entitlement** says that an account may use a product's paid features of a tier
+//!   until `paid_until`. It is generic: any product of the configuration ([`crate::products`])
+//!   can have one.
+//! - **A grant** adds a plan of the product ([`crate::products::Plan`]): calendar months
+//!   ([`add_months`]) or days, from the later of now and `paid_until`. It sets the
+//!   entitlement's plan and tier to the plan's; a new entitlement, or one whose tier changes,
+//!   gets the seats of the tier. Grants are kept, append-only, with where they came from
 //!   ([`Source`]) and who made them; each writes the audit record `entitlement.granted`.
 //! - **A licence** is a token signed with the server's licence key ([`crate::licence`]) that a
 //!   device of the account checks offline. [`issue`] gives one to a device of an active
@@ -30,53 +32,15 @@ use crate::{
     devices::{self, Device},
     error::{Error, Result},
     licence::{self, Licence, LicenceKey},
-    products,
+    products::{Plan, Product, Products},
 };
 
-/// Seats of a new entitlement: devices that may hold a licence at once.
+/// Seats of a new entitlement when neither its tier nor its product sets them: devices that may
+/// hold a licence at once.
 pub const DEFAULT_SEATS: i64 = 5;
 
 /// The most seats an entitlement may have (the cap of a licence-only product's devices).
 pub const MAX_SEATS: i64 = 50;
-
-/// How long a grant runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Plan {
-    /// One calendar month.
-    Month,
-    /// Three calendar months.
-    Quarter,
-    /// Twelve calendar months.
-    Year,
-}
-
-impl Plan {
-    /// Every plan, shortest first.
-    pub const ALL: [Self; 3] = [Self::Month, Self::Quarter, Self::Year];
-
-    /// The stored and wire form.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Month => "month",
-            Self::Quarter => "quarter",
-            Self::Year => "year",
-        }
-    }
-
-    /// The plan of a stored or typed form.
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|plan| plan.as_str() == text)
-    }
-
-    /// The calendar months a grant of the plan adds.
-    pub fn months(self) -> u32 {
-        match self {
-            Self::Month => 1,
-            Self::Quarter => 3,
-            Self::Year => 12,
-        }
-    }
-}
 
 /// Where a grant came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,8 +73,10 @@ pub struct Entitlement {
     pub product: String,
     /// The opaque ID licence tokens name the account by (`a_` and 16 characters).
     pub account_ref: String,
-    /// The plan of the latest grant.
-    pub plan: Plan,
+    /// The plan of the latest grant, by its ID.
+    pub plan: String,
+    /// The tier of the latest grant, by its ID.
+    pub tier: String,
     /// Paid up until then, UNIX seconds.
     pub paid_until: i64,
     /// Devices that may hold a licence at once.
@@ -134,6 +100,7 @@ struct EntitlementRow {
     product: String,
     account_ref: String,
     plan: String,
+    tier: String,
     paid_until: i64,
     seats: i64,
     created_at: i64,
@@ -146,8 +113,8 @@ impl From<EntitlementRow> for Entitlement {
             user_id: row.user_id,
             product: row.product,
             account_ref: row.account_ref,
-            // The column has a CHECK; a later plan would be read as the longest.
-            plan: Plan::parse(&row.plan).unwrap_or(Plan::Year),
+            plan: row.plan,
+            tier: row.tier,
             paid_until: row.paid_until,
             seats: row.seats,
             created_at: row.created_at,
@@ -157,15 +124,17 @@ impl From<EntitlementRow> for Entitlement {
 }
 
 const ENTITLEMENT_COLUMNS: &str =
-    "user_id, product, account_ref, plan, paid_until, seats, created_at, updated_at";
+    "user_id, product, account_ref, plan, tier, paid_until, seats, created_at, updated_at";
 
 /// A grant, as kept.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct Grant {
     /// Row id; later grants have larger ids.
     pub id: i64,
-    /// The plan, as stored.
+    /// The plan, by its ID.
     pub plan: String,
+    /// The plan's tier when it was granted.
+    pub tier: String,
     /// When it started counting.
     pub starts_at: i64,
     /// When it ends: the entitlement's `paid_until` right after it.
@@ -206,7 +175,7 @@ pub async fn list(pool: &Pool, user_id: i64) -> Result<Vec<Entitlement>> {
 /// The grants of `user_id` for `product`, latest first.
 pub async fn grants(pool: &Pool, user_id: i64, product: &str) -> Result<Vec<Grant>> {
     Ok(sqlx::query_as(
-        "SELECT id, plan, starts_at, ends_at, source, source_ref, actor, granted_at \
+        "SELECT id, plan, tier, starts_at, ends_at, source, source_ref, actor, granted_at \
          FROM entitlement_grants WHERE user_id = ? AND product = ? ORDER BY id DESC",
     )
     .bind(user_id)
@@ -218,10 +187,10 @@ pub async fn grants(pool: &Pool, user_id: i64, product: &str) -> Result<Vec<Gran
 /// A grant to make.
 #[derive(Debug, Clone)]
 pub struct NewGrant<'a> {
-    /// The product: one the server knows.
-    pub product: &'a str,
-    /// How long it runs.
-    pub plan: Plan,
+    /// The product.
+    pub product: &'a Product,
+    /// The plan of the product it adds.
+    pub plan: &'a Plan,
     /// Where it comes from.
     pub source: Source,
     /// What it comes from (at most 255 bytes); empty for an admin's grant.
@@ -247,17 +216,19 @@ pub async fn grant(
 }
 
 /// Grants `new` to `user_id` inside `tx`: the grant starts at the later of `now` and the
-/// entitlement's `paid_until` and adds the plan's calendar months; the entitlement is made with
-/// [`DEFAULT_SEATS`] if the account had none. Writes `entitlement.granted`.
+/// entitlement's `paid_until` and adds the plan's length ([`crate::products::Length`]); the
+/// entitlement takes the plan's ID and tier. The entitlement is made with the seats of the
+/// tier ([`Product::seats_of`]) if the account had none, and gets them when its tier changes.
+/// Writes `entitlement.granted`.
 pub async fn grant_in(
     tx: &mut Tx,
     user_id: i64,
     new: &NewGrant<'_>,
     now: i64,
 ) -> Result<(Entitlement, Grant)> {
-    if products::find(new.product).is_none() {
+    if new.product.plan(&new.plan.id).is_none() {
         return Err(Error::InvalidEntitlement(
-            "the server does not know the product",
+            "the plan is not one of the product's",
         ));
     }
     if new.source_ref.len() > 255 {
@@ -269,51 +240,65 @@ pub async fn grant_in(
         "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
     )))
     .bind(user_id)
-    .bind(new.product)
+    .bind(&new.product.slug)
     .fetch_optional(&mut **tx)
     .await?;
     let starts_at = existing
         .as_ref()
         .map_or(now, |existing| existing.paid_until.max(now));
-    let ends_at = add_months(starts_at, new.plan.months());
-    if existing.is_some() {
-        sqlx::query(
-            "UPDATE entitlements SET plan = ?, paid_until = ?, updated_at = ? \
-             WHERE user_id = ? AND product = ?",
-        )
-        .bind(new.plan.as_str())
-        .bind(ends_at)
-        .bind(now)
-        .bind(user_id)
-        .bind(new.product)
-        .execute(&mut **tx)
-        .await?;
-    } else {
-        sqlx::query(
-            "INSERT INTO entitlements \
-             (user_id, product, account_ref, plan, paid_until, seats, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(user_id)
-        .bind(new.product)
-        .bind(licence::random_id("a_"))
-        .bind(new.plan.as_str())
-        .bind(ends_at)
-        .bind(DEFAULT_SEATS)
-        .bind(now)
-        .bind(now)
-        .execute(&mut **tx)
-        .await?;
+    let ends_at = new.plan.length().end(starts_at);
+    let tier = new.plan.tier.as_str();
+    let seats = new.product.seats_of(tier);
+    match &existing {
+        Some(existing) => {
+            // The seats an admin set stay while the tier does.
+            let seats = if existing.tier == tier {
+                existing.seats
+            } else {
+                seats
+            };
+            sqlx::query(
+                "UPDATE entitlements SET plan = ?, tier = ?, paid_until = ?, seats = ?, \
+                 updated_at = ? WHERE user_id = ? AND product = ?",
+            )
+            .bind(&new.plan.id)
+            .bind(tier)
+            .bind(ends_at)
+            .bind(seats)
+            .bind(now)
+            .bind(user_id)
+            .bind(&new.product.slug)
+            .execute(&mut **tx)
+            .await?;
+        }
+        None => {
+            sqlx::query(
+                "INSERT INTO entitlements (user_id, product, account_ref, plan, tier, \
+                 paid_until, seats, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(user_id)
+            .bind(&new.product.slug)
+            .bind(licence::random_id("a_"))
+            .bind(&new.plan.id)
+            .bind(tier)
+            .bind(ends_at)
+            .bind(seats)
+            .bind(now)
+            .bind(now)
+            .execute(&mut **tx)
+            .await?;
+        }
     }
     let id = db::next_id(tx, "entitlement_grants").await?;
     sqlx::query(
-        "INSERT INTO entitlement_grants (id, user_id, product, plan, starts_at, ends_at, \
-         source, source_ref, actor, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO entitlement_grants (id, user_id, product, plan, tier, starts_at, ends_at, \
+         source, source_ref, actor, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(user_id)
-    .bind(new.product)
-    .bind(new.plan.as_str())
+    .bind(&new.product.slug)
+    .bind(&new.plan.id)
+    .bind(tier)
     .bind(starts_at)
     .bind(ends_at)
     .bind(new.source.as_str())
@@ -327,8 +312,9 @@ pub async fn grant_in(
         &Record::new(user_id, "entitlement.granted", new.actor)
             .client_ip(new.client_ip)
             .details(json!({
-                "product": new.product,
-                "plan": new.plan.as_str(),
+                "product": new.product.slug,
+                "plan": new.plan.id,
+                "tier": tier,
                 "starts_at": starts_at,
                 "ends_at": ends_at,
                 "source": new.source.as_str(),
@@ -341,12 +327,13 @@ pub async fn grant_in(
         "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
     )))
     .bind(user_id)
-    .bind(new.product)
+    .bind(&new.product.slug)
     .fetch_one(&mut **tx)
     .await?;
     let grant = Grant {
         id,
-        plan: new.plan.as_str().to_owned(),
+        plan: new.plan.id.clone(),
+        tier: tier.to_owned(),
         starts_at,
         ends_at,
         source: new.source.as_str().to_owned(),
@@ -552,7 +539,8 @@ pub struct ProductView {
     pub entitlement: Option<Entitlement>,
     /// Devices holding a seat.
     pub seats_taken: i64,
-    /// Seats of the entitlement ([`DEFAULT_SEATS`] without one).
+    /// Seats of the entitlement; without one, those of the product
+    /// ([`Products::default_seats`]).
     pub seats_limit: i64,
     /// The registered devices of the product, oldest first.
     pub devices: Vec<ProductDevice>,
@@ -561,6 +549,7 @@ pub struct ProductView {
 /// The view of `product` for `user_id` at `now`.
 pub async fn product_view(
     pool: &Pool,
+    products: &Products,
     user_id: i64,
     product: &str,
     now: i64,
@@ -589,7 +578,9 @@ pub async fn product_view(
         .filter(|device| device.licensed_until.is_some())
         .count();
     Ok(ProductView {
-        seats_limit: entitlement.as_ref().map_or(DEFAULT_SEATS, |e| e.seats),
+        seats_limit: entitlement
+            .as_ref()
+            .map_or_else(|| products.default_seats(product), |e| e.seats),
         entitlement,
         seats_taken: i64::try_from(seats_taken).unwrap_or(i64::MAX),
         devices,
@@ -613,9 +604,11 @@ pub enum Issued {
 }
 
 /// Issues a licence token to `device` (registered, of a product its account is entitled to)
-/// at `now`: see the module documentation. `client_ip` goes into `licence.issued`.
+/// at `now`: see the module documentation. The token carries the entitlement's tier and the
+/// tier's features in `products`. `client_ip` goes into `licence.issued`.
 pub async fn issue(
     pool: &Pool,
+    products: &Products,
     key: &LicenceKey,
     settings: &LicenceSettings,
     device: &Device,
@@ -672,7 +665,7 @@ pub async fn issue(
         .await?;
         if taken >= entitlement.seats {
             drop(tx);
-            let view = product_view(pool, device.user_id, &device.product, now).await?;
+            let view = product_view(pool, products, device.user_id, &device.product, now).await?;
             return Ok(Issued::TooManyDevices(view));
         }
     }
@@ -686,7 +679,12 @@ pub async fn issue(
         product: device.product.clone(),
         account: entitlement.account_ref.clone(),
         device: device_key,
-        plan: entitlement.plan.as_str().to_owned(),
+        plan: entitlement.plan.clone(),
+        tier: entitlement.tier.clone(),
+        features: products
+            .find(&device.product)
+            .map(|product| product.features_of(&entitlement.tier).to_vec())
+            .unwrap_or_default(),
         paid_until: entitlement.paid_until,
         issued_at: now,
         expires_at,
@@ -725,7 +723,8 @@ pub async fn issue(
                 .client_ip(client_ip)
                 .details(json!({
                     "product": device.product,
-                    "plan": entitlement.plan.as_str(),
+                    "plan": entitlement.plan,
+                    "tier": entitlement.tier,
                     "expires_at": expires_at,
                     "seats": entitlement.seats,
                 })),
@@ -784,18 +783,5 @@ mod tests {
         assert_eq!(add_months(at(2000, 1, 29, 0), 1), at(2000, 2, 29, 0));
         assert_eq!(add_months(at(2026, 5, 5, 0), 0), at(2026, 5, 5, 0));
         assert_eq!(add_months(at(2026, 5, 5, 0), 25), at(2028, 6, 5, 0));
-    }
-
-    #[test]
-    fn plans_have_their_months_and_forms() {
-        assert_eq!(
-            Plan::ALL.map(Plan::months),
-            [1, 3, 12],
-            "month, quarter, year"
-        );
-        for plan in Plan::ALL {
-            assert_eq!(Plan::parse(plan.as_str()), Some(plan));
-        }
-        assert_eq!(Plan::parse("week"), None);
     }
 }

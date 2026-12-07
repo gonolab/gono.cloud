@@ -243,7 +243,7 @@ user sets up there:
 | S3 (`/account/s3`) | The user's buckets and access keys ([s3.md](s3.md)). |
 | Direct connections (`/account/direct`) | The devices registered for remote access ("Remote access" below). |
 | Relay (`/account/relay`) | The relay's address, whether it carries the account's devices at full speed (the relay service) or only at the limited rate (direct connections alone), the devices connected to it now and the sessions they reported. It needs direct connections, which admit the devices to the relay already. |
-| Products (`/account/products`) | The licence-only products such as Input Show: the account's subscription, its seats and the devices signed in, each with "Remove", which signs the device out and frees its seat ("Licences" below). Listed only while the server issues licences; it needs no service. |
+| Products (`/account/products`) | The licence-only products ([Products](#products)): the account's subscription, its seats and the devices signed in, each with "Remove", which signs the device out and frees its seat ("Licences" below). Listed only while the server issues licences; it needs no service. |
 
 The forms of the overview that change how the account signs in or is recovered (binding and
 unbinding WeChat, Google or GitHub, adding, replacing and removing the email address, two-step
@@ -931,10 +931,10 @@ reaches every bucket of the account; `--bucket photos:view` limits it to reading
 
 ## The relay
 
-Devices of Gono products (Input Show today) connect to each other directly when they can. When
-they cannot, for example behind two NATs, they send their packets through a relay. The packets
-are encrypted end to end between the devices; the relay forwards them without seeing their
-content. The relay also tells devices the public address it sees them at (QUIC address
+Devices of remote products ([Products](#products)) connect to each other directly when they
+can. When they cannot, for example behind two NATs, they send their packets through a relay.
+The packets are encrypted end to end between the devices; the relay forwards them without
+seeing their content. The relay also tells devices the public address it sees them at (QUIC address
 discovery, QAD), which they need to punch through NAT and connect directly. Gono Cloud can run
 this relay; it is off by default (`[relay]`, `enabled = false`).
 
@@ -965,7 +965,7 @@ tls_cert = "relay-tls/fullchain.pem"   # relative to the configuration file
 tls_key = "relay-tls/privkey.pem"
 
 # Optional: devices that may use the relay without being registered (tests, a relay on a host
-# of its own): the 64 hex digits Input Show shows for a device.
+# of its own): the 64 hex digits a product shows for a device.
 # allowed_endpoints = [
 #   "6f6e8a2a5c1d0b9e7f3a4c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f",  # laptop
 # ]
@@ -1071,10 +1071,10 @@ With the relay enabled and an https `base_url`, Gono Cloud serves remote access 
 protocol is [connect-protocol.md](connect-protocol.md), and
 [connect-threat-model.md](connect-threat-model.md) says what it protects against.
 
-- **Registering a device.** A device (Input Show) signs in through the browser like a Nextcloud
-  client: it opens a link, the user signs in with the web login password, and the consent page
-  names the device, its platform and its short device ID, which the device shows as well. The
-  device gets a credential of its own, without access to files.
+- **Registering a device.** A device of a remote product signs in through the browser like a
+  Nextcloud client: it opens a link, the user signs in with the web login password, and the
+  consent page names the device, its platform and its short device ID, which the device shows as
+  well. The device gets a credential of its own, without access to files.
 - **Two-step verification is required** when `[connect] require_two_factor = true`. Then only
   accounts with two-step verification on ("Two-step verification" above) register devices,
   reach each other's addresses and use the relay, and the consent page of a device leads
@@ -1125,11 +1125,64 @@ directory. It cannot read the device directory, so it admits only the devices of
 systemd unit whose `ExecStart` is `/usr/local/bin/gono-cloud relay`, and do not run `serve` with
 the same `[relay]` on that host.
 
+## Products
+
+The products whose devices sign in to the server are named in the configuration, one
+`[products.<slug>]` table each; the slug is what the product's devices send (`a-z`, `0-9` and
+`-`, at most 32 characters):
+
+```toml
+[products.example-app]
+name = "Example App"
+name_zh = "示例应用"                 # optional: the name on Chinese pages
+site_name = "Example App"           # optional: the masthead and tab titles of its pages
+class = "licence-only"              # or "remote", the default
+seats = 5                           # devices that may hold a licence at once (1 to 50)
+
+[products.example-app.tiers.basic]
+rank = 1
+
+[products.example-app.tiers.pro]
+rank = 2
+seats = 10
+features = ["rich-clipboard"]
+
+[products.example-app.plans.basic-month]
+tier = "basic"
+months = 1
+
+[products.example-app.plans.pro-year]
+tier = "pro"
+months = 12
+name = "Pro, yearly"
+name_zh = "专业版按年"
+
+[products.example-remote]
+name = "Example Remote"
+```
+
+- **Classes.** A `remote` product's devices use remote access ([The relay](#the-relay)); a
+  `licence-only` product's devices sign in to hold a licence only ([Licences](#licences)). A
+  slug the configuration does not name is remote.
+- **Tiers** are what an entitlement unlocks: seats (the product's when unset) and features,
+  which licence tokens carry for the product to check. A higher `rank` is an upgrade. A product
+  without tiers has one, `default`. `quota` and `services` are read and kept for later releases.
+- **Plans** are what a grant adds: `months` (calendar months) or `days` of a tier. Their IDs
+  (`a-z`, `0-9` and `-`, at most 32 characters) are what the admin UI, the CLI, activation codes
+  and orders name; their names are made from their length ("Monthly", "7 days") unless `name`
+  and `name_zh` say otherwise. A licence-only product without plans can be granted nothing, and
+  `config check` warns of it. `trial`, `trial_mandate` and `converts_to` are read and kept for
+  later releases.
+- **Plugins.** `plugin` names the product's plugin, `builtin:<name>` or a component file whose
+  SHA-256 `plugin_sha256` gives; `allow_grant` lets it grant its own product. They are read and
+  checked; the plugin host comes with a later release.
+- `gono-cloud config check` lists each product with its class, tiers and plans.
+
 ## Licences
 
-Licence-only products such as Input Show sign their devices in to an account only to hold the
-product's licence: a token that the server signs and the product checks offline
-([account-api.md](account-api.md)). Every server with an https `base_url` registers such
+Licence-only products sign their devices in to an account only to hold the product's licence: a
+token that the server signs and the product checks offline, with the plan, the tier and its
+features ([account-api.md](account-api.md)). Every server with an https `base_url` registers such
 devices, with or without the relay; it issues licences only with a licence key:
 
 ```toml
@@ -1151,66 +1204,73 @@ sudo systemctl restart gono-cloud
   key, so losing it means new builds of every product. To rotate it, make a new key with a new
   `key_id` and `key_file` and switch once the products trust both ([account-api.md](account-api.md)
   5.3).
-- **Entitlements** say until when an account has paid for a product, and how many of its
-  devices may hold a licence at once (5 seats by default). Grant them on the account's page of
-  the admin UI, or with the CLI:
+- **Entitlements** say until when an account has paid for a product, its plan and tier, and
+  how many of its devices may hold a licence at once (the tier's seats). Grant a plan on the
+  account's page of the admin UI, or with the CLI:
 
   ```sh
-  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product input-show --grant year
-  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product input-show --seats 10
-  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product input-show
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product example-app --grant pro-year
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product example-app --seats 10
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml user entitlement alice --product example-app
   ```
 
-  A grant adds 1, 3 or 12 calendar months (`month`, `quarter`, `year`) from the later of now and
-  the paid-up date; the last command shows the entitlement, the devices and the grants.
+  A grant adds the plan's months or days from the later of now and the paid-up date, and the
+  entitlement takes the plan's tier at once; seats an admin set stay while the tier does. The
+  last command shows the entitlement, the devices and the grants.
 - **Activation codes** grant a plan to whoever redeems them, in the product, on the account
   page or in the mini program ([account-api.md](account-api.md) 4). Make them in batches; the
   codes are printed once, as CSV, and the server keeps only their hashes:
 
   ```sh
-  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes create --product input-show --plan year --count 100 --batch launch-2026 > launch-2026.csv
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes create --product example-app --plan pro-year --count 100 --batch launch-2026 > launch-2026.csv
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes list
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes show 7K3QD-M9X2P-4HTVA-0BWRE
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml codes disable launch-2026
   ```
 
-  Keep the CSV file as safe as the codes are valuable: they never expire. `disable` refuses a
-  batch's unused codes (a leaked file) until `enable`. The admin UI's Codes tab lists the
+  Keep the CSV file as safe as the codes are valuable: they never expire. A code of a plan that the
+  configuration no longer names is refused, and stays unused until the plan is back. `disable`
+  refuses a batch's unused codes (a leaked file) until `enable`. The admin UI's Codes tab lists the
   batches, disables and enables them, and looks a code up.
 - **Tokens** are valid for `lifetime_days` (30 by default), never past the paid-up date plus
   `grace_days`; devices ask for the next one after `renew_after_days` (7). A device removed on
   the account page or in the mini program frees its seat at once, and keeps working until its
   token expires.
-- **Selling.** A `[sales.<product>]` table puts a product on sale: its purchase page
+- **Selling.** A `[products.<slug>.sale]` table puts a product on sale: its purchase page
   `/account/purchase/<product>` lists the plans with their prices, and the products tab links
-  to it. Prices are strings with at most two decimals, so that none is rounded; a plan without
-  a price is not sold. The optional offer has lower prices for plans bought from `starts` until
-  `ends`, both with their offset:
+  to it. Prices are lists per currency, of plan IDs and strings with at most two decimals, so
+  that none is rounded; a plan without a price is not sold. The page shows the first currency
+  of the configuration. The optional offer has lower prices for plans bought from `starts`
+  until `ends`, both with their offset, per currency too:
 
   ```toml
-  [sales.input-show]
-  currency = "CNY"                           # the default
+  [products.example-app.sale]
   terms_url = "https://example.com/terms"    # optional: the page links to it
   utc_offset = "+08:00"                      # times in reminders; the default is UTC
+  channels = []                              # payment channels, which come with later releases
 
-  [sales.input-show.prices]
-  month = "28.80"
-  quarter = "68.80"
-  year = "198.80"
+  [products.example-app.sale.prices.CNY]
+  basic-month = "28.80"
+  pro-year = "198.80"
 
-  [sales.input-show.offer]
+  [products.example-app.sale.prices.USD]
+  pro-year = "29.99"
+
+  [products.example-app.sale.offer]
   starts = 2027-01-15T00:00:00+08:00
   ends = 2027-04-15T00:00:00+08:00
-  quarter = "58.80"
-  year = "98.80"
+
+  [products.example-app.sale.offer.prices.CNY]
+  pro-year = "98.80"
   ```
 
-  An account that pays a plan below its list price keeps that price for the plan for good, after
-  a lapse too ([account-api.md](account-api.md) 8); the page marks such a price as the
-  account's. Anyone may see the prices: signed out, the page shows what everyone pays now, with
-  a button that signs in and comes back. The offer's end is given in the sale's `utc_offset`
-  (as 北京时间 in Chinese when it is `+08:00`), and the note names the periods that have an offer
-  price.
+  An account that pays a plan below its list price keeps that price for the plan and the currency
+  for good, after a lapse too ([account-api.md](account-api.md) 8); the page marks such a price as
+  the account's. Anyone may see the prices: signed out, the page shows what everyone pays now, with
+  a button that signs in and comes back. The offer's end is given in the sale's `utc_offset` (as
+  北京时间 in Chinese when it is `+08:00`), and the note names the periods that have an offer
+  price. The masthead of the purchase page shows the product's `site_name`, and its tab title is
+  the page's own, "Buy Example App".
   `gono-cloud config check` shows what is sold, times in UTC. Only licence-only
   products are sold, and only with `[licence]`. Payment channels come with later releases:
   until one is configured, the page says that payment is not open and links to the redeem form.
@@ -1226,7 +1286,7 @@ sudo systemctl restart gono-cloud
 
 ## Product pages
 
-`[pages]` serves public pages of the products the server knows, written by the operator as
+`[pages]` serves public pages of the products the configuration names, written by the operator as
 Markdown files: what a product's buyers read on the server's own domain, such as its home, its
 plans, how to cancel a renewal, customer service and the subscription terms. Payment providers
 ask to see such pages on the domain that takes the payments.
@@ -1238,18 +1298,18 @@ dir = "pages"                  # relative to this file: /etc/gono-cloud/pages
 
 ```text
 /etc/gono-cloud/pages/
-  input-show/
-    index.md                   # /products/input-show
-    pro.md                     # /products/input-show/pro
-    cancel.md                  # /products/input-show/cancel
+  example-app/
+    index.md                   # /products/example-app
+    pro.md                     # /products/example-app/pro
+    cancel.md                  # /products/example-app/cancel
     cancel.en.md               # the same for a visitor who reads English
-    _purchase.md               # shown on /account/purchase/input-show
+    _purchase.md               # shown on /account/purchase/example-app
     _footer.md                 # below every page above and the purchase page
 ```
 
 - **Addresses.** `<product>/index.md` is `/products/<product>`, `<product>/<page>.md` is
   `/products/<product>/<page>`. A page name is `a-z`, `0-9` and `-`, at most 64 characters,
-  not starting with `-`. A folder of a product the server does not know is not served.
+  not starting with `-`. A folder of a product the configuration does not name is not served.
 - **Languages.** `<page>.zh.md` or `<page>.en.md` is taken for a visitor of that language (the
   language of the other pages), then `<page>.md`.
 - **Parts.** A file whose name starts with `_` is no page of its own. `_purchase.md` is shown at
@@ -1263,7 +1323,9 @@ dir = "pages"                  # relative to this file: /etc/gono-cloud/pages
   256 KiB, or a missing one, answers `404`. Keep the folder readable by the service user and
   writable only by root, like the configuration.
 - The pages are part of the web UI and need `[files_ui]` on. Anyone may read them; a signed-in
-  visitor keeps the menu of their account. `gono-cloud config check` shows the folder.
+  visitor keeps the menu of their account. The masthead and the tab titles show the product's
+  `site_name` instead of the server's, such as "Cancel auto-renewal – Example App"; account
+  pages keep the server's. `gono-cloud config check` shows the folder.
 
 ## Logs
 

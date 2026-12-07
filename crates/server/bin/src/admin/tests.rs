@@ -129,7 +129,7 @@ async fn fixture() -> Fixture {
         restores: Default::default(),
         code_sign_in: None,
         code_attempts: Default::default(),
-        sales: Default::default(),
+        products: Arc::new(gono_server_core::products::testing()),
         pages: None,
         licences: None,
     };
@@ -1198,12 +1198,12 @@ async fn the_relay_page_shows_settings_sessions_and_refusals() {
     for (kind, details) in [
         (
             "session.started",
-            serde_json::json!({ "service": "inputshow/1", "path": "relayed" }),
+            serde_json::json!({ "service": "example/1", "path": "relayed" }),
         ),
         (
             "session.ended",
             serde_json::json!({
-                "service": "inputshow/1",
+                "service": "example/1",
                 "path": "direct",
                 "bytes_direct": 1_048_576,
                 "bytes_relayed": 2048,
@@ -1251,7 +1251,7 @@ async fn the_relay_page_shows_settings_sessions_and_refusals() {
         body.contains("Relayed") && body.contains("Direct"),
         "{body}"
     );
-    assert!(body.contains("inputshow/1"), "{body}");
+    assert!(body.contains("example/1"), "{body}");
     assert!(
         body.contains(&format!("{} / ", format_bytes(1_048_576))),
         "{body}"
@@ -1284,6 +1284,7 @@ async fn admins_revoke_devices_after_a_second_confirmation() {
                 base_url: "https://cloud.example.com".parse().unwrap(),
                 relay_url: Some("https://relay.example.com".parse().unwrap()),
                 require_two_factor: true,
+                products: Arc::new(gono_server_core::products::testing()),
             },
         )
         .await
@@ -1292,7 +1293,7 @@ async fn admins_revoke_devices_after_a_second_confirmation() {
     let now = db::unix_now();
     let new = NewDevice {
         endpoint_id: EndpointId([7; 32]),
-        product: "desk-show".to_owned(),
+        product: "example-remote".to_owned(),
         platform: "macos".to_owned(),
         name: "Alice's Mac".to_owned(),
         version: String::new(),
@@ -1308,13 +1309,16 @@ async fn admins_revoke_devices_after_a_second_confirmation() {
     login_flows::grant(&f.state.db, found.id, f.alice, None, now)
         .await
         .unwrap();
-    let (_, Registration::Registered { device, .. }) =
-        login_flows::complete_device(&f.state.db, flow.poll_token.expose_secret(), now)
-            .await
-            .unwrap()
-            .done()
-            .unwrap()
-    else {
+    let (_, Registration::Registered { device, .. }) = login_flows::complete_device(
+        &f.state.db,
+        &f.state.products,
+        flow.poll_token.expose_secret(),
+        now,
+    )
+    .await
+    .unwrap()
+    .done()
+    .unwrap() else {
         panic!("registered");
     };
 
@@ -1322,7 +1326,11 @@ async fn admins_revoke_devices_after_a_second_confirmation() {
     let csrf = browser.root().await;
     let page = browser.get(&path("/users/alice")).await;
     assert!(page.body.contains("Remote devices"), "{}", page.body);
-    assert!(page.body.contains("Desk Show · macOS"), "{}", page.body);
+    assert!(
+        page.body.contains("Example Remote · macOS"),
+        "{}",
+        page.body
+    );
     let hex = device.endpoint_id.to_hex();
     let confirm = browser
         .get(&path(&format!("/users/alice/devices/{hex}/revoke")))
@@ -2075,6 +2083,7 @@ async fn offer_products(f: &mut Fixture) {
             base_url: f.state.base_url.as_ref().clone(),
             relay_url: None,
             require_two_factor: false,
+            products: Arc::new(gono_server_core::products::testing()),
         },
     )
     .await
@@ -2101,14 +2110,11 @@ fn assert_unique_ids(page: &str, body: &str) {
 
 #[tokio::test]
 async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
-    use gono_server_core::{
-        audit,
-        entitlements::{self, Plan},
-    };
+    use gono_server_core::{audit, entitlements};
 
     let mut f = fixture().await;
-    let grant = path("/users/alice/entitlements/input-show/grant");
-    let seats = path("/users/alice/entitlements/input-show/seats");
+    let grant = path("/users/alice/entitlements/example-app/grant");
+    let seats = path("/users/alice/entitlements/example-app/seats");
 
     // Without licences: no products on the user page, no codes tab, and the forms are 404.
     let mut browser = Browser::new(&f.state);
@@ -2127,7 +2133,7 @@ async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
     let page = browser.get(&path("/users/alice")).await;
     assert_unique_ids("/users/alice", &page.body);
     assert!(page.body.contains(&format!("href=\"{PREFIX}/codes\"")));
-    assert!(page.body.contains("Input Show"), "{}", page.body);
+    assert!(page.body.contains("Example App"), "{}", page.body);
     assert!(
         page.body.contains("No subscription · 0 of 5 devices"),
         "{}",
@@ -2150,7 +2156,7 @@ async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
     assert!(no_plan.body.contains("Choose a plan"), "{}", no_plan.body);
     let remote = browser
         .post(
-            &path("/users/alice/entitlements/desk-show/grant"),
+            &path("/users/alice/entitlements/example-remote/grant"),
             &[("csrf", &csrf), ("plan", "year")],
         )
         .await;
@@ -2161,7 +2167,7 @@ async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
     assert_eq!(early.status, StatusCode::CONFLICT);
     assert!(early.body.contains("grant a plan first"), "{}", early.body);
     assert!(
-        entitlements::get(&f.state.db, f.alice, "input-show")
+        entitlements::get(&f.state.db, f.alice, "example-app")
             .await
             .unwrap()
             .is_none()
@@ -2177,11 +2183,11 @@ async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
     assert!(page.body.contains("Yearly, paid until"), "{}", page.body);
     assert!(page.body.contains("Granted "), "{}", page.body);
     assert!(page.body.contains(&seats), "{}", page.body);
-    let entitlement = entitlements::get(&f.state.db, f.alice, "input-show")
+    let entitlement = entitlements::get(&f.state.db, f.alice, "example-app")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(entitlement.plan, Plan::Year);
+    assert_eq!(entitlement.plan, "year");
     let records = audit::list(&f.state.db, Some(f.alice), None, 10)
         .await
         .unwrap();
@@ -2218,17 +2224,17 @@ async fn admins_look_codes_up_and_disable_their_batches() {
     use gono_server_core::{
         audit::Actor,
         codes::{self, Code, NewBatch, Redeemed},
-        entitlements::Plan,
     };
 
     let mut f = fixture().await;
     offer_products(&mut f).await;
     let (_, made) = codes::create(
         &f.state.db,
+        &f.state.products,
         &NewBatch {
             name: "launch",
-            product: "input-show",
-            plan: Plan::Month,
+            product: "example-app",
+            plan: "month",
             size: 3,
             actor: Actor::Cli,
         },
@@ -2238,6 +2244,7 @@ async fn admins_look_codes_up_and_disable_their_batches() {
     .unwrap();
     let redeemed = codes::redeem(
         &f.state.db,
+        &f.state.products,
         f.alice,
         &made[0],
         Actor::User,
@@ -2254,7 +2261,7 @@ async fn admins_look_codes_up_and_disable_their_batches() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(!page.body.contains("issues no licences"), "{}", page.body);
     assert!(page.body.contains("launch"), "{}", page.body);
-    assert!(page.body.contains("Input Show · Monthly"), "{}", page.body);
+    assert!(page.body.contains("Example App · Monthly"), "{}", page.body);
     assert!(page.body.contains("1 of 3"), "{}", page.body);
     assert!(page.body.contains("Active"), "{}", page.body);
     // The grant names its batch on the user page.
@@ -2317,6 +2324,7 @@ async fn admins_look_codes_up_and_disable_their_batches() {
     assert!(page.body.contains("/codes/launch/enable"), "{}", page.body);
     let refused = codes::redeem(
         &f.state.db,
+        &f.state.products,
         f.alice,
         &made[1],
         Actor::User,

@@ -2,8 +2,9 @@
 //! ([`gono_server_core::entitlements`]), while the server issues licences.
 //!
 //! The user page shows each licence-only product with the account's subscription, its seats
-//! and its grants, latest first. An admin grants a plan, which starts when the subscription
-//! ends (or now, if it has), and sets the seats. Both are written to the audit log of the
+//! and its grants, latest first. An admin grants a plan of the product's configuration
+//! (`[products.<slug>.plans.<id>]`), which starts when the subscription ends (or now, if it
+//! has), and sets the seats. Both are written to the audit log of the
 //! account with [`Actor::Admin`]; a grant also with the client address.
 
 use std::net::SocketAddr;
@@ -17,8 +18,8 @@ use axum::{
 use gono_server_core::{
     audit::Actor,
     db,
-    entitlements::{self, Grant, MAX_SEATS, NewGrant, Plan, Source},
-    products,
+    entitlements::{self, Grant, MAX_SEATS, NewGrant, Source},
+    products::Product,
     users::User,
 };
 use serde::Deserialize;
@@ -30,16 +31,15 @@ use super::{
 use crate::{
     app::AppState,
     client_ip::client_ip,
-    files::account::products::{offered, plan_name},
-    i18n::{Text, fill},
-    login_flow::product_name,
+    files::account::products::{offered, plan_name, plan_name_of},
+    i18n::{Lang, Text, fill},
 };
 
 /// One licence-only product on the user page.
 #[derive(Debug, Clone)]
 pub struct ProductPanel {
     /// Its slug, for the URLs of its forms and element IDs.
-    pub slug: &'static str,
+    pub slug: String,
     pub name: String,
     /// "Yearly, paid until …", "Lapsed: paid until …" or "No subscription".
     pub plan: String,
@@ -51,7 +51,7 @@ pub struct ProductPanel {
     pub subscribed: bool,
     pub grants: Vec<GrantRow>,
     /// The plans an admin can grant: `(value, name)`.
-    pub plans: Vec<(&'static str, &'static str)>,
+    pub plans: Vec<(String, String)>,
 }
 
 /// One grant of a subscription.
@@ -67,7 +67,7 @@ pub struct GrantRow {
 }
 
 impl GrantRow {
-    fn new(t: &Text, grant: &Grant) -> Self {
+    fn new(state: &AppState, t: &Text, product: &str, grant: &Grant) -> Self {
         let source = match grant.source.as_str() {
             "admin" => t.a_grant_by_admin.to_owned(),
             "code" => fill(t.a_grant_by_code, &[&grant.source_ref]),
@@ -75,8 +75,7 @@ impl GrantRow {
             other => other.to_owned(),
         };
         Self {
-            plan: Plan::parse(&grant.plan)
-                .map_or_else(|| grant.plan.clone(), |plan| plan_name(t, plan).to_owned()),
+            plan: plan_name_of(state, t, t.lang(), product, &grant.plan),
             period: format!(
                 "{} → {}",
                 pages::date(grant.starts_at),
@@ -91,11 +90,23 @@ impl GrantRow {
     }
 }
 
-/// The plans an admin can grant: `(value, name)`.
-fn plan_choices(t: &Text) -> Vec<(&'static str, &'static str)> {
-    Plan::ALL
-        .into_iter()
-        .map(|plan| (plan.as_str(), plan_name(t, plan)))
+/// The plans of `product` an admin can grant: `(value, name)`, the name with the tier's ID
+/// when the product has several tiers. Trials are not granted.
+fn plan_choices(t: &Text, product: &Product) -> Vec<(String, String)> {
+    let tiers = product.tiers.len() > 1;
+    product
+        .plans
+        .iter()
+        .filter(|plan| !plan.trial)
+        .map(|plan| {
+            let name = plan_name(t, t.lang(), plan);
+            let name = if tiers {
+                format!("{name} · {}", plan.tier)
+            } else {
+                name
+            };
+            (plan.id.clone(), name)
+        })
         .collect()
 }
 
@@ -112,14 +123,16 @@ pub(super) async fn user_view(
     }
     let grace = crate::account_api::grace(state);
     let mut panels = Vec::new();
-    for product in products::licence_only() {
-        let view = entitlements::product_view(&state.db, user_id, product, now).await?;
-        let grants = entitlements::grants(&state.db, user_id, product).await?;
+    for product in state.products.licence_only() {
+        let slug = product.slug.as_str();
+        let view =
+            entitlements::product_view(&state.db, &state.products, user_id, slug, now).await?;
+        let grants = entitlements::grants(&state.db, user_id, slug).await?;
         let plan = match &view.entitlement {
             Some(entitlement) if entitlement.is_active(now, grace) => fill(
                 t.product_paid_until,
                 &[
-                    plan_name(t, entitlement.plan),
+                    &plan_name_of(state, t, t.lang(), slug, &entitlement.plan),
                     &pages::date(entitlement.paid_until),
                 ],
             ),
@@ -127,8 +140,8 @@ pub(super) async fn user_view(
             None => t.product_none.to_owned(),
         };
         panels.push(ProductPanel {
-            slug: product,
-            name: product_name(product, t.lang()),
+            slug: slug.to_owned(),
+            name: product.name(t.lang() == Lang::Zh).to_owned(),
             plan,
             seats: fill(
                 t.product_seats,
@@ -136,8 +149,11 @@ pub(super) async fn user_view(
             ),
             seats_limit: view.seats_limit,
             subscribed: view.entitlement.is_some(),
-            grants: grants.iter().map(|grant| GrantRow::new(t, grant)).collect(),
-            plans: plan_choices(t),
+            grants: grants
+                .iter()
+                .map(|grant| GrantRow::new(state, t, slug, grant))
+                .collect(),
+            plans: plan_choices(t, product),
         });
     }
     Ok(Some(panels))
@@ -145,20 +161,20 @@ pub(super) async fn user_view(
 
 /// The admin, the session, the account and the licence-only product of a form post, or the
 /// response to send instead (404 while the server issues no licences, or for another product).
-async fn guard(
-    state: &AppState,
+async fn guard<'a>(
+    state: &'a AppState,
     headers: &HeaderMap,
     name: &str,
     product: &str,
     csrf: &str,
-) -> Result<(std::sync::Arc<Admin>, Session, User, &'static str), Halt> {
+) -> Result<(std::sync::Arc<Admin>, Session, User, &'a Product), Halt> {
     let admin = admin(state)?;
     if !offered(state) {
         return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     }
     let session = form_session(state, &admin, headers, csrf).await?;
     let user = find_user(state, &admin, &session, name).await?;
-    let Some(product) = products::licence_only().find(|slug| *slug == product) else {
+    let Some(product) = state.products.licence_only_product(product) else {
         return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     };
     Ok((admin, session, user, product))
@@ -187,7 +203,7 @@ pub(super) async fn grant(
             Err(halt) => return *halt,
         };
     let t = session.chrome.t;
-    let Some(plan) = Plan::parse(&form.plan) else {
+    let Some(plan) = product.plan(form.plan.trim()).filter(|plan| !plan.trial) else {
         return user_error(
             &state,
             &admin,
@@ -212,8 +228,8 @@ pub(super) async fn grant(
             tracing::info!(
                 by = %session.user.username,
                 user = %user.username,
-                product,
-                plan = plan.as_str(),
+                product = %product.slug,
+                plan = %plan.id,
                 paid_until = entitlement.paid_until,
                 "admin granted a plan"
             );
@@ -267,7 +283,7 @@ pub(super) async fn set_seats(
     match entitlements::set_seats(
         &state.db,
         user.id,
-        product,
+        &product.slug,
         seats,
         Actor::Admin,
         db::unix_now(),
@@ -278,7 +294,7 @@ pub(super) async fn set_seats(
             tracing::info!(
                 by = %session.user.username,
                 user = %user.username,
-                product,
+                product = %product.slug,
                 seats,
                 "admin set the seats of a subscription"
             );
@@ -288,7 +304,10 @@ pub(super) async fn set_seats(
             ))
         }
         Ok(None) => {
-            let error = fill(t.a_err_not_subscribed, &[&product_name(product, t.lang())]);
+            let error = fill(
+                t.a_err_not_subscribed,
+                &[product.name(t.lang() == Lang::Zh)],
+            );
             user_error(&state, &admin, &session, &user, StatusCode::CONFLICT, error).await
         }
         Err(err) => internal_error(&session.chrome, &err),

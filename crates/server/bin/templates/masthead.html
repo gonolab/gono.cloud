@@ -15,7 +15,7 @@
       </nav>
     </details>
     {%- endif %}
-    <a class="masthead__brand" href="{{ chrome.home() }}" translate="no">Gono Cloud</a>
+    <a class="masthead__brand" href="{{ chrome.home() }}" translate="no">{{ chrome.site() }}</a>
     {%- if chrome.user.is_some() %}
     <nav class="masthead__nav" aria-label="{{ chrome.t.menu }}">
       {%- if chrome.files %}

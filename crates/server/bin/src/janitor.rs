@@ -35,12 +35,13 @@
 //!
 //! Every pass is independent: a failure is logged and the next pass tries again.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use gono_server_core::{
     audit::{self, Actor},
-    config::SaleConfig,
-    db, devices, direct_downloads, email, identities, login_flows, orders, sales, sign_in_codes,
+    db, devices, direct_downloads, email, identities, login_flows, orders,
+    products::Products,
+    sales, sign_in_codes,
     storage::DataLayout,
     users, web_sessions, wechat,
 };
@@ -82,9 +83,9 @@ pub struct Reminders {
     pub mailer: Arc<dyn Mailer>,
     /// `server.base_url`, for the link to the purchase page.
     pub base_url: Url,
-    /// `[sales]`: the products whose subscriptions are reminded of, and the offset from UTC
-    /// their messages give times in.
-    pub sales: Arc<BTreeMap<String, SaleConfig>>,
+    /// `[products.*]`: those on sale are the products whose subscriptions are reminded of,
+    /// and their sale has the offset from UTC their messages give times in.
+    pub products: Arc<Products>,
 }
 
 impl Janitor {
@@ -220,7 +221,12 @@ impl Janitor {
 
     /// Reminds the accounts whose subscription ends soon, and records whom it told.
     async fn remind(&self, reminders: &Reminders, now: i64) {
-        let products: Vec<&str> = reminders.sales.keys().map(String::as_str).collect();
+        let products: Vec<&str> = reminders
+            .products
+            .iter()
+            .filter(|product| product.sale.is_some())
+            .map(|product| product.slug.as_str())
+            .collect();
         let due = match sales::due_reminders(&self.db, &products, now, REMINDERS_PER_PASS).await {
             Ok(due) => due,
             Err(err) => {
@@ -230,15 +236,13 @@ impl Janitor {
         };
         let (mut sent, mut failed) = (0_u32, 0_u32);
         for due in due {
-            if let Some(address) = &due.email {
-                let utc_offset = reminders
-                    .sales
-                    .get(&due.product)
-                    .map_or(0, |sale| sale.utc_offset);
+            let product = reminders.products.find(&due.product);
+            if let (Some(address), Some(product)) = (&due.email, product) {
+                let utc_offset = product.sale.as_ref().map_or(0, |sale| sale.utc_offset);
                 let message = mail::subscription_ending(
                     &reminders.base_url,
                     &due.username,
-                    &due.product,
+                    product,
                     due.paid_until,
                     utc_offset,
                 );

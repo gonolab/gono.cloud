@@ -91,7 +91,7 @@ pub enum Outcome {
     /// The code granted its plan: the entitlement afterwards.
     Redeemed {
         /// The plan the code granted.
-        plan: &'static str,
+        plan: String,
         /// The product's entitlement afterwards.
         entitlement: Entitlement,
     },
@@ -126,6 +126,7 @@ pub async fn redeem(
     };
     let redeemed = codes::redeem(
         &state.db,
+        &state.products,
         user_id,
         &code,
         actor,
@@ -149,7 +150,7 @@ pub async fn redeem(
                 "activation code redeemed"
             );
             Outcome::Redeemed {
-                plan: entitlement.plan.as_str(),
+                plan: grant.plan,
                 entitlement: *entitlement,
             }
         }
@@ -215,7 +216,7 @@ pub async fn redeem_api(
         Outcome::Redeemed { plan, entitlement } => {
             let redeemed = RedeemedCode {
                 product: entitlement.product.clone(),
-                plan: plan.to_owned(),
+                plan,
                 entitlement: account_api::entitlement(
                     &entitlement,
                     account_api::grace(&state),

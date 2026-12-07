@@ -120,8 +120,8 @@ mod tests {
         25, 26, 27, 28, 29, 30, 31,
     ];
     const PUBLIC_KEY: &str = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8";
-    const PAYLOAD: &str = "{\"v\":1,\"kid\":\"test-2026-12\",\"issuer\":\"https://cloud.example.com\",\"product\":\"input-show\",\"account\":\"a_7Q2M9X4K8B1R5T3V\",\"device\":\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\",\"plan\":\"year\",\"paid_until\":1830297600,\"issued_at\":1764892800,\"expires_at\":1767484800,\"id\":\"l_Xq3MZb7RkT0aVd9L\"}";
-    const TOKEN: &str = "eyJ2IjoxLCJraWQiOiJ0ZXN0LTIwMjYtMTIiLCJpc3N1ZXIiOiJodHRwczovL2Nsb3VkLmV4YW1wbGUuY29tIiwicHJvZHVjdCI6ImlucHV0LXNob3ciLCJhY2NvdW50IjoiYV83UTJNOVg0SzhCMVI1VDNWIiwiZGV2aWNlIjoiOGE4OGUzZGQ3NDA5ZjE5NWZkNTJkYjJkM2NiYTVkNzJjYTY3MDliZjFkOTQxMjFiZjM3NDg4MDFiNDBmNmY1YyIsInBsYW4iOiJ5ZWFyIiwicGFpZF91bnRpbCI6MTgzMDI5NzYwMCwiaXNzdWVkX2F0IjoxNzY0ODkyODAwLCJleHBpcmVzX2F0IjoxNzY3NDg0ODAwLCJpZCI6ImxfWHEzTVpiN1JrVDBhVmQ5TCJ9.mw8nWxYF2AsxRMkQ20h8VOq6SujUa5QC9A2W-XfDD0IitB-nMUZWXfU93O0yWcQv41pdNf122rj5tyLk8bGlBw";
+    const PAYLOAD: &str = "{\"v\":1,\"kid\":\"test-2026-12\",\"issuer\":\"https://cloud.example.com\",\"product\":\"example-app\",\"account\":\"a_7Q2M9X4K8B1R5T3V\",\"device\":\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\",\"plan\":\"pro-year\",\"tier\":\"pro\",\"features\":[\"rich-clipboard\"],\"paid_until\":1830297600,\"issued_at\":1764892800,\"expires_at\":1767484800,\"id\":\"l_Xq3MZb7RkT0aVd9L\"}";
+    const TOKEN: &str = "eyJ2IjoxLCJraWQiOiJ0ZXN0LTIwMjYtMTIiLCJpc3N1ZXIiOiJodHRwczovL2Nsb3VkLmV4YW1wbGUuY29tIiwicHJvZHVjdCI6ImV4YW1wbGUtYXBwIiwiYWNjb3VudCI6ImFfN1EyTTlYNEs4QjFSNVQzViIsImRldmljZSI6IjhhODhlM2RkNzQwOWYxOTVmZDUyZGIyZDNjYmE1ZDcyY2E2NzA5YmYxZDk0MTIxYmYzNzQ4ODAxYjQwZjZmNWMiLCJwbGFuIjoicHJvLXllYXIiLCJ0aWVyIjoicHJvIiwiZmVhdHVyZXMiOlsicmljaC1jbGlwYm9hcmQiXSwicGFpZF91bnRpbCI6MTgzMDI5NzYwMCwiaXNzdWVkX2F0IjoxNzY0ODkyODAwLCJleHBpcmVzX2F0IjoxNzY3NDg0ODAwLCJpZCI6ImxfWHEzTVpiN1JrVDBhVmQ5TCJ9.tWQVzhCDU_SP2Gc-DLYjwFcXFTn-WTN2E8OYGDrQBE9rkQLi2pKXer0iEic3kNrnI0d5_auUeFPcQ5vT7auHDw";
 
     #[test]
     fn the_server_signs_the_test_vector() {

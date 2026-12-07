@@ -230,21 +230,21 @@ pub enum UserCommand {
 
     /// Show a user's entitlement to a product, with its devices and grants, or grant more.
     ///
-    /// `--grant month|quarter|year` adds one, three or twelve calendar months, counted from the
-    /// paid-up date while it lies ahead and from now otherwise. `--seats` sets how many devices
-    /// may hold a licence at once (1 to 50; a new entitlement has 5). Each change is written to
-    /// the audit log.
+    /// `--grant <plan>` adds a plan of the product's configuration (`[products.<slug>.plans]`),
+    /// its calendar months or days counted from the paid-up date while it lies ahead and from
+    /// now otherwise. `--seats` sets how many devices may hold a licence at once (1 to 50; a new
+    /// entitlement has those of its tier). Each change is written to the audit log.
     Entitlement {
         /// Account whose entitlement is shown or changed.
         username: Username,
 
-        /// The product, for example `input-show`.
+        /// The product, for example `example-app`.
         #[arg(long)]
         product: String,
 
-        /// Add a grant of this plan: `month`, `quarter` or `year`.
-        #[arg(long, value_name = "PLAN", value_parser = parse_plan)]
-        grant: Option<gono_server_core::entitlements::Plan>,
+        /// Add a grant of this plan of the product, for example `year`.
+        #[arg(long, value_name = "PLAN")]
+        grant: Option<String>,
 
         /// Set the number of seats.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..=50))]
@@ -532,13 +532,13 @@ pub enum CodesCommand {
     /// that redeems it on the account page, in the WeChat mini program or in the product's app.
     /// Codes never expire; `codes disable` stops a batch's unused ones.
     Create {
-        /// The licence-only product the codes grant, for example `input-show`.
+        /// The licence-only product the codes grant, for example `example-app`.
         #[arg(long)]
         product: String,
 
-        /// The plan each code grants: `month`, `quarter` or `year`.
-        #[arg(long, value_name = "PLAN", value_parser = parse_plan)]
-        plan: gono_server_core::entitlements::Plan,
+        /// The plan of the product each code grants, for example `year`.
+        #[arg(long, value_name = "PLAN")]
+        plan: String,
 
         /// How many codes (1 to 10000).
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10_000))]
@@ -572,12 +572,6 @@ pub enum CodesCommand {
         /// The batch's name.
         batch: String,
     },
-}
-
-/// A plan of `user entitlement --grant`.
-fn parse_plan(text: &str) -> Result<gono_server_core::entitlements::Plan, String> {
-    gono_server_core::entitlements::Plan::parse(text)
-        .ok_or_else(|| format!("{text:?} is not a plan: month, quarter or year"))
 }
 
 #[derive(Debug, Args)]

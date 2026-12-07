@@ -34,10 +34,10 @@ use sqlx::FromRow;
 use crate::{
     app_passwords,
     audit::{self, Actor, Record},
-    db::{self, Flag, Pool, Tx},
+    db::{self, Flag, Pool, Text, Tx},
     entitlements,
     error::{Error, Result},
-    products::{self, Class},
+    products::{Class, Products},
     wechat::{self, Message},
 };
 
@@ -51,8 +51,8 @@ pub const MAX_LICENCE_DEVICES_PER_PRODUCT: i64 = 50;
 
 /// Whether devices of `a` and `b` count against the same cap: two remote products, or the same
 /// licence-only product.
-fn same_cap(a: &str, b: &str) -> bool {
-    match (products::class(a), products::class(b)) {
+fn same_cap(products: &Products, a: &str, b: &str) -> bool {
+    match (products.class(a), products.class(b)) {
         (Class::Remote, Class::Remote) => true,
         (Class::LicenceOnly, Class::LicenceOnly) => a == b,
         _ => false,
@@ -60,8 +60,8 @@ fn same_cap(a: &str, b: &str) -> bool {
 }
 
 /// The most registered devices an account may have that count against the cap of `product`.
-pub fn device_cap(product: &str) -> i64 {
-    match products::class(product) {
+pub fn device_cap(products: &Products, product: &str) -> i64 {
+    match products.class(product) {
         Class::Remote => MAX_DEVICES_PER_ACCOUNT,
         Class::LicenceOnly => MAX_LICENCE_DEVICES_PER_PRODUCT,
     }
@@ -126,7 +126,7 @@ impl EndpointId {
     }
 
     /// The short ID shown to people: the first 8 bytes in upper-case hex, grouped in fours
-    /// (`AB12-CD34-EF56-7890`), as Input Show shows it.
+    /// (`AB12-CD34-EF56-7890`), as a client shows it.
     pub fn short(&self) -> String {
         let hex = self.to_hex()[..16].to_ascii_uppercase();
         let groups: Vec<&str> = (0..4).map(|i| &hex[i * 4..i * 4 + 4]).collect();
@@ -235,7 +235,7 @@ pub struct Device {
     pub endpoint_id: EndpointId,
     /// The device's app password; `None` once revoked or signed out.
     pub app_password_id: Option<i64>,
-    /// `desk-show`, `input-show`, ... ([`crate::products`]).
+    /// `example-app`, `example-remote`, ... ([`crate::products`]).
     pub product: String,
     /// `macos`, ...
     pub platform: String,
@@ -390,21 +390,26 @@ pub enum Registration {
 /// The number of registered devices of `user_id` (neither revoked nor signed out) that count
 /// against the cap of `product` ([`device_cap`]): those of every remote product for a remote
 /// one, those of the product itself for a licence-only one.
-pub async fn count_active(pool: &Pool, user_id: i64, product: &str) -> Result<i64> {
+pub async fn count_active(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+) -> Result<i64> {
     let active: Vec<String> = sqlx::query_scalar(
         "SELECT product FROM devices WHERE user_id = ? AND app_password_id IS NOT NULL",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await?;
-    Ok(count_same_cap(&active, product))
+    Ok(count_same_cap(products, &active, product))
 }
 
 /// How many of `active` count against the cap of `product`.
-fn count_same_cap(active: &[String], product: &str) -> i64 {
+fn count_same_cap(products: &Products, active: &[String], product: &str) -> i64 {
     let count = active
         .iter()
-        .filter(|other| same_cap(other, product))
+        .filter(|other| same_cap(products, other, product))
         .count();
     i64::try_from(count).unwrap_or(i64::MAX)
 }
@@ -416,6 +421,7 @@ fn count_same_cap(active: &[String], product: &str) -> i64 {
 /// records the audit record with `granted_from`, the browser that granted the registration.
 pub(crate) async fn register(
     tx: &mut Tx,
+    products: &Products,
     user_id: i64,
     new: &NewDevice,
     granted_from: Option<IpAddr>,
@@ -451,13 +457,14 @@ pub(crate) async fn register(
             return Ok(Registration::Revoked);
         }
         let Some(old_password) = existing.app_password_id else {
-            return come_back(tx, existing.id, user_id, new, granted_from, now).await;
+            return come_back(tx, products, existing.id, user_id, new, granted_from, now).await;
         };
         // A device that registers again as another product moves to that product's cap and
-        // directory (a Desk Show build from before its rename registers as `input-show`).
+        // directory (an app that was renamed registers with its new slug).
         let moved = existing.product != new.product;
-        if !same_cap(&existing.product, &new.product)
-            && count_active_in(tx, user_id, &new.product).await? >= device_cap(&new.product)
+        if !same_cap(products, &existing.product, &new.product)
+            && count_active_in(tx, products, user_id, &new.product).await?
+                >= device_cap(products, &new.product)
         {
             return Ok(Registration::TooMany);
         }
@@ -485,7 +492,7 @@ pub(crate) async fn register(
             entitlements::release_in(tx, existing.id).await?;
         }
         let device = get_in(tx, existing.id).await?;
-        if moved && products::is_remote(&device.product) {
+        if moved && products.is_remote(&device.product) {
             append_event(
                 tx,
                 user_id,
@@ -516,7 +523,9 @@ pub(crate) async fn register(
         });
     }
 
-    if count_active_in(tx, user_id, &new.product).await? >= device_cap(&new.product) {
+    if count_active_in(tx, products, user_id, &new.product).await?
+        >= device_cap(products, &new.product)
+    {
         return Ok(Registration::TooMany);
     }
     let password_id = app_passwords::insert(tx, user_id, &label, &[], None, &app_password).await?;
@@ -539,7 +548,7 @@ pub(crate) async fn register(
     .execute(&mut **tx)
     .await?;
     let device = get_in(tx, id).await?;
-    entered_directory(tx, &device, now).await?;
+    entered_directory(tx, products, &device, now).await?;
     audit::record_in(
         tx,
         &Record::new(user_id, "device.registered", Actor::User)
@@ -564,8 +573,13 @@ pub(crate) async fn register(
 /// after it signed out), inside the transaction that did it: `device.added` for the devices of
 /// its product, and the mini program's message (for the WeChat that subscribed to it). Nothing
 /// for a licence-only product, which has no directory.
-async fn entered_directory(tx: &mut Tx, device: &Device, now: i64) -> Result<()> {
-    if !products::is_remote(&device.product) {
+async fn entered_directory(
+    tx: &mut Tx,
+    products: &Products,
+    device: &Device,
+    now: i64,
+) -> Result<()> {
+    if !products.is_remote(&device.product) {
         return Ok(());
     }
     append_event(
@@ -598,13 +612,16 @@ async fn entered_directory(tx: &mut Tx, device: &Device, now: i64) -> Result<()>
 /// password and enters the directory again, so the account's devices get `device.added`.
 async fn come_back(
     tx: &mut Tx,
+    products: &Products,
     id: i64,
     user_id: i64,
     new: &NewDevice,
     granted_from: Option<IpAddr>,
     now: i64,
 ) -> Result<Registration> {
-    if count_active_in(tx, user_id, &new.product).await? >= device_cap(&new.product) {
+    if count_active_in(tx, products, user_id, &new.product).await?
+        >= device_cap(products, &new.product)
+    {
         return Ok(Registration::TooMany);
     }
     let app_password = app_passwords::generate_device_token();
@@ -624,7 +641,7 @@ async fn come_back(
     .execute(&mut **tx)
     .await?;
     let device = get_in(tx, id).await?;
-    entered_directory(tx, &device, now).await?;
+    entered_directory(tx, products, &device, now).await?;
     audit::record_in(
         tx,
         &Record::new(user_id, "device.reregistered", Actor::User)
@@ -647,14 +664,19 @@ async fn come_back(
 }
 
 /// [`count_active`] inside `tx`.
-async fn count_active_in(tx: &mut Tx, user_id: i64, product: &str) -> Result<i64> {
+async fn count_active_in(
+    tx: &mut Tx,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+) -> Result<i64> {
     let active: Vec<String> = sqlx::query_scalar(
         "SELECT product FROM devices WHERE user_id = ? AND app_password_id IS NOT NULL",
     )
     .bind(user_id)
     .fetch_all(&mut **tx)
     .await?;
-    Ok(count_same_cap(&active, product))
+    Ok(count_same_cap(products, &active, product))
 }
 
 async fn get_in(tx: &mut Tx, id: i64) -> Result<Device> {
@@ -894,6 +916,7 @@ impl RevokedBy {
 /// devices of the account are skipped. Returns the revoked entries.
 pub async fn revoke(
     pool: &Pool,
+    products: &Products,
     user_id: i64,
     endpoint_ids: &[EndpointId],
     by: RevokedBy,
@@ -940,7 +963,7 @@ pub async fn revoke(
         .execute(&mut *tx)
         .await?;
         // A licence-only device is in no directory: nobody hears of it.
-        if products::is_remote(&product) {
+        if products.is_remote(&product) {
             append_event(
                 &mut tx,
                 user_id,
@@ -956,7 +979,7 @@ pub async fn revoke(
     // One message for the remote devices revoked together.
     let devices: Vec<serde_json::Value> = revoked
         .iter()
-        .filter(|device| products::is_remote(&device.product))
+        .filter(|device| products.is_remote(&device.product))
         .map(|device| json!({ "endpoint_id": device.endpoint_id.to_hex(), "name": device.name }))
         .collect();
     if !devices.is_empty() {
@@ -1365,20 +1388,24 @@ pub async fn enabled_account_access(
 /// connection service, and with two-step verification if `require_two_factor`. Each comes with
 /// whether its account also has the relay service, which admits it at the full rate rather than
 /// the limited one.
-pub async fn admissible(pool: &Pool, require_two_factor: bool) -> Result<Vec<(EndpointId, bool)>> {
-    let rows: Vec<(Vec<u8>, Flag)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT d.endpoint_id, u.service_relay FROM devices d JOIN users u ON u.id = d.user_id \
-         LEFT JOIN two_factor t ON t.user_id = u.id \
-         WHERE d.app_password_id IS NOT NULL AND d.product NOT IN {} AND u.enabled = 1 \
+pub async fn admissible(
+    pool: &Pool,
+    products: &Products,
+    require_two_factor: bool,
+) -> Result<Vec<(EndpointId, bool)>> {
+    let rows: Vec<(Vec<u8>, Text, Flag)> = sqlx::query_as(
+        "SELECT d.endpoint_id, d.product, u.service_relay FROM devices d \
+         JOIN users u ON u.id = d.user_id LEFT JOIN two_factor t ON t.user_id = u.id \
+         WHERE d.app_password_id IS NOT NULL AND u.enabled = 1 \
          AND u.service_direct = 1 AND (? = 0 OR t.user_id IS NOT NULL)",
-        products::licence_only_sql()
-    )))
+    )
     .bind(require_two_factor)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .iter()
-        .filter_map(|(key, Flag(relay))| Some((EndpointId::from_slice(key)?, *relay)))
+        .filter(|(_, product, _)| products.is_remote(&product.0))
+        .filter_map(|(key, _, Flag(relay))| Some((EndpointId::from_slice(key)?, *relay)))
         .collect())
 }
 
@@ -1438,8 +1465,8 @@ mod tests {
 
     #[test]
     fn fields_are_checked() {
-        assert_eq!(check_slug("product", "input-show").unwrap(), "input-show");
-        assert!(check_slug("product", "Input Show").is_err());
+        assert_eq!(check_slug("product", "example-app").unwrap(), "example-app");
+        assert!(check_slug("product", "Example App").is_err());
         assert!(check_slug("product", "").is_err());
         assert!(check_slug("platform", &"a".repeat(33)).is_err());
         assert_eq!(check_name("  Home PC ").unwrap(), "Home PC");
@@ -1449,8 +1476,8 @@ mod tests {
         assert!(check_name(&"x".repeat(65)).is_err());
         assert_eq!(check_version("").unwrap(), "");
         assert_eq!(
-            check_services(&["inputshow/1".to_owned(), "inputshow/1".to_owned()]).unwrap(),
-            ["inputshow/1"]
+            check_services(&["example/1".to_owned(), "example/1".to_owned()]).unwrap(),
+            ["example/1"]
         );
         assert!(check_services(&["with space".to_owned()]).is_err());
     }

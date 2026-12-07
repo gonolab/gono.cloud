@@ -28,9 +28,8 @@ use super::{
 };
 use crate::{
     app::AppState,
-    files::account::products::{offered, plan_name},
-    i18n::{Text, fill},
-    login_flow::product_name,
+    files::account::products::{offered, plan_name_of},
+    i18n::{Lang, Text, fill},
     web,
 };
 
@@ -39,7 +38,7 @@ use crate::{
 pub struct BatchRow {
     /// Its name, which the URLs of its actions carry.
     pub name: String,
-    /// "Input Show · Yearly".
+    /// "Example App · Yearly".
     pub what: String,
     /// "3 of 100".
     pub redeemed: String,
@@ -50,13 +49,13 @@ pub struct BatchRow {
 }
 
 impl BatchRow {
-    fn new(t: &Text, batch: &Batch) -> Self {
+    fn new(state: &AppState, t: &Text, batch: &Batch) -> Self {
         Self {
             name: batch.name.clone(),
             what: format!(
                 "{} · {}",
-                product_name(&batch.product, t.lang()),
-                plan_name(t, batch.plan)
+                state.products.name(&batch.product, t.lang() == Lang::Zh),
+                plan_name_of(state, t, t.lang(), &batch.product, &batch.plan)
             ),
             redeemed: fill(
                 t.a_batch_redeemed_of,
@@ -128,7 +127,7 @@ async fn render(
         offered: offered(state),
         batches: batches
             .iter()
-            .map(|batch| BatchRow::new(t, batch))
+            .map(|batch| BatchRow::new(state, t, batch))
             .collect(),
         looked_up: shown.looked_up,
     };
@@ -210,7 +209,7 @@ pub(super) async fn look_up(
             };
             LookedUp {
                 code: code.grouped(),
-                batch: Some(BatchRow::new(t, &status.batch)),
+                batch: Some(BatchRow::new(&state, t, &status.batch)),
                 status: status.redeemed_at.map_or_else(
                     || t.a_code_not_redeemed.to_owned(),
                     |at| fill(t.a_code_redeemed_on, &[&pages::time(at)]),

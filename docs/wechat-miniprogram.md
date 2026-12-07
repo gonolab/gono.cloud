@@ -268,9 +268,12 @@ The session's account. `Authorization: Bearer <session>`.
   "can_change_username": false,
   "products": [
     {
-      "product": "input-show",
-      "name": "Input Show",
-      "entitlement": { "plan": "year", "paid_until": 1830297600, "active": true },
+      "product": "example-app",
+      "name": "示例应用",
+      "entitlement": {
+        "plan": "basic-month", "tier": "basic", "paid_until": 1830297600, "active": true,
+        "plan_name": "按月"
+      },
       "seats": { "taken": 2, "limit": 5 }
     }
   ]
@@ -298,13 +301,18 @@ The session's account. `Authorization: Bearer <session>`.
 - `can_change_username` says whether `POST account {"username"}` can still change the username:
   the account was made by a sign-up and no app password or device uses it yet. Offer 修改用户名
   only then.
-- `products` summarizes each licence-only product (`docs/account-api.md`), Input Show first:
-  `name` in Chinese, `entitlement` (`null` if the account never had one; `active` while
-  `paid_until` and the server's grace period have not passed) and `seats` (`taken`: devices
-  holding a licence that has not expired). It lists every licence-only product the server
-  knows, whether the account has an entitlement or not; [Products](#get-gonov1wechatproductsproduct)
-  has the devices. `POST account` answers it too; the `account` of the answers that hand over
-  a session (`session`, `bind`, `signup`, `account/restore`) leaves it out.
+- `products` summarizes each licence-only product (`docs/account-api.md`), by slug: `name` in
+  Chinese (the configuration's `name_zh`, else its `name`), `entitlement` (`null` if the account
+  never had one) and `seats` (`taken`: devices holding a licence that has not expired). In
+  `entitlement`, `plan` is a plan ID of the server's configuration
+  (`[products.<slug>.plans.<id>]`) and `tier` its tier; `plan_name` is the plan's name for
+  people, in Chinese: the configuration's, or one made from its length, such as "按月" or
+  "7 天" (the ID itself once the configuration no longer names the plan); `active` is true
+  while `paid_until` and the server's grace period have not passed. It lists every product the
+  configuration declares with `class = "licence-only"`, whether the account has an entitlement
+  or not; [Products](#get-gonov1wechatproductsproduct) has the devices. `POST account` answers
+  it too; the `account` of the answers that hand over a session (`session`, `bind`, `signup`,
+  `account/restore`) leaves it out.
 - Each use extends the session ([Sessions](#sessions)).
 - Errors: `not_signed_in` (no `Authorization` header, not a bearer token, or no such session:
   logged out, ended by unbinding, by disabling or deleting the account, or by a newer session),
@@ -353,8 +361,8 @@ The devices of the session's account. `Authorization: Bearer <session>`.
       "endpoint_id": "3f6a91c47e20d6f8…",
       "short_id": "3F6A-91C4-7E20-D6F8",
       "name": "Home PC",
-      "product": "desk-show",
-      "product_name": "方片远程",
+      "product": "example-remote",
+      "product_name": "示例远程",
       "platform": "windows",
       "platform_name": "Windows",
       "version": "1.4.0",
@@ -376,9 +384,9 @@ The devices of the session's account. `Authorization: Bearer <session>`.
   (`state: "signed_out"`, since `signed_out_at`) and the revoked ones (`state: "revoked"`, since
   `revoked_at`), which stay as tombstones.
 - Only devices of remote-access products ([connect-protocol.md](connect-protocol.md) 1.4):
-  Desk Show and gono.md. A device of a licence-only product (Input Show) only holds the
-  product's licence on the account; it is not listed here, and
-  [`products/<product>`](#get-gonov1wechatproductsproduct) shows it.
+  those the configuration declares remote, and any slug it does not name. A device of a
+  licence-only product only holds the product's licence on the account; it is not listed here,
+  and [`products/<product>`](#get-gonov1wechatproductsproduct) shows it.
 - The entry is the directory entry of the remote access protocol
   ([connect-protocol.md](connect-protocol.md) 6.1) without `services`, plus `short_id` (what pages
   show of the 64 hex digits of `endpoint_id`), and `product_name` and `platform_name`, the
@@ -489,16 +497,19 @@ nothing. A revoked device answers `409 device_revoked`, and `not_found` is as in
 
 ### `GET /gono/v1/wechat/products/<product>`
 
-A licence-only product of the account (Input Show: `input-show`), for its page.
+A licence-only product of the account (`example-app`), for its page.
 `Authorization: Bearer <session>`.
 
 `200`:
 
 ```json
 {
-  "product": "input-show",
-  "name": "Input Show",
-  "entitlement": { "plan": "year", "paid_until": 1830297600, "active": true },
+  "product": "example-app",
+  "name": "示例应用",
+  "entitlement": {
+    "plan": "basic-month", "tier": "basic", "paid_until": 1830297600, "active": true,
+    "plan_name": "按月"
+  },
   "seats": { "taken": 1, "limit": 5 },
   "licences_offered": true,
   "devices": [
@@ -523,8 +534,8 @@ A licence-only product of the account (Input Show: `input-show`), for its page.
   expired. `last_seen_at` is when it last called the server, `null` if never.
 - `licences_offered` is `false` when the server issues no licences (no licence key); devices
   can still sign in but get no licence.
-- A product that is not licence-only (`desk-show`) or unknown answers `404 not_found`. Other
-  errors as in `account`.
+- A product that is not licence-only (`example-remote`), or one the configuration does not name
+  (`example-unlisted`), answers `404 not_found`. Other errors as in `account`.
 
 ### `POST /gono/v1/wechat/products/<product>/devices/<endpoint_id>/remove`
 
@@ -552,16 +563,19 @@ The session alone is enough: no fresh `wx.login()` code, since a code only adds 
 account. Send the code as the user typed it: case, hyphens and white space do not matter, and
 `I`, `L` and `O` count as `1`, `1` and `0`.
 
-`200`: the code's product as `account`'s `products` shows it afterwards, and the plan the code
-granted (`month`, `quarter`, `year`):
+`200`: the code's product as `account`'s `products` shows it afterwards, and `plan`, the ID of
+the plan the code granted in the server's configuration:
 
 ```json
 {
-  "product": "input-show",
-  "name": "Input Show",
-  "entitlement": { "plan": "year", "paid_until": 1861833600, "active": true },
-  "seats": { "taken": 1, "limit": 5 },
-  "plan": "year"
+  "product": "example-app",
+  "name": "示例应用",
+  "entitlement": {
+    "plan": "pro-year", "tier": "pro", "paid_until": 1861833600, "active": true,
+    "plan_name": "专业版按年"
+  },
+  "seats": { "taken": 1, "limit": 10 },
+  "plan": "pro-year"
 }
 ```
 

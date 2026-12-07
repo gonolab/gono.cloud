@@ -9,7 +9,7 @@
 //!     .with_key("cloud-2026-12", CURRENT_KEY)
 //!     .with_key("cloud-2027-12", NEXT_KEY);
 //! // A peer's token: bound to the key the peer authenticated with.
-//! let licence = verifier.verify(&token, "input-show", &peer_id, now)?;
+//! let licence = verifier.verify(&token, "example-app", &peer_id, now)?;
 //! ```
 //!
 //! The signature is checked with ring (Ed25519, `context ‖ 0x00 ‖ payload`, the context being
@@ -125,9 +125,9 @@ pub(crate) mod vector {
     /// Its public key.
     pub const PUBLIC_KEY: &str = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8";
     /// The payload, as the server serializes it.
-    pub const PAYLOAD: &str = "{\"v\":1,\"kid\":\"test-2026-12\",\"issuer\":\"https://cloud.example.com\",\"product\":\"input-show\",\"account\":\"a_7Q2M9X4K8B1R5T3V\",\"device\":\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\",\"plan\":\"year\",\"paid_until\":1830297600,\"issued_at\":1764892800,\"expires_at\":1767484800,\"id\":\"l_Xq3MZb7RkT0aVd9L\"}";
+    pub const PAYLOAD: &str = "{\"v\":1,\"kid\":\"test-2026-12\",\"issuer\":\"https://cloud.example.com\",\"product\":\"example-app\",\"account\":\"a_7Q2M9X4K8B1R5T3V\",\"device\":\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\",\"plan\":\"pro-year\",\"tier\":\"pro\",\"features\":[\"rich-clipboard\"],\"paid_until\":1830297600,\"issued_at\":1764892800,\"expires_at\":1767484800,\"id\":\"l_Xq3MZb7RkT0aVd9L\"}";
     /// The token.
-    pub const TOKEN: &str = "eyJ2IjoxLCJraWQiOiJ0ZXN0LTIwMjYtMTIiLCJpc3N1ZXIiOiJodHRwczovL2Nsb3VkLmV4YW1wbGUuY29tIiwicHJvZHVjdCI6ImlucHV0LXNob3ciLCJhY2NvdW50IjoiYV83UTJNOVg0SzhCMVI1VDNWIiwiZGV2aWNlIjoiOGE4OGUzZGQ3NDA5ZjE5NWZkNTJkYjJkM2NiYTVkNzJjYTY3MDliZjFkOTQxMjFiZjM3NDg4MDFiNDBmNmY1YyIsInBsYW4iOiJ5ZWFyIiwicGFpZF91bnRpbCI6MTgzMDI5NzYwMCwiaXNzdWVkX2F0IjoxNzY0ODkyODAwLCJleHBpcmVzX2F0IjoxNzY3NDg0ODAwLCJpZCI6ImxfWHEzTVpiN1JrVDBhVmQ5TCJ9.mw8nWxYF2AsxRMkQ20h8VOq6SujUa5QC9A2W-XfDD0IitB-nMUZWXfU93O0yWcQv41pdNf122rj5tyLk8bGlBw";
+    pub const TOKEN: &str = "eyJ2IjoxLCJraWQiOiJ0ZXN0LTIwMjYtMTIiLCJpc3N1ZXIiOiJodHRwczovL2Nsb3VkLmV4YW1wbGUuY29tIiwicHJvZHVjdCI6ImV4YW1wbGUtYXBwIiwiYWNjb3VudCI6ImFfN1EyTTlYNEs4QjFSNVQzViIsImRldmljZSI6IjhhODhlM2RkNzQwOWYxOTVmZDUyZGIyZDNjYmE1ZDcyY2E2NzA5YmYxZDk0MTIxYmYzNzQ4ODAxYjQwZjZmNWMiLCJwbGFuIjoicHJvLXllYXIiLCJ0aWVyIjoicHJvIiwiZmVhdHVyZXMiOlsicmljaC1jbGlwYm9hcmQiXSwicGFpZF91bnRpbCI6MTgzMDI5NzYwMCwiaXNzdWVkX2F0IjoxNzY0ODkyODAwLCJleHBpcmVzX2F0IjoxNzY3NDg0ODAwLCJpZCI6ImxfWHEzTVpiN1JrVDBhVmQ5TCJ9.tWQVzhCDU_SP2Gc-DLYjwFcXFTn-WTN2E8OYGDrQBE9rkQLi2pKXer0iEic3kNrnI0d5_auUeFPcQ5vT7auHDw";
 }
 
 #[cfg(test)]
@@ -179,7 +179,7 @@ mod tests {
         let (payload, _) = TOKEN.split_once('.').unwrap();
         assert_eq!(URL_SAFE_NO_PAD.decode(payload).unwrap(), PAYLOAD.as_bytes());
         assert_eq!(
-            verifier().verify(TOKEN, "input-show", &device(), ISSUED_AT),
+            verifier().verify(TOKEN, "example-app", &device(), ISSUED_AT),
             Ok(licence())
         );
     }
@@ -190,47 +190,47 @@ mod tests {
         let device = device();
         let now = ISSUED_AT;
         assert_eq!(
-            verifier.verify(TOKEN, "input-show", &device, EXPIRES_AT - 1),
+            verifier.verify(TOKEN, "example-app", &device, EXPIRES_AT - 1),
             Ok(licence())
         );
         assert_eq!(
-            verifier.verify(TOKEN, "input-show", &device, EXPIRES_AT),
+            verifier.verify(TOKEN, "example-app", &device, EXPIRES_AT),
             Err(LicenceError::Expired(EXPIRES_AT))
         );
         // `open` takes an expired token: it shows what a device held.
-        assert_eq!(verifier.open(TOKEN, "input-show"), Ok(licence()));
+        assert_eq!(verifier.open(TOKEN, "example-app"), Ok(licence()));
         let other_device = DeviceId::from_bytes(&public(&[9; 32])).unwrap();
         assert_eq!(
-            verifier.verify(TOKEN, "input-show", &other_device, now),
+            verifier.verify(TOKEN, "example-app", &other_device, now),
             Err(LicenceError::WrongDevice)
         );
         assert_eq!(
-            verifier.verify(TOKEN, "desk-show", &device, now),
-            Err(LicenceError::WrongProduct("input-show".to_owned()))
+            verifier.verify(TOKEN, "example-remote", &device, now),
+            Err(LicenceError::WrongProduct("example-app".to_owned()))
         );
         assert_eq!(
             Verifier::new("https://other.example.com")
                 .with_key("test-2026-12", public(&SEED))
-                .verify(TOKEN, "input-show", &device, now),
+                .verify(TOKEN, "example-app", &device, now),
             Err(LicenceError::WrongIssuer(
                 "https://cloud.example.com".to_owned()
             ))
         );
         // A key the verifier does not hold, and a key ID that names another key.
         assert_eq!(
-            Verifier::new("https://cloud.example.com").verify(TOKEN, "input-show", &device, now),
+            Verifier::new("https://cloud.example.com").verify(TOKEN, "example-app", &device, now),
             Err(LicenceError::UnknownKey("test-2026-12".to_owned()))
         );
         assert_eq!(
             Verifier::new("https://cloud.example.com")
                 .with_key("test-2026-12", public(&[9; 32]))
-                .verify(TOKEN, "input-show", &device, now),
+                .verify(TOKEN, "example-app", &device, now),
             Err(LicenceError::BadSignature)
         );
         // A token signed by another key under the trusted key's ID.
         let forged = sign(&[9; 32], &licence());
         assert_eq!(
-            verifier.verify(&forged, "input-show", &device, now),
+            verifier.verify(&forged, "example-app", &device, now),
             Err(LicenceError::BadSignature)
         );
         // A payload changed after signing: a later expiry.
@@ -238,7 +238,7 @@ mod tests {
         let changed = PAYLOAD.replace("1767484800", "1867484800");
         let tampered = format!("{}.{signature}", URL_SAFE_NO_PAD.encode(changed));
         assert_eq!(
-            verifier.verify(&tampered, "input-show", &device, now),
+            verifier.verify(&tampered, "example-app", &device, now),
             Err(LicenceError::BadSignature)
         );
         // The same payload signed as something else than a licence (another context).
@@ -251,11 +251,11 @@ mod tests {
             URL_SAFE_NO_PAD.encode(signature.as_ref())
         );
         assert_eq!(
-            verifier.verify(&replayed, "input-show", &device, now),
+            verifier.verify(&replayed, "example-app", &device, now),
             Err(LicenceError::BadSignature)
         );
         assert_eq!(
-            verifier.verify("not a token", "input-show", &device, now),
+            verifier.verify("not a token", "example-app", &device, now),
             Err(LicenceError::Malformed)
         );
     }
@@ -268,17 +268,17 @@ mod tests {
         let token = sign(&next, &later);
         let verifier = verifier().with_key("test-2027-12", public(&next));
         assert_eq!(
-            verifier.verify(&token, "input-show", &device(), ISSUED_AT),
+            verifier.verify(&token, "example-app", &device(), ISSUED_AT),
             Ok(later)
         );
         assert_eq!(
-            verifier.verify(TOKEN, "input-show", &device(), ISSUED_AT),
+            verifier.verify(TOKEN, "example-app", &device(), ISSUED_AT),
             Ok(licence())
         );
         // A second key under a known ID changes nothing.
         let verifier = verifier.with_key("test-2026-12", public(&next));
         assert_eq!(
-            verifier.verify(TOKEN, "input-show", &device(), ISSUED_AT),
+            verifier.verify(TOKEN, "example-app", &device(), ISSUED_AT),
             Ok(licence())
         );
     }

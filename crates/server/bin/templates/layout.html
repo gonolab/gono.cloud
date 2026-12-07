@@ -8,7 +8,7 @@
 {%- if !chrome.csrf.is_empty() %}
 <meta name="gono-csrf" content="{{ chrome.csrf }}">
 {%- endif %}
-<title>{% block title %}{% endblock %} – Gono Cloud</title>
+<title>{% block title %}{% endblock %}{% if !chrome.bare_title %} – {{ chrome.site() }}{% endif %}</title>
 <link rel="icon" href="{{ chrome.icon }}" type="image/svg+xml">
 <link rel="stylesheet" href="{{ chrome.style }}">
 <script src="{{ chrome.script }}" nonce="{{ chrome.nonce }}" defer></script>

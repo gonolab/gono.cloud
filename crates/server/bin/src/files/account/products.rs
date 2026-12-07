@@ -22,8 +22,9 @@ use axum::{
 use gono_server_core::{
     audit::Actor,
     devices::{self, Device, EndpointId},
-    entitlements::{self, Plan},
-    products, sales,
+    entitlements,
+    products::{Length, Plan},
+    sales,
 };
 use serde::Deserialize;
 
@@ -33,7 +34,7 @@ use crate::{
     client_ip::client_ip,
     codes::Outcome,
     files::{Visitor, internal, view::when},
-    i18n::{Text, fill},
+    i18n::{Lang, Text, fill},
     web,
 };
 
@@ -41,7 +42,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct ProductBlock {
     /// Its slug, for element IDs.
-    pub slug: &'static str,
+    pub slug: String,
     pub name: String,
     /// "Yearly, paid until …", "Lapsed …" or "No subscription".
     pub plan: String,
@@ -77,12 +78,42 @@ pub fn offered(state: &AppState) -> bool {
     state.connect.is_some() && state.licences.is_some()
 }
 
-/// The name of a plan.
-pub(crate) fn plan_name(t: &Text, plan: Plan) -> &'static str {
-    match plan {
-        Plan::Month => t.plan_month,
-        Plan::Quarter => t.plan_quarter,
-        Plan::Year => t.plan_year,
+/// The name of `plan` for people: its configured name, else one made from its length:
+/// "Monthly", "Quarterly", "Yearly", or how long it runs ([`plan_length`]).
+pub(crate) fn plan_name(t: &Text, lang: Lang, plan: &Plan) -> String {
+    if let Some(name) = plan.configured_name(lang == Lang::Zh) {
+        return name.to_owned();
+    }
+    match plan.length() {
+        Length::Months(1) => t.plan_month.to_owned(),
+        Length::Months(3) => t.plan_quarter.to_owned(),
+        Length::Months(12) => t.plan_year.to_owned(),
+        length => plan_length(t, length),
+    }
+}
+
+/// The name of plan `id` of `product`, which an entitlement, a grant or a batch of codes
+/// names: as [`plan_name`], or its ID once the configuration no longer has it.
+pub(crate) fn plan_name_of(
+    state: &AppState,
+    t: &Text,
+    lang: Lang,
+    product: &str,
+    id: &str,
+) -> String {
+    state
+        .products
+        .plan(product, id)
+        .map_or_else(|| id.to_owned(), |(_, plan)| plan_name(t, lang, plan))
+}
+
+/// How long a plan runs: "1 month", "12 months", "7 days".
+pub(crate) fn plan_length(t: &Text, length: Length) -> String {
+    match length {
+        Length::Months(1) => t.buy_months_1.to_owned(),
+        Length::Months(months) => fill(t.buy_months, &[&months.to_string()]),
+        Length::Days(1) => t.buy_days_1.to_owned(),
+        Length::Days(days) => fill(t.buy_days, &[&days.to_string()]),
     }
 }
 
@@ -99,15 +130,17 @@ pub(super) async fn view(
     let lang = visitor.lang();
     let grace = crate::account_api::grace(state);
     let mut blocks = Vec::new();
-    for product in products::licence_only() {
+    for product in state.products.licence_only() {
+        let slug = product.slug.as_str();
         let view =
-            entitlements::product_view(&state.db, visitor.user.user_id, product, now).await?;
+            entitlements::product_view(&state.db, &state.products, visitor.user.user_id, slug, now)
+                .await?;
         let (plan, active) = match &view.entitlement {
             Some(entitlement) if entitlement.is_active(now, grace) => (
                 fill(
                     t.product_paid_until,
                     &[
-                        plan_name(t, entitlement.plan),
+                        &plan_name_of(state, t, lang, slug, &entitlement.plan),
                         &when(lang, now, entitlement.paid_until).0,
                     ],
                 ),
@@ -128,8 +161,8 @@ pub(super) async fn view(
             .map(|entry| device_row(t, visitor, &entry.device, entry.licensed_until, now))
             .collect();
         blocks.push(ProductBlock {
-            slug: product,
-            name: crate::login_flow::product_name(product, lang),
+            slug: slug.to_owned(),
+            name: product.name(lang == Lang::Zh).to_owned(),
             plan,
             active,
             seats: fill(
@@ -137,8 +170,8 @@ pub(super) async fn view(
                 &[&view.seats_taken.to_string(), &view.seats_limit.to_string()],
             ),
             devices,
-            purchase: super::purchase::sale(state, product)
-                .map(|_| format!("{}/purchase/{product}", super::ACCOUNT)),
+            purchase: super::purchase::on_sale(state, slug)
+                .map(|_| format!("{}/purchase/{slug}", super::ACCOUNT)),
             ending: view
                 .entitlement
                 .as_ref()
@@ -212,7 +245,7 @@ pub async fn remove_device(
     let device = match devices::find(&state.db, key).await {
         Ok(Some(device))
             if device.user_id == visitor.user.user_id
-                && !products::is_remote(&device.product)
+                && !state.products.is_remote(&device.product)
                 && device.is_active() =>
         {
             device
@@ -297,4 +330,48 @@ pub(super) fn failure(t: &'static Text, failed: &str) -> Option<String> {
         _ => return None,
     };
     Some(text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use gono_server_core::products::Products;
+
+    use super::*;
+
+    #[test]
+    fn plans_are_named_by_the_configuration_or_their_length() {
+        let products = Products::from_toml(
+            r#"
+            [products.example-app]
+            name = "Example App"
+            class = "licence-only"
+            [products.example-app.plans.month]
+            months = 1
+            [products.example-app.plans.half]
+            months = 6
+            [products.example-app.plans.week]
+            days = 7
+            [products.example-app.plans.day]
+            days = 1
+            [products.example-app.plans.year]
+            months = 12
+            name = "Annual"
+            name_zh = "年付"
+            "#,
+        )
+        .unwrap();
+        let app = products.find("example-app").unwrap();
+        let named = |lang: Lang, id: &str| plan_name(lang.t(), lang, app.plan(id).unwrap());
+        let long = |lang: Lang, id: &str| plan_length(lang.t(), app.plan(id).unwrap().length());
+        assert_eq!(named(Lang::En, "month"), "Monthly");
+        assert_eq!(named(Lang::Zh, "month"), "按月");
+        assert_eq!(named(Lang::En, "half"), "6 months");
+        assert_eq!(named(Lang::En, "week"), "7 days");
+        assert_eq!(named(Lang::Zh, "week"), "7 天");
+        assert_eq!(named(Lang::En, "year"), "Annual");
+        assert_eq!(named(Lang::Zh, "year"), "年付");
+        assert_eq!(long(Lang::En, "month"), "1 month");
+        assert_eq!(long(Lang::En, "year"), "12 months");
+        assert_eq!(long(Lang::En, "day"), "1 day");
+    }
 }

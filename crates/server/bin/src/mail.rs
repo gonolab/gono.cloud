@@ -283,22 +283,23 @@ pub fn identity_bound(
 pub fn subscription_ending(
     base_url: &Url,
     username: &str,
-    product: &str,
+    product: &gono_server_core::products::Product,
     paid_until: i64,
     utc_offset: i64,
 ) -> Composed {
     let origin = origin(base_url);
     let link = format!(
-        "{}/account/purchase/{product}",
-        base_url.as_str().trim_end_matches('/')
+        "{}/account/purchase/{}",
+        base_url.as_str().trim_end_matches('/'),
+        product.slug
     );
     let part = |lang: Lang| {
         let t = lang.t();
-        let name = gono_server_core::products::name(product, lang == Lang::Zh);
+        let name = product.name(lang == Lang::Zh);
         let end = crate::files::view::zoned(lang, paid_until, utc_offset);
         (
-            fill(t.mail_ending_subject, &[&name]),
-            fill(t.mail_ending_text, &[&name, username, &origin, &end, &link]),
+            fill(t.mail_ending_subject, &[name]),
+            fill(t.mail_ending_text, &[name, username, &origin, &end, &link]),
         )
     };
     let (zh_subject, zh_text) = part(Lang::Zh);
@@ -606,29 +607,31 @@ mod tests {
         let base_url = Url::parse("https://cloud.example.com/").unwrap();
         // 2027-02-28 16:30 UTC, 2027-03-01 00:30 in Beijing.
         let ends = 1_803_832_200;
-        let mail = subscription_ending(&base_url, "alice", "input-show", ends, 8 * 3600);
+        let products = gono_server_core::products::testing();
+        let app = products.find("example-app").unwrap();
+        let mail = subscription_ending(&base_url, "alice", app, ends, 8 * 3600);
         assert_eq!(
             mail.subject,
-            "Gono Cloud：方片键鼠通订阅即将到期 / Input Show subscription ends soon"
+            "Gono Cloud：示例应用订阅即将到期 / Example App subscription ends soon"
         );
         for part in [
             "账号 alice，https://cloud.example.com",
-            "你的方片键鼠通订阅",
+            "你的示例应用订阅",
             // UTC+08:00 is 北京时间 to Chinese readers.
             "2027年3月1日 00:30（北京时间）到期",
             "account alice at https://cloud.example.com",
             "Mar 1, 2027, 00:30 (UTC+08:00)",
-            "https://cloud.example.com/account/purchase/input-show",
+            "https://cloud.example.com/account/purchase/example-app",
         ] {
             assert!(mail.text.contains(part), "{part} in {}", mail.text);
         }
-        let utc = subscription_ending(&base_url, "alice", "input-show", ends, 0);
+        let utc = subscription_ending(&base_url, "alice", app, ends, 0);
         assert!(
             utc.text.contains("Feb 28, 2027, 16:30 (UTC)"),
             "{}",
             utc.text
         );
-        let west = subscription_ending(&base_url, "alice", "input-show", ends, -(5 * 3600 + 1800));
+        let west = subscription_ending(&base_url, "alice", app, ends, -(5 * 3600 + 1800));
         assert!(west.text.contains("11:00 (UTC-05:30)"), "{}", west.text);
     }
 }

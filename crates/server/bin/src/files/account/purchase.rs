@@ -1,12 +1,15 @@
 //! The purchase page of a licence-only product, `/account/purchase/<product>`
 //! (`docs/account-api.md`, "Pages the products link to"), and the short link `/account/redeem`.
 //!
-//! - **The purchase page** lists the plans `[sales.<product>]` sells with what the account pays
-//!   for each now ([`sales::quotes`]): the list price, the launch offer's price while it runs,
-//!   or the offer price the account keeps for the plan. A lower price shows the list price
-//!   struck through beside it. Each plan says until when the subscription is paid if bought
-//!   now. A product the server does not sell (no `[sales.<product>]`, a product that is not
-//!   licence-only, or a server without licences) answers `404`.
+//! - **The purchase page** lists the plans `[products.<product>.sale]` sells with what the
+//!   account pays for each now ([`sales::quotes`]), in the first currency of the sale's price
+//!   lists: the list price, the launch offer's price while it runs, or the offer price the
+//!   account keeps for the plan. A lower price shows the list price struck through beside it.
+//!   Each plan says until when the subscription is paid if bought now. A product the server
+//!   does not sell (no sale, a product that is not licence-only, or a server without
+//!   licences) answers `404`.
+//! - **The product's site.** The masthead shows the product's `site_name`, if it has one, and
+//!   the tab title is the page's title alone, "Buy Example App".
 //! - **Signed out**, the page is public: it shows the list and offer prices, without the
 //!   account's subscription or kept prices, and a button that signs in and comes back.
 //! - **The product's own part.** The operator's `_purchase.md` of the product's pages
@@ -25,9 +28,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use gono_server_core::{
-    config::SaleConfig,
     db, entitlements,
-    sales::{self, Quote},
+    products::{Length, Product},
+    sales::{self, Quote, Sale},
 };
 
 use super::{AccountFrame, Tab, products};
@@ -49,9 +52,9 @@ pub const REDEEM_FORM: &str = "/account/products#redeem-code";
 #[derive(Debug, Clone)]
 pub struct PlanRow {
     /// "Yearly".
-    pub name: &'static str,
+    pub name: String,
     /// "12 months".
-    pub months: &'static str,
+    pub months: String,
     /// What the account pays: "¥98.80".
     pub price: String,
     /// The list price, struck through, when the price is below it.
@@ -77,7 +80,7 @@ pub struct OfferNote {
 
 /// What the purchase page shows, signed in or out (`account/purchase_panel.html`).
 struct PurchaseBody {
-    /// "Buy Input Show".
+    /// "Buy Example App".
     title: String,
     /// The subscription as it is: "Yearly, paid until …" or "No subscription"; `None` signed
     /// out.
@@ -119,15 +122,28 @@ struct PublicPurchasePage {
 
 page!(PurchasePage, PublicPurchasePage);
 
-/// The sale of `product`, if the server sells it: `[sales.<product>]` of a licence-only
-/// product, on a server that issues licences.
-pub(super) fn sale<'a>(state: &'a AppState, product: &str) -> Option<&'a SaleConfig> {
-    if !products::offered(state)
-        || !gono_server_core::products::licence_only().any(|p| p == product)
-    {
+/// A product the server sells, with its sale and the currency the page shows.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OnSale<'a> {
+    pub product: &'a Product,
+    pub sale: &'a Sale,
+    /// The first currency of its price lists.
+    pub currency: &'a str,
+}
+
+/// The sale of `product`, if the server sells it: `[products.<product>.sale]` of a
+/// licence-only product, on a server that issues licences.
+pub(super) fn on_sale<'a>(state: &'a AppState, product: &str) -> Option<OnSale<'a>> {
+    if !products::offered(state) {
         return None;
     }
-    state.sales.get(product)
+    let product = state.products.licence_only_product(product)?;
+    let sale = product.sale.as_ref()?;
+    Some(OnSale {
+        product,
+        sale,
+        currency: sale.currency()?,
+    })
 }
 
 /// Whether the request comes from WeChat's own browser (its in-app browser, the desktop
@@ -149,15 +165,6 @@ pub fn money(amount: i64, currency: &str) -> String {
     }
 }
 
-/// How long a plan runs, for people.
-fn months(t: &Text, plan: entitlements::Plan) -> &'static str {
-    match plan {
-        entitlements::Plan::Month => t.buy_months_1,
-        entitlements::Plan::Quarter => t.buy_months_3,
-        entitlements::Plan::Year => t.buy_months_12,
-    }
-}
-
 /// `GET /account/purchase/<product>`.
 pub async fn page(
     State(state): State<AppState>,
@@ -165,17 +172,18 @@ pub async fn page(
     uri: Uri,
     Path(product): Path<String>,
 ) -> Response {
-    let Some(sale) = sale(&state, &product) else {
+    let Some(on_sale) = on_sale(&state, &product) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let now = db::unix_now();
     let Some(visitor) = visitor(&state, &headers, &uri).await else {
-        return public_page(&state, &headers, &uri, &product, sale, now).await;
+        return public_page(&state, &headers, &uri, on_sale, now).await;
     };
     let user_id = visitor.user.user_id;
     let (entitlement, quotes) = match async {
         let entitlement = entitlements::get(&state.db, user_id, &product).await?;
-        let quotes = sales::quotes(&state.db, sale, user_id, &product, now).await?;
+        let quotes =
+            sales::quotes(&state.db, on_sale.product, on_sale.currency, user_id, now).await?;
         Ok::<_, gono_server_core::Error>((entitlement, quotes))
     }
     .await
@@ -190,7 +198,7 @@ pub async fn page(
         Some(entitlement) if entitlement.is_active(now, grace) => fill(
             t.product_paid_until,
             &[
-                products::plan_name(t, entitlement.plan),
+                &products::plan_name_of(&state, t, lang, &product, &entitlement.plan),
                 &when(lang, now, entitlement.paid_until).0,
             ],
         ),
@@ -207,35 +215,34 @@ pub async fn page(
     let ending = entitlement
         .as_ref()
         .and_then(|entitlement| products::ending(t, entitlement.paid_until, now));
-    let offer = offer_note(t, lang, sale, now);
+    let offer = offer_note(t, lang, on_sale, now);
     let note = offer
         .is_none()
         .then(|| quotes.iter().any(|quote| quote.locked))
         .filter(|locked| *locked)
         .map(|_| fill(t.buy_locked_note, &[t.buy_locked_badge]));
     let body = PurchaseBody {
-        title: fill(
-            t.buy_title,
-            &[&crate::login_flow::product_name(&product, lang)],
-        ),
+        title: fill(t.buy_title, &[on_sale.product.name(lang == Lang::Zh)]),
         current: Some(current),
         ending,
         offer,
         note,
         plans: quotes
             .iter()
-            .map(|quote| plan_row(t, lang, quote, starts, now))
+            .filter_map(|quote| plan_row(t, lang, on_sale.product, quote, starts, now))
             .collect(),
         in_wechat: in_wechat(&headers),
-        terms_url: sale.terms_url.as_ref().map(ToString::to_string),
+        terms_url: on_sale.sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: None,
         part: pages::part(&state, &product, pages::PURCHASE_PART, lang).await,
         footer: pages::part(&state, &product, pages::FOOTER_PART, lang).await,
     };
+    let mut chrome = visitor.chrome(Nav::Account).of_product(on_sale.product);
+    chrome.bare_title = true;
     web::render(
         StatusCode::OK,
         &PurchasePage {
-            chrome: visitor.chrome(Nav::Account),
+            chrome,
             frame: AccountFrame::new(&state, &visitor, Tab::Products, None, None),
             body,
         },
@@ -247,31 +254,28 @@ async fn public_page(
     state: &AppState,
     headers: &HeaderMap,
     uri: &Uri,
-    product: &str,
-    sale: &SaleConfig,
+    on_sale: OnSale<'_>,
     now: i64,
 ) -> Response {
-    let mut chrome = Chrome::for_request(headers);
+    let mut chrome = Chrome::for_request(headers).of_product(on_sale.product);
     chrome.here = uri.path().to_owned();
+    chrome.bare_title = true;
     let t = chrome.t;
     let lang = chrome.lang;
     let here = uri.path_and_query().map_or(uri.path(), |pq| pq.as_str());
+    let product = on_sale.product.slug.as_str();
     let body = PurchaseBody {
-        title: fill(
-            t.buy_title,
-            &[&crate::login_flow::product_name(product, lang)],
-        ),
+        title: fill(t.buy_title, &[on_sale.product.name(lang == Lang::Zh)]),
         current: None,
         ending: None,
-        offer: offer_note(t, lang, sale, now),
+        offer: offer_note(t, lang, on_sale, now),
         note: None,
-        plans: entitlements::Plan::ALL
-            .into_iter()
-            .filter_map(|plan| sales::quote_with(sale, &[], plan, now))
-            .map(|quote| plan_row(t, lang, &quote, now, now))
+        plans: sales::list_quotes(on_sale.product, on_sale.sale, &[], on_sale.currency, now)
+            .iter()
+            .filter_map(|quote| plan_row(t, lang, on_sale.product, quote, now, now))
             .collect(),
         in_wechat: in_wechat(headers),
-        terms_url: sale.terms_url.as_ref().map(ToString::to_string),
+        terms_url: on_sale.sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: Some(format!("/login?next={}", encode_query(here))),
         part: pages::part(state, product, pages::PURCHASE_PART, lang).await,
         footer: pages::part(state, product, pages::FOOTER_PART, lang).await,
@@ -279,16 +283,20 @@ async fn public_page(
     web::render(StatusCode::OK, &PublicPurchasePage { chrome, body })
 }
 
-fn plan_row(t: &Text, lang: Lang, quote: &Quote, starts: i64, now: i64) -> PlanRow {
+fn plan_row(
+    t: &Text,
+    lang: Lang,
+    product: &Product,
+    quote: &Quote,
+    starts: i64,
+    now: i64,
+) -> Option<PlanRow> {
+    let plan = product.plan(&quote.plan)?;
     let offer = quote.is_offer();
-    let (until, until_iso) = when(
-        lang,
-        now,
-        entitlements::add_months(starts, quote.plan.months()),
-    );
-    PlanRow {
-        name: products::plan_name(t, quote.plan),
-        months: months(t, quote.plan),
+    let (until, until_iso) = when(lang, now, plan.length().end(starts));
+    Some(PlanRow {
+        name: products::plan_name(t, lang, plan),
+        months: products::plan_length(t, plan.length()),
         price: money(quote.amount, &quote.currency),
         list: offer.then(|| money(quote.list, &quote.currency)),
         badge: match (offer, quote.locked) {
@@ -298,28 +306,38 @@ fn plan_row(t: &Text, lang: Lang, quote: &Quote, starts: i64, now: i64) -> PlanR
         },
         until,
         until_iso,
+    })
+}
+
+/// How long a plan with an offer price runs, in the offer's note: "a quarter", "6 months".
+fn period(t: &Text, length: Length) -> String {
+    match length {
+        Length::Months(1) => t.buy_period_month.to_owned(),
+        Length::Months(3) => t.buy_period_quarter.to_owned(),
+        Length::Months(12) => t.buy_period_year.to_owned(),
+        length => products::plan_length(t, length),
     }
 }
 
 /// The note on the launch offer, while it runs.
-fn offer_note(t: &Text, lang: Lang, sale: &SaleConfig, now: i64) -> Option<OfferNote> {
-    let offer = sale
-        .offer
-        .as_ref()
-        .filter(|offer| offer.starts <= now && now < offer.ends)?;
-    // The periods with an offer price, "a quarter or a year".
-    let periods: Vec<&str> = entitlements::Plan::ALL
-        .into_iter()
-        .filter(|plan| offer.prices().get(*plan).is_some() && sale.price(*plan).is_some())
-        .map(|plan| match plan {
-            entitlements::Plan::Month => t.buy_period_month,
-            entitlements::Plan::Quarter => t.buy_period_quarter,
-            entitlements::Plan::Year => t.buy_period_year,
-        })
-        .collect();
+fn offer_note(t: &Text, lang: Lang, on_sale: OnSale<'_>, now: i64) -> Option<OfferNote> {
+    let sale = on_sale.sale;
+    let offer = sale.offer.as_ref().filter(|offer| offer.runs(now))?;
+    // The periods with an offer price in the page's currency, "a quarter or a year"; plans of
+    // the same length in other tiers say it once.
+    let mut periods: Vec<String> = Vec::new();
+    for id in sale.offered(on_sale.product, on_sale.currency, now) {
+        let Some(plan) = on_sale.product.plan(id) else {
+            continue;
+        };
+        let period = period(t, plan.length());
+        if !periods.contains(&period) {
+            periods.push(period);
+        }
+    }
     let periods = match periods.split_last() {
         None => return None,
-        Some((last, [])) => (*last).to_owned(),
+        Some((last, [])) => last.clone(),
         Some((last, rest)) => {
             let comma = if lang == Lang::Zh { "、" } else { ", " };
             format!("{}{}{last}", rest.join(comma), t.buy_or)

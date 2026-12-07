@@ -99,10 +99,10 @@ pub struct Config {
     /// `[sign_in]`: what the sign-up pages show.
     #[serde(default)]
     pub sign_in: SignInConfig,
-    /// `[sales.<product>]`: the licence-only products the account pages sell, and their
-    /// prices. None by default.
+    /// `[products.<slug>]`: the products the server knows, their tiers, plans and sales
+    /// ([`crate::products`]). None by default.
     #[serde(default)]
-    pub sales: std::collections::BTreeMap<String, SaleConfig>,
+    pub products: crate::products::Products,
     /// `[pages]`: the product pages, Markdown files of the operator. None by default.
     #[serde(default)]
     pub pages: PagesConfig,
@@ -117,201 +117,6 @@ pub struct PagesConfig {
     /// The directory of the pages, one subdirectory per product; relative to the
     /// configuration file's directory. Unset: no product pages.
     pub dir: Option<PathBuf>,
-}
-
-/// `[sales.<product>]`: a licence-only product the account pages sell (`crate::sales`): the
-/// price of each plan, and a launch offer. A product without one is not sold: its purchase page
-/// answers 404.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SaleConfig {
-    /// ISO 4217 code of the prices, three upper-case letters: `CNY` by default. Prices have two
-    /// decimals (fen, cents).
-    #[serde(default = "default_currency")]
-    pub currency: String,
-    /// `[sales.<product>.prices]`: the list price of each plan sold. A plan without one is not
-    /// sold.
-    pub prices: PlanPrices,
-    /// `[sales.<product>.offer]`: a launch offer. Optional.
-    #[serde(default)]
-    pub offer: Option<OfferConfig>,
-    /// The terms of sale the purchase page links to, an `http(s)` URL. Optional.
-    #[serde(default, deserialize_with = "empty_url_is_none")]
-    pub terms_url: Option<Url>,
-    /// The offset from UTC of the times in the reminders mailed before a subscription ends,
-    /// `+08:00` for China: mail has no browser to show times in its time zone. `+00:00` (UTC)
-    /// by default; as seconds.
-    #[serde(default, deserialize_with = "utc_offset")]
-    pub utc_offset: i64,
-}
-
-impl SaleConfig {
-    /// The list price of `plan` in minor units, if it is sold.
-    pub fn price(&self, plan: crate::entitlements::Plan) -> Option<i64> {
-        self.prices.get(plan)
-    }
-
-    /// The offer price of `plan` in minor units, if an offer runs at `now` and has one for it.
-    pub fn offer_price(&self, plan: crate::entitlements::Plan, now: i64) -> Option<i64> {
-        let offer = self.offer.as_ref()?;
-        (offer.starts <= now && now < offer.ends)
-            .then(|| offer.prices().get(plan))
-            .flatten()
-    }
-}
-
-fn default_currency() -> String {
-    "CNY".to_owned()
-}
-
-/// A price of each plan, in minor units: `"28.80"` in the configuration is 2880.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PlanPrices {
-    /// A month.
-    #[serde(deserialize_with = "price")]
-    pub month: Option<i64>,
-    /// A quarter.
-    #[serde(deserialize_with = "price")]
-    pub quarter: Option<i64>,
-    /// A year.
-    #[serde(deserialize_with = "price")]
-    pub year: Option<i64>,
-}
-
-impl PlanPrices {
-    /// The price of `plan`, if set.
-    pub fn get(&self, plan: crate::entitlements::Plan) -> Option<i64> {
-        use crate::entitlements::Plan;
-        match plan {
-            Plan::Month => self.month,
-            Plan::Quarter => self.quarter,
-            Plan::Year => self.year,
-        }
-    }
-}
-
-/// `[sales.<product>.offer]`: lower prices for plans bought from `starts` until `ends`. An
-/// account that pays a plan at its offer price keeps that price for the plan for good
-/// (`price_locks`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OfferConfig {
-    /// When it starts, a TOML date and time with its offset (`2027-01-15T00:00:00+08:00`),
-    /// as UNIX seconds.
-    #[serde(deserialize_with = "offset_datetime")]
-    pub starts: i64,
-    /// When it ends, the same way; after `starts`.
-    #[serde(deserialize_with = "offset_datetime")]
-    pub ends: i64,
-    /// The offer price of a month, below its list price. Optional, like the others.
-    #[serde(default, deserialize_with = "price")]
-    pub month: Option<i64>,
-    /// The offer price of a quarter.
-    #[serde(default, deserialize_with = "price")]
-    pub quarter: Option<i64>,
-    /// The offer price of a year.
-    #[serde(default, deserialize_with = "price")]
-    pub year: Option<i64>,
-}
-
-impl OfferConfig {
-    /// The offer prices.
-    pub fn prices(&self) -> PlanPrices {
-        PlanPrices {
-            month: self.month,
-            quarter: self.quarter,
-            year: self.year,
-        }
-    }
-}
-
-/// A price written as a decimal string with at most two decimals (`"28.80"`, `"28.8"`,
-/// `"28"`), in minor units. Strings, not TOML floats, so that no price is rounded.
-fn price<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
-    let text = Option::<String>::deserialize(deserializer)?;
-    text.map(|text| parse_price(&text).map_err(D::Error::custom))
-        .transpose()
-}
-
-/// The minor units of a decimal price (see [`price`]): more than 0, at most 1 000 000.00.
-pub fn parse_price(text: &str) -> Result<i64, String> {
-    let wrong = || format!("must be a price like \"28.80\" (at most two decimals), got {text:?}");
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    if whole.is_empty()
-        || whole.len() > 7
-        || fraction.len() > 2
-        || (text.contains('.') && fraction.is_empty())
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return Err(wrong());
-    }
-    let whole: i64 = whole.parse().map_err(|_| wrong())?;
-    let cents: i64 = format!("{fraction:0<2}").parse().map_err(|_| wrong())?;
-    let amount = whole * 100 + cents;
-    if amount <= 0 || amount > 100_000_000 {
-        return Err(format!(
-            "must be more than 0 and at most 1000000.00, got {text:?}"
-        ));
-    }
-    Ok(amount)
-}
-
-/// An offset from UTC written `+08:00` or `-05:30`, as seconds: at most 14 hours.
-fn utc_offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    parse_utc_offset(&text).map_err(D::Error::custom)
-}
-
-/// The seconds of an offset from UTC written `+08:00` or `-05:30` (see [`utc_offset`]).
-pub fn parse_utc_offset(text: &str) -> Result<i64, String> {
-    let wrong = || format!("must be an offset from UTC like \"+08:00\", got {text:?}");
-    let bytes = text.as_bytes();
-    if bytes.len() != 6
-        || !matches!(bytes[0], b'+' | b'-')
-        || bytes[3] != b':'
-        || ![1, 2, 4, 5].iter().all(|&i| bytes[i].is_ascii_digit())
-    {
-        return Err(wrong());
-    }
-    let hours: i64 = text[1..3].parse().map_err(|_| wrong())?;
-    let minutes: i64 = text[4..6].parse().map_err(|_| wrong())?;
-    if hours > 14 || minutes > 59 || (hours == 14 && minutes > 0) {
-        return Err(wrong());
-    }
-    let seconds = hours * 3600 + minutes * 60;
-    Ok(if bytes[0] == b'-' { -seconds } else { seconds })
-}
-
-/// A TOML offset date-time (`2027-01-15T00:00:00+08:00`) as UNIX seconds. A local date or
-/// time, without its offset, is refused: the moment it names would depend on the host.
-fn offset_datetime<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    let value = toml::value::Datetime::deserialize(deserializer)?;
-    let wrong = || {
-        D::Error::custom(format!(
-            "must be a date and time with its offset, like 2027-01-15T00:00:00+08:00, got {value}"
-        ))
-    };
-    let (Some(date), Some(time), Some(offset)) = (value.date, value.time, value.offset) else {
-        return Err(wrong());
-    };
-    let offset_minutes = match offset {
-        toml::value::Offset::Z => 0,
-        toml::value::Offset::Custom { minutes } => i64::from(minutes),
-    };
-    let days = crate::entitlements::days_from_civil(
-        i64::from(date.year),
-        u32::from(date.month),
-        u32::from(date.day),
-    );
-    Ok(days * 86_400
-        + i64::from(time.hour) * 3600
-        + i64::from(time.minute) * 60
-        + i64::from(time.second.unwrap_or(0))
-        - offset_minutes * 60)
 }
 
 /// `[sign_in]` table: settings of every sign-in method beyond the password.
@@ -330,69 +135,10 @@ pub struct SignInConfig {
     pub email_signup: bool,
 }
 
-/// Checks one `[sales.<product>]` table. Every problem names the product.
-fn validate_sale(
-    slug: &str,
-    sale: &SaleConfig,
-    licences: bool,
-    reject: &mut impl FnMut(&'static str, String),
-) {
-    use crate::{entitlements::Plan, products};
-    let mut fail = |message: String| reject("sales", format!("[sales.{slug}]: {message}"));
-    match products::find(slug) {
-        None => fail("the server knows no such product".to_owned()),
-        Some(product) if product.class != products::Class::LicenceOnly => {
-            fail("only licence-only products are sold".to_owned());
-        }
-        Some(_) if !licences => {
-            fail("needs [licence]: what is sold is a licence".to_owned());
-        }
-        Some(_) => {}
-    }
-    if sale.currency.len() != 3 || !sale.currency.bytes().all(|b| b.is_ascii_uppercase()) {
-        fail(format!(
-            "currency must be an ISO 4217 code, three upper-case letters, got {:?}",
-            sale.currency
-        ));
-    }
-    if Plan::ALL.iter().all(|plan| sale.price(*plan).is_none()) {
-        fail("[prices] must give a price of at least one plan".to_owned());
-    }
-    if let Some(url) = &sale.terms_url
-        && !matches!(url.scheme(), "http" | "https")
-    {
-        fail(format!(
-            "terms_url must be an http or https URL, got {:?}",
-            url.scheme()
-        ));
-    }
-    let Some(offer) = &sale.offer else {
-        return;
-    };
-    if offer.ends <= offer.starts {
-        fail("the offer must end after it starts".to_owned());
-    }
-    let offered = offer.prices();
-    if Plan::ALL.iter().all(|plan| offered.get(*plan).is_none()) {
-        fail("[offer] must give an offer price of at least one plan".to_owned());
-    }
-    for plan in Plan::ALL {
-        match (offered.get(plan), sale.price(plan)) {
-            (Some(_), None) => fail(format!(
-                "the offer prices {} but [prices] does not sell it",
-                plan.as_str()
-            )),
-            (Some(offer), Some(list)) if offer >= list => fail(format!(
-                "the offer price of {} must be below its list price",
-                plan.as_str()
-            )),
-            _ => {}
-        }
-    }
-}
-
 /// An optional URL where an empty string means none.
-fn empty_url_is_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Url>, D::Error> {
+pub(crate) fn empty_url_is_none<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Url>, D::Error> {
     let value = Option::<String>::deserialize(deserializer)?;
     match value.as_deref().map(str::trim) {
         None | Some("") => Ok(None),
@@ -900,7 +646,7 @@ pub fn is_key_id(id: &str) -> bool {
             .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
 
-/// `[relay]` table: the iroh relay through which devices (Input Show and later products) reach
+/// `[relay]` table: the iroh relay through which devices of remote products reach
 /// each other across the internet when they cannot connect directly. It forwards end-to-end
 /// encrypted packets only and never sees their content.
 #[derive(Debug, Clone, Deserialize)]
@@ -1589,6 +1335,7 @@ impl Config {
         for app in &mut self.wechat.mobile_apps {
             resolve(&mut app.secret_file);
         }
+        self.products.resolve_relative_paths(base_dir);
     }
 
     /// Checks every value that parsing alone cannot guarantee.
@@ -1761,10 +1508,8 @@ impl Config {
             );
         }
 
-        // [sales.<product>]
-        for (slug, sale) in &self.sales {
-            validate_sale(slug, sale, self.licence.is_some(), &mut reject);
-        }
+        // [products.<slug>]
+        self.products.validate(self.licence.is_some(), &mut reject);
 
         // [pages]
         if self
@@ -2526,6 +2271,7 @@ impl Config {
                 ));
             }
         }
+        warnings.extend(self.products.warnings());
         warnings
     }
 }
@@ -4220,116 +3966,41 @@ mod tests {
         assert!(issues.contains("pages.dir"), "{issues}");
     }
 
-    /// A `[sales.input-show]` table with `extra` lines, after `[licence]`.
-    fn with_sale(extra: &str) -> Config {
-        parse(&format!(
-            "{MINIMAL}\n[licence]\nkey_id = \"cloud-2026-12\"\n\
-             [sales.input-show]\n{extra}\n"
-        ))
-    }
-
     #[test]
-    fn sales_read_prices_and_an_offer() {
-        let config = with_sale(
-            "terms_url = \"https://input.show/terms\"\n\
-             [sales.input-show.prices]\nmonth = \"28.8\"\nquarter = \"68.80\"\nyear = \"198.80\"\n\
-             [sales.input-show.offer]\nstarts = 2027-01-15T00:00:00+08:00\n\
-             ends = 2027-04-15T00:00:00Z\nquarter = \"58.80\"\nyear = \"98.8\"\n",
-        );
-        config.validate().expect("the sale should be valid");
-        let sale = &config.sales["input-show"];
-        assert_eq!(sale.currency, "CNY");
-        assert_eq!(sale.utc_offset, 0);
-        assert_eq!(parse_utc_offset("+08:00"), Ok(8 * 3600));
-        assert_eq!(parse_utc_offset("-05:30"), Ok(-(5 * 3600 + 1800)));
-        for wrong in ["08:00", "+8:00", "+15:00", "+08:60", "UTC", "+08:00:00"] {
-            assert!(parse_utc_offset(wrong).is_err(), "{wrong}");
-        }
-        assert_eq!(
-            sale.prices,
-            PlanPrices {
-                month: Some(2880),
-                quarter: Some(6880),
-                year: Some(19_880),
-            }
-        );
-        let offer = sale.offer.as_ref().unwrap();
-        // 2027-01-14 16:00 UTC and 2027-04-15 00:00 UTC.
-        assert_eq!((offer.starts, offer.ends), (1_799_942_400, 1_807_747_200));
-        use crate::entitlements::Plan;
-        assert_eq!(sale.offer_price(Plan::Year, offer.starts - 1), None);
-        assert_eq!(sale.offer_price(Plan::Year, offer.starts), Some(9880));
-        assert_eq!(sale.offer_price(Plan::Month, offer.starts), None);
-        assert_eq!(sale.offer_price(Plan::Year, offer.ends), None);
-    }
-
-    #[test]
-    fn sales_refuse_what_cannot_be_sold() {
-        for price in [
-            "28.888",
-            "28.",
-            ".5",
-            "-1",
-            "0",
-            "0.00",
-            "1e3",
-            "2 8",
-            "10000000.01",
-        ] {
-            assert!(parse_price(price).is_err(), "{price}");
-        }
-        assert_eq!(parse_price("1000000"), Ok(100_000_000));
-        // Prices are strings, so that none is rounded.
-        assert!(
-            Config::from_toml(&format!(
-                "{MINIMAL}\n[sales.input-show.prices]\nmonth = 28.8\n"
-            ))
-            .is_err()
-        );
-        // An offer needs its offset.
-        assert!(
-            Config::from_toml(&format!(
-                "{MINIMAL}\n[sales.input-show]\nprices = {{ year = \"9\" }}\n\
-                 offer = {{ starts = 2027-01-15T00:00:00, ends = 2027-04-15T00:00:00Z }}\n"
-            ))
-            .is_err()
-        );
-        let invalid = |config: Config| {
-            let keys = issue_keys(&config);
-            assert_eq!(keys, ["sales"], "{config:?}");
-        };
-        // A remote-access product, and one the server does not know.
-        let mut config = with_sale("[sales.input-show.prices]\nyear = \"9\"\n");
-        let sale = config.sales.remove("input-show").unwrap();
-        config.sales.insert("desk-show".to_owned(), sale.clone());
-        invalid(config.clone());
-        config.sales.clear();
-        config
-            .sales
-            .insert("no-such-product".to_owned(), sale.clone());
-        invalid(config.clone());
-        // Without [licence].
-        config.sales.clear();
-        config.sales.insert("input-show".to_owned(), sale);
-        config.licence = None;
-        invalid(config);
-        invalid(with_sale(
-            "currency = \"cny\"\n[sales.input-show.prices]\nyear = \"9\"\n",
+    fn products_are_read_and_checked() {
+        let mut config = parse(&format!(
+            "{MINIMAL}\n[licence]\nkey_id = \"cloud-2026-12\"\n{}\n\
+             [products.example-app.sale]\nterms_url = \"https://example.com/terms\"\n\
+             [products.example-app.sale.prices.CNY]\nyear = \"198.80\"\n\
+             [products.example-remote]\nname = \"Example Remote\"\nplugin = \"plugins/r.wasm\"\n\
+             plugin_sha256 = \"{}\"\n",
+            crate::products::TESTING.replace(
+                "[products.example-remote]\nname = \"Example Remote\"\nname_zh = \"示例远程\"\n",
+                ""
+            ),
+            "0".repeat(64)
         ));
-        invalid(with_sale("[sales.input-show.prices]\n"));
-        let offer = |lines: &str| {
-            with_sale(&format!(
-                "[sales.input-show.prices]\nquarter = \"68.80\"\nyear = \"198.80\"\n\
-                 [sales.input-show.offer]\nstarts = 2027-01-15T00:00:00Z\n{lines}"
-            ))
-        };
-        offer("ends = 2027-04-15T00:00:00Z\nyear = \"98.80\"\n")
-            .validate()
-            .expect("a valid offer");
-        // Ends before it starts; prices nothing; prices a plan not sold; not below the list.
-        invalid(offer("ends = 2027-01-15T00:00:00Z\nyear = \"98.80\"\n"));
-        invalid(offer("ends = 2027-04-15T00:00:00Z\n"));
-        invalid(offer("ends = 2027-04-15T00:00:00Z\nmonth = \"9\"\n"));
-        invalid(offer("ends = 2027-04-15T00:00:00Z\nyear = \"198.80\"\n"));
+        config.validate().expect("the products should be valid");
+        config.resolve_relative_paths(Path::new("/etc/gono-cloud"));
+        assert_eq!(
+            config
+                .products
+                .find("example-remote")
+                .unwrap()
+                .plugin
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "/etc/gono-cloud/plugins/r.wasm"
+        );
+        let product = config.products.find("example-app").unwrap();
+        assert_eq!(
+            product.sale.as_ref().unwrap().price("year", "CNY"),
+            Some(19_880)
+        );
+        // A sale needs [licence]: what is sold is a licence.
+        config.licence = None;
+        assert_eq!(issue_keys(&config), ["products"]);
+        assert!(parse(MINIMAL).products.is_empty());
     }
 }

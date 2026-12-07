@@ -141,9 +141,10 @@ pub struct AppState {
     /// The failed redemptions of activation codes, per account and per address
     /// ([`crate::codes`]).
     pub code_attempts: Arc<crate::codes::CodeAttempts>,
-    /// The licence-only products the account pages sell, with their prices (`[sales.*]`,
-    /// [`crate::files::account::purchase`]). Empty: nothing is sold.
-    pub sales: Arc<std::collections::BTreeMap<String, gono_server_core::config::SaleConfig>>,
+    /// The products (`[products.*]`, [`gono_server_core::products`]): their classes, names,
+    /// tiers and plans, and the sales of those the account pages sell
+    /// ([`crate::files::account::purchase`]).
+    pub products: Arc<gono_server_core::products::Products>,
     /// The directory of the product pages (`[pages] dir`, [`crate::files::pages`]); `None`:
     /// no product pages.
     pub pages: Option<Arc<std::path::PathBuf>>,
@@ -713,7 +714,7 @@ mod tests {
             terms_url: None,
             restores: Default::default(),
             code_attempts: Default::default(),
-            sales: Default::default(),
+            products: Arc::new(gono_server_core::products::testing()),
             pages: None,
             licences: None,
         };

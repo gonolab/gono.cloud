@@ -31,7 +31,8 @@ use crate::{
     db::{self, Flag, Pool, Text},
     devices::{self, EndpointId, NewDevice, Registration},
     error::Result,
-    products, secret,
+    products::Products,
+    secret,
     types::Username,
 };
 
@@ -63,7 +64,7 @@ pub struct NewFlow {
 pub struct FlowDevice {
     /// The device's key.
     pub endpoint_id: EndpointId,
-    /// `desk-show`, `input-show`, ... ([`products`]).
+    /// The product slug, `example-app` ([`crate::products`]).
     pub product: String,
     /// `macos`, ...
     pub platform: String,
@@ -72,10 +73,11 @@ pub struct FlowDevice {
 }
 
 impl FlowDevice {
-    /// Whether the device is of a remote-access product: registering it needs the account's
-    /// direct connection service, and two-step verification when the server requires it.
-    pub fn is_remote(&self) -> bool {
-        products::is_remote(&self.product)
+    /// Whether the device is of a remote-access product of `products`: registering it needs
+    /// the account's direct connection service, and two-step verification when the server
+    /// requires it.
+    pub fn is_remote(&self, products: &Products) -> bool {
+        products.is_remote(&self.product)
     }
 }
 
@@ -95,9 +97,12 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// Whether the flow registers a device of a remote-access product ([`FlowDevice::is_remote`]).
-    pub fn registers_remote_device(&self) -> bool {
-        self.device.as_ref().is_some_and(FlowDevice::is_remote)
+    /// Whether the flow registers a device of a remote-access product of `products`
+    /// ([`FlowDevice::is_remote`]).
+    pub fn registers_remote_device(&self, products: &Products) -> bool {
+        self.device
+            .as_ref()
+            .is_some_and(|device| device.is_remote(products))
     }
 }
 
@@ -442,7 +447,12 @@ impl DeviceCompletion {
 /// longer) granted, and consumes the flow without registering anything when the account was
 /// disabled since. Every outcome of [`Registration`] other than `TooMany` consumes the flow;
 /// `TooMany` does too, since the user has to free a place and sign the device in again.
-pub async fn complete_device(pool: &Pool, poll_token: &str, now: i64) -> Result<DeviceCompletion> {
+pub async fn complete_device(
+    pool: &Pool,
+    products: &Products,
+    poll_token: &str,
+    now: i64,
+) -> Result<DeviceCompletion> {
     let mut tx = db::begin_immediate(pool).await?;
     type Row = (
         i64,
@@ -484,8 +494,8 @@ pub async fn complete_device(pool: &Pool, poll_token: &str, now: i64) -> Result<
         tx.commit().await?;
         return Ok(DeviceCompletion::Gone);
     };
-    // A licence-only product needs no service of the account (`products`).
-    if !direct.0 && products::is_remote(product.as_deref().unwrap_or_default()) {
+    // A licence-only product needs no service of the account (`crate::products`).
+    if !direct.0 && products.is_remote(product.as_deref().unwrap_or_default()) {
         tx.commit().await?;
         return Ok(DeviceCompletion::ServiceNotEnabled);
     }
@@ -497,7 +507,8 @@ pub async fn complete_device(pool: &Pool, poll_token: &str, now: i64) -> Result<
         version: version.unwrap_or_default(),
     };
     let granted_from = granted_ip.and_then(|ip| ip.parse().ok());
-    let registration = devices::register(&mut tx, user_id, &new, granted_from, now).await?;
+    let registration =
+        devices::register(&mut tx, products, user_id, &new, granted_from, now).await?;
     tx.commit().await?;
     Ok(DeviceCompletion::Done(
         Username::new(username)?,

@@ -1,14 +1,14 @@
 # Gono Connect: Control Protocol
 
-- Status: reviewed by Input Show NE on 2026-11-16; the changes from that review are in (threat
-  model 9). This is Phase 0 of `plan/remote-connect-iroh.md`. Part 2b implements
-  it: the server side is in `crates/server/connect`, the device side in `crates/client/connect`
-  (`gono-connect`), with discovery and registration (3 and 4) in `crates/client/account`
-  (`gono-account`, which needs no iroh), and the wire types are in `crates/protocol`.
-  Two-step verification (13) is part 2c, in `crates/server/core/src/two_factor.rs` and the
-  server's pages.
+- Status: reviewed by a product team's network engineers (NE) on 2026-11-16; the changes from that
+  review are in (threat model 9). This is Phase 0 of `plan/remote-connect-iroh.md`. Part 2b
+  implements it: the server side is in `crates/server/connect`, the device side in
+  `crates/client/connect` (`gono-connect`), with discovery and registration (3 and 4) in
+  `crates/client/account` (`gono-account`, which needs no iroh), and the wire types are in
+  `crates/protocol`. Two-step verification (13) is part 2c, in
+  `crates/server/core/src/two_factor.rs` and the server's pages.
 - Protocol version: 1.
-- Reviewers: gono-cloud, and Input Show NE.
+- Reviewers: gono-cloud, and a product team's NE.
 - Companion document: [connect-threat-model.md](connect-threat-model.md). It explains why the
   rules below are needed, and its requirements (S1–S14, C1–C16) refer back to sections of this
   document.
@@ -24,7 +24,7 @@ This document specifies what gono-cloud does for devices that reach each other t
 - two-step verification on the account.
 
 It does not cover:
-- what devices say to each other once connected (Input Show's wire protocol over iroh);
+- what devices say to each other once connected (each product's own wire protocol over iroh);
 - pairing on the LAN, and pairing in person by QR or invite code;
 - iroh's own protocols.
 
@@ -47,16 +47,16 @@ It does not cover:
    `connect.require_two_factor` defaults to false and remote access is open to every enabled
    account (13.1). The default must be true again before remote control is released; that is a
    release gate (plan R10).
-5. **LAN use does not depend on gono-cloud.** Input Show's LAN mode needs no account and sends
+5. **LAN use does not depend on gono-cloud.** A product's LAN mode needs no account and sends
    nothing to the server, and none of this protocol applies to it.
 
 ### 1.2 Terms
 
 | Term | Meaning |
 |---|---|
-| Device | One installation of a product (Desk Show, gono.md, Input Show; 1.4) with its own Ed25519 key |
-| Endpoint ID | The device's Ed25519 public key: the device ID in Desk Show and the `EndpointId` in iroh (plan D4) |
-| Short ID | The first 8 bytes of the endpoint ID in upper-case hex, grouped in fours: `AB12-CD34-EF56-7890`. This is the form Desk Show shows to people |
+| Device | One installation of a product (1.4) with its own Ed25519 key |
+| Endpoint ID | The device's Ed25519 public key: the device ID in the product and the `EndpointId` in iroh (plan D4) |
+| Short ID | The first 8 bytes of the endpoint ID in upper-case hex, grouped in fours: `AB12-CD34-EF56-7890`. This is the form products show to people |
 | Account | A gono-cloud user. Every device belongs to exactly one account |
 | Product | What a device registers as (`product`, 4.1). Its class decides what the device reaches (1.4) |
 | Directory | The server's list of the devices of each account and remote product (6) |
@@ -81,15 +81,15 @@ It does not cover:
 ### 1.4 Products
 
 Every device registers as a product (`product`, 4.1). The server knows the class of each
-product, which decides what its devices reach. The table is part of the server
-(`crates/server/core/src/products.rs`) and changes only with a release.
+product, which decides what its devices reach. The server's configuration names the products,
+one `[products.<slug>]` table each (`docs/deployment.md`, "Products"): the name, the class
+(`remote`, the default, or `licence-only`), seats, tiers, plans and an optional sale. A slug the
+configuration does not name is remote. This document's examples use these names:
 
 | Product | Class | Notes |
 |---|---|---|
-| `desk-show` | remote | Desk Show. It registered as `input-show` until server 3.1.0 |
-| `gono-md` | remote | gono.md |
-| `input-show` | licence-only | Input Show, since server 3.1.0 |
-| any other | remote | As every product was before 3.1.0 |
+| `example-remote` | remote | An example of a remote product |
+| `example-app` | licence-only | An example of a licence-only product |
 
 **Remote products** use this whole protocol: the control channel, the relay, `connect`,
 `lookup` and pairing. Each remote product has a directory of its own in each account. A device
@@ -122,13 +122,9 @@ Moving into a remote product appends `device.added` for that product's devices. 
 the product it left drop it from their view at their next `welcome`; its control connection
 ends at the next check (5.4), because registering again replaced its credential.
 
-**The rename in 3.1.0.** Desk Show was called Input Show, and some names on the wire keep the
-old name (the service `inputshow/1`, `inputshow-config`). Server 3.1.0 gives the slug
-`input-show` to Input Show, a licence-only product. Its migration 3 renames every device and
-pending registration of `input-show` to `desk-show`; events logged before it carry no product
-and are heard by the devices of every product. A Desk Show build that still sends `input-show`
-after that registers as an Input Show device and has no remote access, so Desk Show builds must
-send `desk-show` before they sign in to a server that runs 3.1.0.
+**Server 3.1.0.** Before it, every product was remote. Its migration 3 moved the devices and
+pending registrations of one slug to another; events logged before it carry no product and are
+heard by the devices of every product.
 
 ---
 
@@ -147,9 +143,9 @@ The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 | Relay URL | An iroh `RelayUrl` as a string, for example `https://relay.example.com/` |
 | Direct address | `ip:port`, with IPv6 in brackets: `192.0.2.10:51820`, `[2001:db8::1]:51820` |
 | Names | UTF-8, trimmed, 1–64 characters; no control characters, no bidirectional controls (U+202A–U+202E, U+2066–U+2069), and no invisible characters (U+00AD, U+034F, U+061C, U+115F, U+1160, U+17B4, U+17B5, U+180B–U+180F, U+200B–U+200F, U+2028, U+2029, U+2060–U+206F, U+3164, U+FE00–U+FE0F, U+FEFF, U+FFA0, U+FFF0–U+FFFB, U+E0000–U+E0FFF). Names are self-asserted: every prompt and notice that shows another device's name shows its short ID next to it. A name inside a statement (8.3, 8.4) is checked as it is: statements travel unchanged, so white space at its edges is refused rather than trimmed |
-| `product` | `[a-z0-9-]{1,32}`: `desk-show`, `gono-md`, `input-show`, … (1.4) |
+| `product` | `[a-z0-9-]{1,32}`: `example-app`, `example-remote`, … (1.4) |
 | `platform` | `[a-z0-9-]{1,32}`: `macos`, `windows`, `linux`, `harmonyos`, `ios`, `android`, … `product` and `platform` are checked inside statements too, where approvers show them next to the name |
-| Service | An ALPN as a string, for example `inputshow/1` |
+| Service | An ALPN as a string, for example `example/1` |
 
 ### 2.2 JSON
 
@@ -269,7 +265,7 @@ origin the user entered.
   Devices follow no redirects. They name the origin they talk to in every statement, never a
   value the server sends.
 - **Capabilities.** The Nextcloud capabilities document carries the same object as
-  `capabilities.gono_cloud.connect`, for clients that already read capabilities (gono.md).
+  `capabilities.gono_cloud.connect`, for clients that already read capabilities.
 
 ---
 
@@ -288,7 +284,7 @@ Login Flow v2 starts.
 ```json
 {
   "endpoint_id": "3f6a…c210",
-  "product": "desk-show",
+  "product": "example-remote",
   "platform": "windows",
   "name": "Home PC",
   "version": "1.0.0"
@@ -440,8 +436,8 @@ The endpoint ID decides what happens:
 - **Not an app password to the user.** The app password lists (account page, admin UI, CLI)
   leave these credentials out, and deleting app passwords never deletes one. Revoking the
   device (9.1) deletes its credential; the database refuses to delete it on its own.
-- **Products that need both.** A product that also needs files, such as gono.md, signs in
-  twice: through Login Flow v2 for files, and through this flow for its device entry.
+- **Products that need both.** A product that also needs files signs in twice: through Login
+  Flow v2 for files, and through this flow for its device entry.
 
 ### 4.6 Signing in with WeChat (phone apps)
 
@@ -553,7 +549,7 @@ device                                   server
   "since": 41,
   "version": "1.0.0",
   "features": ["pairing", "session-reports"],
-  "settings": { "accept_remote": true, "unattended": false, "services": ["inputshow/1"] }
+  "settings": { "accept_remote": true, "unattended": false, "services": ["example/1"] }
 }
 ```
 
@@ -787,7 +783,7 @@ ones still valid. The device then:
 {
   "endpoint_id": "3f6a…c210",
   "name": "Home PC",
-  "product": "desk-show",
+  "product": "example-remote",
   "platform": "windows",
   "version": "1.0.0",
   "registered_at": 1763100000,
@@ -795,7 +791,7 @@ ones still valid. The device then:
   "last_seen_at": 1763200001,
   "accept_remote": true,
   "unattended": false,
-  "services": ["inputshow/1"],
+  "services": ["example/1"],
   "revoked_at": null
 }
 ```
@@ -867,7 +863,7 @@ The server keeps addresses **in memory only**:
     address, loopback, multicast, the IPv4 broadcast address, port 0, and the IPv4-mapped forms
     of these. The server refuses a `publish` with any of them, and devices drop them from
     answers (7.2). iroh filters none of them, so a compromised server could otherwise make a
-    device send probes to its own loopback (Input Show's LAN endpoint) or to multicast groups.
+    device send probes to its own loopback (a product's LAN endpoint) or to multicast groups.
   - Private and link-local addresses are allowed, because two devices on one LAN may reach
     each other through the remote endpoint.
 
@@ -877,7 +873,7 @@ A device sends `connect` when it means to open a connection to a peer: the user 
 peer, or a product feature needs it.
 
 ```json
-{ "type": "connect", "id": 4, "target": "8c01…77aa", "service": "inputshow/1",
+{ "type": "connect", "id": 4, "target": "8c01…77aa", "service": "example/1",
   "purpose": "session" }
 ```
 
@@ -897,7 +893,7 @@ peer, or a product feature needs it.
 **At the target.** The target gets an `incoming` event:
 
 ```json
-{ "type": "incoming", "from": "3f6a…c210", "service": "inputshow/1", "purpose": "session" }
+{ "type": "incoming", "from": "3f6a…c210", "service": "example/1", "purpose": "session" }
 ```
 
 - The target may use it to publish fresh addresses, or to show "Kim's iPhone is connecting…".
@@ -967,8 +963,7 @@ it has never shared a LAN with.
 
 ### 8.1 What devices store
 
-Each trust-list entry holds the fields of Input Show's `TrustedDevice` (`inputshow-config`) and
-four new ones:
+Each trust-list entry holds the fields of the product's existing trust list and four new ones:
 
 | Field | Content |
 |---|---|
@@ -1022,7 +1017,7 @@ N                         server                         A                      
 │                         │                              │ user taps "Approve"      │
 │                         │ ◀── connect(N, purpose=pair) │                          │
 │ ◀── incoming(A, pair) ─ │ ── result (N's addresses) ─▶ │                          │
-│ ◀════ iroh connection, Input Show pairing (code typed on A, confirmed on N) ════▶ │
+│ ◀═════ iroh connection, pairing protocol (code typed on A, confirmed on N) ═════▶ │
 │                         │ ◀──── pair.approve ───────── │  (statement signed by A) │
 │ ◀── pair.approved ───── │ ──── pair.approved ────────────────────────────────────▶ │
 │ adds each introduced T  │ ── pair.closed ────────────▶ │       T adds N (vouched) │
@@ -1050,10 +1045,9 @@ The steps:
    - A dials N through iroh;
    - N accepts the connection only because `incoming` announced this key for its pending
      request, and only for pairing.
-3. **Comparison code.** N and A run Input Show's pairing protocol over this connection, end to
+3. **Comparison code.** N and A run the product's pairing protocol over this connection, end to
    end: version 2, commit-then-reveal with 6 digits, with the code bound to this TLS session
-   through its exporter (`inputshow-net` `pairing.rs`). **Both sides ask their user**, as on the
-   LAN:
+   through its exporter. **Both sides ask their user**, as on the LAN:
    - N shows the code with "Type this code on <A's name> (<A's short ID>)". The user types it on
      A, and A checks it; A does not ask "do these match?".
    - N then asks its own user "Did <A's name> accept the code?". Until the user says yes, N
@@ -1110,7 +1104,7 @@ The steps:
     "endpoint_id": "3f6a…c210",
     "name": "Work PC",
     "platform": "windows",
-    "product": "desk-show"
+    "product": "example-remote"
   },
   "nonce": "<base64url, 32 random bytes>",
   "issued_at": 1763200100
@@ -1134,7 +1128,7 @@ The steps:
     "endpoint_id": "3f6a…c210",
     "name": "Work PC",
     "platform": "windows",
-    "product": "desk-show"
+    "product": "example-remote"
   },
   "request_nonce": "<the nonce of the pair-request statement>",
   "method": "remote-sas",
@@ -1149,7 +1143,7 @@ The steps:
 
 - **Who signs it.** A signs it. `expires_at` is at most 30 days after `issued_at`.
 - **`introduced`** lists up to 50 devices. Its two flags are written from the point of view of
-  the introduced device T, as in Input Show's `TrustedDevice`:
+  the introduced device T, as in the product's trust list:
   - `allow_incoming`: N may control T;
   - `allow_outgoing`: T may control N.
 
@@ -1252,7 +1246,7 @@ name, platform and ID, and the user approves it there", into:
 
 | Change | Why |
 |---|---|
-| The approver runs the 6-digit comparison with N over an iroh connection: the user types N's code on A, and confirms on N that A accepted it | The server delivers the request and could substitute its own key. Users do not reliably compare 16 hex digits, and a short ID is open to key grinding. The comparison code is already what Input Show uses on the LAN (threat model 5.2). The code authenticates N to A; the confirmation on N authenticates A to N, which N needs before it applies A's approvals |
+| The approver runs the 6-digit comparison with N over an iroh connection: the user types N's code on A, and confirms on N that A accepted it | The server delivers the request and could substitute its own key. Users do not reliably compare 16 hex digits, and a short ID is open to key grinding. The comparison code is already what the product uses on the LAN (threat model 5.2). The code authenticates N to A; the confirmation on N authenticates A to N, which N needs before it applies A's approvals |
 | The approval introduces in both directions | Otherwise N would take T's keys from the server's directory, which a compromised server can forge |
 | Only direct pairings may vouch, one level deep | One vouched device cannot vouch further devices |
 
@@ -1291,9 +1285,8 @@ action opens a confirmation step, and nothing changes until it is confirmed:
 - **What it shows:**
   - the device's name, platform and short ID;
   - that the key can never be used again on this server, and that the account's other devices
-    will forget it, on the LAN as well. For a product whose LAN identity is the same key
-    (Input Show), the device needs a new identity and must be paired again everywhere,
-    including on the LAN;
+    will forget it, on the LAN as well. For a product whose LAN identity is the same key, the
+    device needs a new identity and must be paired again everywhere, including on the LAN;
   - the devices this device introduced through approvals (8.4), taken from the event log. They
     stay trusted unless the user ticks them here to be revoked as well.
 - **Account page and admin UI.** A separate confirmation page with its own button. The account
@@ -1538,7 +1531,7 @@ the feature `session-reports`.
 
 ```json
 { "type": "session", "id": 12, "event": "ended", "session_id": "<random, 16 bytes>",
-  "peer": "8c01…77aa", "role": "controlled", "service": "inputshow/1",
+  "peer": "8c01…77aa", "role": "controlled", "service": "example/1",
   "started_at": 1763200200, "ended_at": 1763203800,
   "path": "direct", "bytes_direct": 1048576, "bytes_relayed": 2048 }
 ```
@@ -1751,5 +1744,6 @@ so in-memory state never carries over to a newer row.
    rows be aggregated?
 5. **Unattended targets and the control channel.** Should a target refuse remote sessions when
    its last `welcome` is older than 24 hours, so that it cannot miss revocations for long? The
-   threat model recommends it (C14). Input Show adopts it for incoming remote sessions, after
-   24 hours; outgoing remote sessions and LAN use are unaffected (NE review, 2026-11-16).
+   threat model recommends it (C14). The reviewing product team adopts it for incoming remote
+   sessions, after 24 hours; outgoing remote sessions and LAN use are unaffected (NE review,
+   2026-11-16).

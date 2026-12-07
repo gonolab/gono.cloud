@@ -294,7 +294,7 @@ pub struct RemoteRow {
     /// Endpoint ID, 64 hex digits (the URLs of its actions).
     pub hex: String,
     pub name: String,
-    /// "Desk Show · Windows".
+    /// "Example Remote · Windows".
     pub what: String,
     pub short: String,
     /// "Online", "Last seen …", "Revoked …".
@@ -1282,7 +1282,7 @@ async fn remote_rows(
         .devices_with_presence(visitor.user.user_id)
         .await?
         .into_iter()
-        .filter(|(device, _)| gono_server_core::products::is_remote(&device.product))
+        .filter(|(device, _)| state.products.is_remote(&device.product))
         .collect();
     let applied = devices::applied(&state.db, visitor.user.user_id).await?;
     let rows = listed
@@ -1309,13 +1309,14 @@ async fn remote_rows(
                     fill(visitor.t().applied_pending, &[&pending.join(", ")])
                 }
             });
-            remote_row(visitor, device, *online, now, applied)
+            remote_row(state, visitor, device, *online, now, applied)
         })
         .collect();
     Ok(Some(rows))
 }
 
 fn remote_row(
+    state: &AppState,
     visitor: &Visitor,
     device: &Device,
     online: bool,
@@ -1350,7 +1351,7 @@ fn remote_row(
         name: device.name.clone(),
         what: format!(
             "{} · {}",
-            crate::login_flow::product_name(&device.product, t.lang()),
+            crate::login_flow::product_name(&state.products, &device.product, t.lang()),
             crate::login_flow::platform_name(&device.platform)
         ),
         short: device.endpoint_id.short(),
@@ -1399,7 +1400,7 @@ async fn own_device(
             if device.user_id == visitor.user.user_id
                 && !device.is_revoked()
                 && (action == DeviceAction::Revoke
-                    || gono_server_core::products::is_remote(&device.product)) =>
+                    || state.products.is_remote(&device.product)) =>
         {
             Ok(device)
         }
@@ -1433,7 +1434,7 @@ pub async fn revoke_page(
         .is_some_and(|connect| connect.is_online(device.user_id, device.endpoint_id));
     let page = RevokePage {
         chrome: visitor.chrome(Nav::Account),
-        device: remote_row(&visitor, &device, online, db::unix_now(), None),
+        device: remote_row(&state, &visitor, &device, online, db::unix_now(), None),
         introduced: introduced
             .iter()
             .map(|other| {
@@ -1477,6 +1478,7 @@ pub async fn revoke_device(
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     match devices::revoke(
         &state.db,
+        &state.products,
         visitor.user.user_id,
         &keys,
         RevokedBy::AccountPage,

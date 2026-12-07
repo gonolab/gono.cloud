@@ -110,7 +110,6 @@ use gono_server_core::{
     devices::{self, Device, EndpointId},
     entitlements::{self, ProductView},
     identities::{self, Provider},
-    products,
     services::Service,
     users,
     web_sessions::SessionUser,
@@ -1117,8 +1116,8 @@ fn database(err: &gono_server_core::Error, what: &str) -> Response {
 /// `services` (never an address: entries have none), with its short ID, the readable names of
 /// its product and platform, and its state: `active`, `signed_out` (since `signed_out_at`) or
 /// `revoked` (since `revoked_at`).
-fn device_json(device: &Device, online: bool) -> serde_json::Value {
-    let state = if device.is_revoked() {
+fn device_json(state: &AppState, device: &Device, online: bool) -> serde_json::Value {
+    let status = if device.is_revoked() {
         "revoked"
     } else if device.is_signed_out() {
         "signed_out"
@@ -1131,13 +1130,13 @@ fn device_json(device: &Device, online: bool) -> serde_json::Value {
         fields.insert("short_id".into(), device.endpoint_id.short().into());
         fields.insert(
             "product_name".into(),
-            crate::login_flow::product_name(&device.product, Lang::Zh).into(),
+            crate::login_flow::product_name(&state.products, &device.product, Lang::Zh).into(),
         );
         fields.insert(
             "platform_name".into(),
             crate::login_flow::platform_name(&device.platform).into(),
         );
-        fields.insert("state".into(), state.into());
+        fields.insert("state".into(), status.into());
         fields.insert(
             "signed_out_at".into(),
             device.left_at.filter(|_| device.is_signed_out()).into(),
@@ -1176,8 +1175,8 @@ pub async fn list_devices(
     // lists, and a licence-only product's devices have pages of their own.
     let entries: Vec<serde_json::Value> = listed
         .iter()
-        .filter(|(device, _)| products::is_remote(&device.product))
-        .map(|(device, online)| device_json(device, *online))
+        .filter(|(device, _)| state.products.is_remote(&device.product))
+        .map(|(device, online)| device_json(&state, device, *online))
         .collect();
     json(
         StatusCode::OK,
@@ -1205,7 +1204,7 @@ async fn own_device(
     let key = EndpointId::parse(hex).ok_or_else(not_found)?;
     match devices::find(&state.db, key).await {
         Ok(Some(device))
-            if device.user_id == account.user_id && products::is_remote(&device.product) =>
+            if device.user_id == account.user_id && state.products.is_remote(&device.product) =>
         {
             Ok(device)
         }
@@ -1248,11 +1247,11 @@ pub async fn show_device(
         Ok(introduced) => introduced,
         Err(err) => return database(&err, "list the devices a device introduced"),
     };
-    let mut entry = device_json(&device, is_online(&state, &device));
+    let mut entry = device_json(&state, &device, is_online(&state, &device));
     if let Some(fields) = entry.as_object_mut() {
         let introduced: Vec<serde_json::Value> = introduced
             .iter()
-            .map(|other| device_json(other, is_online(&state, other)))
+            .map(|other| device_json(&state, other, is_online(&state, other)))
             .collect();
         fields.insert("introduced".into(), introduced.into());
     }
@@ -1260,8 +1259,8 @@ pub async fn show_device(
 }
 
 /// The summary of a licence-only product for the account: `product`, its `name`, the
-/// `entitlement` (`plan`, `paid_until`, `active`; `null` without one) and the `seats`
-/// (`taken`, `limit`).
+/// `entitlement` (`plan`, `tier`, `paid_until`, `active`, and `plan_name`, the plan's name
+/// for people; `null` without one) and the `seats` (`taken`, `limit`).
 fn product_summary(
     state: &AppState,
     product: &str,
@@ -1269,13 +1268,19 @@ fn product_summary(
     now: i64,
 ) -> serde_json::Value {
     let grace = crate::account_api::grace(state);
+    let t = Lang::Zh.t();
+    let entitlement = view.entitlement.as_ref().map(|e| {
+        let mut json = serde_json::to_value(crate::account_api::entitlement(e, grace, now))
+            .unwrap_or_default();
+        json["plan_name"] =
+            crate::files::account::products::plan_name_of(state, t, Lang::Zh, product, &e.plan)
+                .into();
+        json
+    });
     serde_json::json!({
         "product": product,
-        "name": products::name(product, true),
-        "entitlement": view
-            .entitlement
-            .as_ref()
-            .map(|e| crate::account_api::entitlement(e, grace, now)),
+        "name": state.products.name(product, true),
+        "entitlement": entitlement,
         "seats": crate::account_api::seats(view),
     })
 }
@@ -1288,17 +1293,21 @@ async fn products_json(
 ) -> gono_server_core::Result<serde_json::Value> {
     let now = db::unix_now();
     let mut summaries = Vec::new();
-    for product in products::licence_only() {
-        let view = entitlements::product_view(&state.db, user_id, product, now).await?;
-        summaries.push(product_summary(state, product, &view, now));
+    for product in state.products.licence_only() {
+        let view =
+            entitlements::product_view(&state.db, &state.products, user_id, &product.slug, now)
+                .await?;
+        summaries.push(product_summary(state, &product.slug, &view, now));
     }
     Ok(summaries.into())
 }
 
 /// The licence-only product `slug`, or `not_found`.
-fn licence_only_product(slug: &str) -> Result<&'static str, Box<Response>> {
-    products::licence_only()
-        .find(|product| *product == slug)
+fn licence_only_product<'a>(state: &'a AppState, slug: &str) -> Result<&'a str, Box<Response>> {
+    state
+        .products
+        .licence_only_product(slug)
+        .map(|product| product.slug.as_str())
         .ok_or_else(|| Box::new(error(StatusCode::NOT_FOUND, "not_found")))
 }
 
@@ -1322,15 +1331,18 @@ pub async fn show_product(
         Ok(account) => account,
         Err(response) => return *response,
     };
-    let product = match licence_only_product(&slug) {
+    let product = match licence_only_product(&state, &slug) {
         Ok(product) => product,
         Err(response) => return *response,
     };
     let now = db::unix_now();
-    let view = match entitlements::product_view(&state.db, account.user_id, product, now).await {
-        Ok(view) => view,
-        Err(err) => return database(&err, "read a product of the account"),
-    };
+    let view =
+        match entitlements::product_view(&state.db, &state.products, account.user_id, product, now)
+            .await
+        {
+            Ok(view) => view,
+            Err(err) => return database(&err, "read a product of the account"),
+        };
     let mut body = product_summary(&state, product, &view, now);
     let devices: Vec<serde_json::Value> = view
         .devices
@@ -1384,7 +1396,7 @@ pub async fn remove_product_device(
             Ok(request) => request,
             Err(response) => return *response,
         };
-        let product = match licence_only_product(&slug) {
+        let product = match licence_only_product(&state, &slug) {
             Ok(product) => product,
             Err(response) => return *response,
         };
@@ -1476,6 +1488,7 @@ pub async fn redeem_code(
             let now = db::unix_now();
             let view = match entitlements::product_view(
                 &state.db,
+                &state.products,
                 account.user_id,
                 &entitlement.product,
                 now,
@@ -2381,6 +2394,7 @@ pub async fn revoke_device(
         }
         let revoked = devices::revoke(
             &state.db,
+            &state.products,
             account.user_id,
             &keys,
             devices::RevokedBy::MiniProgram,

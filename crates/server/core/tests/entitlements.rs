@@ -1,6 +1,8 @@
 //! Entitlements, grants and licences against a real database (SQLite, or MySQL with
-//! `GONO_TEST_MYSQL_URL`): grants by calendar months, seats taken, renewed and released, and the
-//! tokens the server signs.
+//! `GONO_TEST_MYSQL_URL`): grants by calendar months or days, tiers and their seats and features,
+//! seats taken, renewed and released, and the tokens the server signs.
+
+use std::sync::LazyLock;
 
 use gono_protocol::account::licence::{signed_bytes, split};
 use gono_server_core::{
@@ -8,11 +10,10 @@ use gono_server_core::{
     audit::{self, Actor},
     db::{self, Pool},
     devices::{self, Device, EndpointId, NewDevice, Registration, RevokedBy},
-    entitlements::{
-        self, DEFAULT_SEATS, Issued, LicenceSettings, NewGrant, Plan, Source, add_months,
-    },
+    entitlements::{self, DEFAULT_SEATS, Issued, LicenceSettings, NewGrant, Source, add_months},
     licence::LicenceKey,
     login_flows::{self, DevicePoll},
+    products::{self, Products},
     users::{self, NewUser},
 };
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
@@ -21,6 +22,41 @@ use secrecy::ExposeSecret as _;
 const DAY: i64 = 86_400;
 /// 2026-12-05 00:00 UTC.
 const NOW: i64 = 1_796_428_800;
+
+/// The test products, `example-remote` with a plan of its own, and `example-tiered` with two
+/// tiers, a plan of months and one of days.
+static REGISTRY: LazyLock<Products> = LazyLock::new(|| {
+    Products::from_toml(&format!(
+        r#"{}
+[products.example-remote.plans.month]
+months = 1
+
+[products.example-tiered]
+name = "Example Tiered"
+name_zh = "示例分级"
+class = "licence-only"
+seats = 2
+
+[products.example-tiered.tiers.basic]
+rank = 1
+
+[products.example-tiered.tiers.pro]
+rank = 2
+seats = 4
+features = ["rich-clipboard", "macros"]
+
+[products.example-tiered.plans.basic-month]
+tier = "basic"
+months = 1
+
+[products.example-tiered.plans.pro-week]
+tier = "pro"
+days = 7
+"#,
+        products::TESTING
+    ))
+    .unwrap()
+});
 
 async fn fixture() -> (tempfile::TempDir, Pool) {
     let dir = tempfile::tempdir().unwrap();
@@ -51,7 +87,7 @@ fn key(seed: u8) -> EndpointId {
     EndpointId::from_slice(pair.public_key().as_ref()).unwrap()
 }
 
-/// Registers an Input Show device of `seed` for `user_id` through a device flow.
+/// Registers a device of `product` with the key of `seed` for `user_id` through a device flow.
 async fn register(pool: &Pool, user_id: i64, seed: u8, product: &str) -> Device {
     let new = NewDevice {
         endpoint_id: key(seed),
@@ -78,7 +114,7 @@ async fn register(pool: &Pool, user_id: i64, seed: u8, product: &str) -> Device 
         login_flows::device_poll(pool, poll, NOW).await.unwrap(),
         DevicePoll::Granted { .. }
     ));
-    let (_, registration) = login_flows::complete_device(pool, poll, NOW)
+    let (_, registration) = login_flows::complete_device(pool, &REGISTRY, poll, NOW)
         .await
         .unwrap()
         .done()
@@ -89,7 +125,8 @@ async fn register(pool: &Pool, user_id: i64, seed: u8, product: &str) -> Device 
     *device
 }
 
-fn grant_of(product: &str, plan: Plan) -> NewGrant<'_> {
+fn grant_of(product: &str, plan: &str) -> NewGrant<'static> {
+    let (product, plan) = REGISTRY.plan(product, plan).unwrap();
     NewGrant {
         product,
         plan,
@@ -114,9 +151,17 @@ fn licence_key() -> LicenceKey {
 }
 
 async fn issue(pool: &Pool, device: &Device, now: i64) -> Issued {
-    entitlements::issue(pool, &licence_key(), &settings(), device, None, now)
-        .await
-        .unwrap()
+    entitlements::issue(
+        pool,
+        &REGISTRY,
+        &licence_key(),
+        &settings(),
+        device,
+        None,
+        now,
+    )
+    .await
+    .unwrap()
 }
 
 /// The token of an issued licence, its renewal time and its seat.
@@ -150,16 +195,18 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     assert_eq!(
-        entitlements::get(&pool, alice, "input-show").await.unwrap(),
+        entitlements::get(&pool, alice, "example-app")
+            .await
+            .unwrap(),
         None
     );
 
-    let (first, grant) =
-        entitlements::grant(&pool, alice, &grant_of("input-show", Plan::Month), NOW)
-            .await
-            .unwrap();
+    let (first, grant) = entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
+        .await
+        .unwrap();
     assert_eq!(first.paid_until, add_months(NOW, 1));
-    assert_eq!(first.plan, Plan::Month);
+    assert_eq!(first.plan, "month");
+    assert_eq!(first.tier, products::DEFAULT_TIER);
     assert_eq!(first.seats, DEFAULT_SEATS);
     assert_eq!((grant.starts_at, grant.ends_at), (NOW, first.paid_until));
     assert!(first.account_ref.starts_with("a_") && first.account_ref.len() == 18);
@@ -169,12 +216,12 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
 
     // Granted again while paid up: it starts where the first ends.
     let (second, grant) =
-        entitlements::grant(&pool, alice, &grant_of("input-show", Plan::Year), NOW + DAY)
+        entitlements::grant(&pool, alice, &grant_of("example-app", "year"), NOW + DAY)
             .await
             .unwrap();
     assert_eq!(grant.starts_at, first.paid_until);
     assert_eq!(second.paid_until, add_months(first.paid_until, 12));
-    assert_eq!(second.plan, Plan::Year);
+    assert_eq!(second.plan, "year");
     assert_eq!(
         second.account_ref, first.account_ref,
         "one ID per account and product"
@@ -183,13 +230,13 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
     // After a lapse: it starts now.
     let later = second.paid_until + 40 * DAY;
     let (third, grant) =
-        entitlements::grant(&pool, alice, &grant_of("input-show", Plan::Quarter), later)
+        entitlements::grant(&pool, alice, &grant_of("example-app", "quarter"), later)
             .await
             .unwrap();
     assert_eq!(grant.starts_at, later);
     assert_eq!(third.paid_until, add_months(later, 3));
 
-    let grants = entitlements::grants(&pool, alice, "input-show")
+    let grants = entitlements::grants(&pool, alice, "example-app")
         .await
         .unwrap();
     assert_eq!(
@@ -206,11 +253,11 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
 
     // Another account and product get IDs of their own.
     let bob = user(&pool, "bob").await;
-    let (bobs, _) = entitlements::grant(&pool, bob, &grant_of("input-show", Plan::Month), NOW)
+    let (bobs, _) = entitlements::grant(&pool, bob, &grant_of("example-app", "month"), NOW)
         .await
         .unwrap();
     assert_ne!(bobs.account_ref, first.account_ref);
-    let (desk, _) = entitlements::grant(&pool, alice, &grant_of("desk-show", Plan::Month), NOW)
+    let (desk, _) = entitlements::grant(&pool, alice, &grant_of("example-remote", "month"), NOW)
         .await
         .unwrap();
     assert_ne!(desk.account_ref, first.account_ref);
@@ -221,31 +268,35 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
             .iter()
             .map(|e| e.product.as_str())
             .collect::<Vec<_>>(),
-        ["desk-show", "input-show"]
+        ["example-app", "example-remote"]
     );
 
-    // Products the server does not know get nothing.
+    // A plan of another product grants nothing.
+    let other = NewGrant {
+        plan: REGISTRY.plan("example-app", "year").unwrap().1,
+        ..grant_of("example-remote", "month")
+    };
     assert!(matches!(
-        entitlements::grant(&pool, alice, &grant_of("something-else", Plan::Month), NOW).await,
+        entitlements::grant(&pool, alice, &other, NOW).await,
         Err(Error::InvalidEntitlement(_))
     ));
 
     // Seats.
-    let changed = entitlements::set_seats(&pool, alice, "input-show", 3, Actor::Admin, NOW)
+    let changed = entitlements::set_seats(&pool, alice, "example-app", 3, Actor::Admin, NOW)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(changed.seats, 3);
     assert!(matches!(
-        entitlements::set_seats(&pool, alice, "input-show", 0, Actor::Admin, NOW).await,
+        entitlements::set_seats(&pool, alice, "example-app", 0, Actor::Admin, NOW).await,
         Err(Error::InvalidEntitlement(_))
     ));
     assert!(matches!(
-        entitlements::set_seats(&pool, alice, "input-show", 51, Actor::Admin, NOW).await,
+        entitlements::set_seats(&pool, alice, "example-app", 51, Actor::Admin, NOW).await,
         Err(Error::InvalidEntitlement(_))
     ));
     assert_eq!(
-        entitlements::set_seats(&pool, bob, "desk-show", 3, Actor::Admin, NOW)
+        entitlements::set_seats(&pool, bob, "example-remote", 3, Actor::Admin, NOW)
             .await
             .unwrap(),
         None
@@ -274,15 +325,14 @@ async fn devices_take_renew_and_release_seats() {
     let alice = user(&pool, "alice").await;
     let mut macs = Vec::new();
     for seed in 1..=6 {
-        macs.push(register(&pool, alice, seed, "input-show").await);
+        macs.push(register(&pool, alice, seed, "example-app").await);
     }
 
     // Nothing without an entitlement.
     assert_eq!(issue(&pool, &macs[0], NOW).await, Issued::NotEntitled);
-    let (entitlement, _) =
-        entitlements::grant(&pool, alice, &grant_of("input-show", Plan::Year), NOW)
-            .await
-            .unwrap();
+    let (entitlement, _) = entitlements::grant(&pool, alice, &grant_of("example-app", "year"), NOW)
+        .await
+        .unwrap();
 
     // Five seats.
     let (token, expires_at, renew_after, seated_at) = issued(issue(&pool, &macs[0], NOW).await);
@@ -314,13 +364,15 @@ async fn devices_take_renew_and_release_seats() {
     let licence = parts.licence;
     assert_eq!(licence.kid, "test-1");
     assert_eq!(licence.issuer, "https://cloud.example.com");
-    assert_eq!(licence.product, "input-show");
+    assert_eq!(licence.product, "example-app");
     assert_eq!(licence.account, entitlement.account_ref);
     assert_eq!(licence.device.as_bytes(), &macs[0].endpoint_id.0);
     assert_eq!(licence.plan, "year");
+    assert_eq!(licence.tier, products::DEFAULT_TIER);
+    assert!(licence.features.is_empty());
     assert_eq!(licence.paid_until, entitlement.paid_until);
     assert_eq!((licence.issued_at, licence.expires_at), (NOW, expires_at));
-    let current = entitlements::current(&pool, macs[0].id, "input-show", NOW + 1)
+    let current = entitlements::current(&pool, macs[0].id, "example-app", NOW + 1)
         .await
         .unwrap()
         .unwrap();
@@ -340,7 +392,7 @@ async fn devices_take_renew_and_release_seats() {
         .unwrap();
     issued(issue(&pool, &macs[5], NOW + DAY).await);
     assert_eq!(
-        entitlements::current(&pool, macs[1].id, "input-show", NOW + DAY)
+        entitlements::current(&pool, macs[1].id, "example-app", NOW + DAY)
             .await
             .unwrap(),
         None
@@ -349,13 +401,14 @@ async fn devices_take_renew_and_release_seats() {
     assert_eq!(issue(&pool, &macs[1], NOW + DAY).await, Issued::NotEntitled);
 
     // Revoking does too.
-    let view = entitlements::product_view(&pool, alice, "input-show", NOW + DAY)
+    let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-app", NOW + DAY)
         .await
         .unwrap();
     assert_eq!(view.seats_taken, 5);
     assert_eq!(view.devices.len(), 5, "signed-out devices are not listed");
     devices::revoke(
         &pool,
+        &REGISTRY,
         alice,
         &[macs[2].endpoint_id],
         RevokedBy::AccountPage,
@@ -364,14 +417,14 @@ async fn devices_take_renew_and_release_seats() {
     )
     .await
     .unwrap();
-    let view = entitlements::product_view(&pool, alice, "input-show", NOW + DAY)
+    let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-app", NOW + DAY)
         .await
         .unwrap();
     assert_eq!(view.seats_taken, 4);
 
     // A seat whose token expired is free: devices unused for a lifetime give it up.
     let much_later = NOW + 31 * DAY;
-    let view = entitlements::product_view(&pool, alice, "input-show", much_later)
+    let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-app", much_later)
         .await
         .unwrap();
     assert_eq!(view.seats_taken, 1, "only the renewed device");
@@ -384,9 +437,9 @@ async fn devices_take_renew_and_release_seats() {
 async fn tokens_never_outlive_the_paid_up_date_and_lapsed_accounts_get_none() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
-    let mac = register(&pool, alice, 1, "input-show").await;
+    let mac = register(&pool, alice, 1, "example-app").await;
     let (entitlement, _) =
-        entitlements::grant(&pool, alice, &grant_of("input-show", Plan::Month), NOW)
+        entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
             .await
             .unwrap();
     let near_end = entitlement.paid_until - 2 * DAY;
@@ -404,6 +457,7 @@ async fn tokens_never_outlive_the_paid_up_date_and_lapsed_accounts_get_none() {
     };
     let Issued::Licence { licence, .. } = entitlements::issue(
         &pool,
+        &REGISTRY,
         &licence_key(),
         &grace,
         &mac,
@@ -423,18 +477,18 @@ async fn tokens_never_outlive_the_paid_up_date_and_lapsed_accounts_get_none() {
 
     // Fewer seats than devices that hold one: they keep theirs, nobody new gets one.
     let (entitlement, _) =
-        entitlements::grant(&pool, alice, &grant_of("input-show", Plan::Month), NOW)
+        entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
             .await
             .unwrap();
     let now = entitlement.paid_until - 10 * DAY;
-    let other = register(&pool, alice, 2, "input-show").await;
+    let other = register(&pool, alice, 2, "example-app").await;
     issued(issue(&pool, &mac, now).await);
     issued(issue(&pool, &other, now).await);
-    entitlements::set_seats(&pool, alice, "input-show", 1, Actor::Admin, now)
+    entitlements::set_seats(&pool, alice, "example-app", 1, Actor::Admin, now)
         .await
         .unwrap();
     issued(issue(&pool, &other, now + 60).await);
-    let third = register(&pool, alice, 3, "input-show").await;
+    let third = register(&pool, alice, 3, "example-app").await;
     assert!(matches!(
         issue(&pool, &third, now + 60).await,
         Issued::TooManyDevices(_)
@@ -445,18 +499,119 @@ async fn tokens_never_outlive_the_paid_up_date_and_lapsed_accounts_get_none() {
 async fn a_device_that_moves_to_another_product_leaves_its_seat() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
-    let mac = register(&pool, alice, 1, "input-show").await;
-    entitlements::grant(&pool, alice, &grant_of("input-show", Plan::Month), NOW)
+    let mac = register(&pool, alice, 1, "example-app").await;
+    entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
         .await
         .unwrap();
     issued(issue(&pool, &mac, NOW).await);
     // The same key registers again as another product.
-    let moved = register(&pool, alice, 1, "gono-md").await;
+    let moved = register(&pool, alice, 1, "example-remote").await;
     assert_eq!(moved.id, mac.id);
-    let view = entitlements::product_view(&pool, alice, "input-show", NOW)
+    let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-app", NOW)
         .await
         .unwrap();
     assert_eq!(view.seats_taken, 0);
     assert!(view.devices.is_empty());
     assert_eq!(issue(&pool, &moved, NOW).await, Issued::NotEntitled);
+}
+
+#[tokio::test]
+async fn tiers_set_seats_and_features_and_day_plans_add_days() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let mac = register(&pool, alice, 1, "example-tiered").await;
+
+    // A basic month: the product's seats, no features.
+    let (basic, grant) = entitlements::grant(
+        &pool,
+        alice,
+        &grant_of("example-tiered", "basic-month"),
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (basic.plan.as_str(), basic.tier.as_str()),
+        ("basic-month", "basic")
+    );
+    assert_eq!(
+        (grant.plan.as_str(), grant.tier.as_str()),
+        ("basic-month", "basic")
+    );
+    assert_eq!((basic.seats, basic.paid_until), (2, add_months(NOW, 1)));
+    let Issued::Licence { licence, .. } = issue(&pool, &mac, NOW).await else {
+        panic!("no licence");
+    };
+    let token = split(&licence.token).unwrap().licence;
+    assert_eq!(
+        (token.plan.as_str(), token.tier.as_str()),
+        ("basic-month", "basic")
+    );
+    assert!(token.features.is_empty());
+
+    // Seats an admin set stay while the tier does.
+    entitlements::set_seats(&pool, alice, "example-tiered", 3, Actor::Admin, NOW)
+        .await
+        .unwrap();
+    let (again, _) = entitlements::grant(
+        &pool,
+        alice,
+        &grant_of("example-tiered", "basic-month"),
+        NOW + DAY,
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.seats, 3);
+
+    // A week of pro: seven days after the paid-up date, the tier's seats and features.
+    let (pro, grant) = entitlements::grant(
+        &pool,
+        alice,
+        &grant_of("example-tiered", "pro-week"),
+        NOW + 2 * DAY,
+    )
+    .await
+    .unwrap();
+    assert_eq!((pro.tier.as_str(), pro.seats), ("pro", 4));
+    assert_eq!(grant.starts_at, again.paid_until);
+    assert_eq!(pro.paid_until, again.paid_until + 7 * DAY);
+    let Issued::Licence { licence, .. } = issue(&pool, &mac, NOW + 8 * DAY).await else {
+        panic!("no licence");
+    };
+    let token = split(&licence.token).unwrap().licence;
+    assert_eq!(
+        (token.plan.as_str(), token.tier.as_str()),
+        ("pro-week", "pro")
+    );
+    assert_eq!(token.features, ["rich-clipboard", "macros"]);
+    assert!(token.has_feature("macros") && !token.has_feature("other"));
+    // The seat was taken under basic, and the renewal wrote no record.
+    let records = audit::list(&pool, Some(alice), None, 10).await.unwrap();
+    let issued: Vec<_> = records
+        .iter()
+        .filter(|record| record.kind == "licence.issued")
+        .collect();
+    assert_eq!(issued.len(), 1);
+    let details: serde_json::Value = serde_json::from_str(&issued[0].details).unwrap();
+    assert_eq!(details["tier"].as_str(), Some("basic"));
+
+    // Back to basic: its seats again.
+    let (basic, _) = entitlements::grant(
+        &pool,
+        alice,
+        &grant_of("example-tiered", "basic-month"),
+        NOW + 3 * DAY,
+    )
+    .await
+    .unwrap();
+    assert_eq!((basic.tier.as_str(), basic.seats), ("basic", 2));
+    let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-tiered", NOW)
+        .await
+        .unwrap();
+    assert_eq!(view.seats_limit, 2);
+    // Without an entitlement, a product shows the seats of its default.
+    let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-app", NOW)
+        .await
+        .unwrap();
+    assert_eq!(view.seats_limit, DEFAULT_SEATS);
 }

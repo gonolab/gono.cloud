@@ -57,6 +57,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         8,
         "490440f09800514d3175818badf724bd72b92052fe0ac389afd8c00d4a1e908606175ff3d5b581514bd9ed2e466ff534",
     ),
+    (
+        9,
+        "bf8a2fe9d1fb5ab938db9ab21b5a11668bf7ec0e4dbf141bb26259a322c2586296808bc24eeb4ff63dfcc9d1ef9e47d1",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -93,6 +97,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
         8,
         "c1fe79cde7fce201c3a029e5cf582245f893dc4d225dcefad107eb7d15b7091defd50cc198f1c006d9d7075a0016e915",
+    ),
+    (
+        9,
+        "db024dc27b342d5e718cd6b40d1b94b418130a73e0ede4663f3e70accd8b58e50d29ceffc7a3144cb6bac9110118d005",
     ),
 ];
 
@@ -461,6 +469,201 @@ async fn migration_7_rebuilds_users_without_losing_what_refers_to_them() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+/// Migration 9 (4.0.0): plans are IDs of the configuration and entitlements have tiers; what
+/// was granted, coded, locked and ordered before stays, of the tier `default`.
+#[tokio::test]
+async fn migration_9_keeps_entitlements_codes_locks_and_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrator(Backend::of(&pool))
+        .run_to(8, &pool)
+        .await
+        .unwrap();
+    let alice = insert_user(&pool, "alice").await;
+    sqlx::query(
+        "INSERT INTO devices (id, user_id, endpoint_id, product, platform, name, \
+         registered_at, left_at) VALUES (1, ?, ?, 'example-app', 'windows', 'PC', 0, 0)",
+    )
+    .bind(alice)
+    .bind(vec![1_u8; 32])
+    .execute(&pool)
+    .await
+    .unwrap();
+    for sql in [
+        "INSERT INTO entitlements (user_id, product, account_ref, plan, paid_until, seats, \
+         created_at, updated_at, reminded_until) \
+         VALUES (?, 'example-app', 'a_0123456789abcdef', 'year', 2000, 7, 10, 20, 2000)",
+        "INSERT INTO entitlement_grants (id, user_id, product, plan, starts_at, ends_at, source, \
+         source_ref, actor, granted_at) \
+         VALUES (3, ?, 'example-app', 'year', 1000, 2000, 'code', 'batch', 'user', 1000)",
+        "INSERT INTO licences (device_id, user_id, product, token_id, kid, token, seated_at, \
+         issued_at, expires_at) \
+         VALUES (1, ?, 'example-app', 'l_0123456789abcdef', 'k', 't', 1000, 1000, 1500)",
+        "INSERT INTO price_locks (user_id, product, plan, amount, currency, order_id, locked_at) \
+         VALUES (?, 'example-app', 'year', 9880, 'CNY', 5, 1000)",
+        "INSERT INTO orders (id, user_id, product, plan, channel, amount, currency, status, \
+         created_at, updated_at, offer) \
+         VALUES (5, ?, 'example-app', 'year', 'pay', 9880, 'CNY', 'paid', 900, 1000, 1)",
+    ] {
+        sqlx::query(sql).bind(alice).execute(&pool).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO code_batches (id, name, product, plan, size, created_by, created_at) \
+         VALUES (2, 'launch', 'example-app', 'quarter', 1, 'cli', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO codes (digest, batch_id) VALUES (?, 2)")
+        .bind(vec![7_u8; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    db::migrate(&pool).await.unwrap();
+    let entitlement: (Text, Text, i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT plan, tier, paid_until, seats, reminded_until FROM entitlements \
+         WHERE user_id = ?",
+    )
+    .bind(alice)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            &*entitlement.0,
+            &*entitlement.1,
+            entitlement.2,
+            entitlement.3,
+            entitlement.4
+        ),
+        ("year", "default", 2000, 7, Some(2000))
+    );
+    let grant: (Text, Text, Text) =
+        sqlx::query_as("SELECT plan, tier, source FROM entitlement_grants WHERE id = 3")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (&*grant.0, &*grant.1, &*grant.2),
+        ("year", "default", "code")
+    );
+    let batch: Text = sqlx::query_scalar("SELECT plan FROM code_batches WHERE id = 2")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(&*batch, "quarter");
+    let order: (Text, i64) = sqlx::query_as("SELECT plan, offer FROM orders WHERE id = 5")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((&*order.0, order.1), ("year", 1));
+    // Plans are any ID of 32 characters now, and a lock is per currency.
+    let plan = "pro-year-with-a-long-name-of-32c";
+    assert_eq!(plan.len(), 32);
+    sqlx::query(
+        "INSERT INTO price_locks (user_id, product, plan, amount, currency, order_id, locked_at) \
+         VALUES (?, 'example-app', 'year', 2999, 'USD', 6, 1000)",
+    )
+    .bind(alice)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO price_locks (user_id, product, plan, amount, currency, order_id, locked_at) \
+         VALUES (?, 'example-app', ?, 100, 'CNY', 7, 1000)",
+    )
+    .bind(alice)
+    .bind(plan)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE entitlements SET plan = ?, tier = 'pro' WHERE user_id = ?")
+        .bind(plan)
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO entitlement_grants (id, user_id, product, plan, tier, starts_at, ends_at, \
+         source, actor, granted_at) \
+         VALUES (4, ?, 'example-app', ?, 'pro', 2000, 3000, 'plugin', 'plugin', 2000)",
+        "INSERT INTO orders (id, user_id, product, plan, channel, amount, currency, status, \
+         created_at, updated_at) VALUES (6, ?, 'example-app', ?, 'pay', 1, 'CNY', 'pending', 0, 0)",
+    ] {
+        sqlx::query(sql)
+            .bind(alice)
+            .bind(plan)
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    sqlx::query(
+        "INSERT INTO code_batches (id, name, product, plan, size, created_by, created_at) \
+         VALUES (8, 'pro', 'example-app', ?, 1, 'cli', 0)",
+    )
+    .bind(plan)
+    .execute(&pool)
+    .await
+    .unwrap();
+    if is_sqlite() {
+        // Plans stay bounded, and foreign keys are enforced again and hold.
+        assert!(
+            sqlx::query("UPDATE entitlements SET plan = '' WHERE user_id = ?")
+                .bind(alice)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        let on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(on, 1);
+        let broken: Vec<(Text,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(broken.is_empty(), "{broken:?}");
+    }
+    // A code refers to its batch still.
+    assert!(
+        sqlx::query("INSERT INTO codes (digest, batch_id) VALUES (?, 99)")
+            .bind(vec![8_u8; 32])
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    // Deleting the account takes its entitlement, grants, licences and locks along; its orders
+    // stay.
+    sqlx::query("DELETE FROM devices WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (table, left) in [
+        ("entitlements", 0),
+        ("entitlement_grants", 0),
+        ("licences", 0),
+        ("price_locks", 0),
+        ("orders", 2),
+    ] {
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, left, "{table}");
+    }
 }
 
 #[tokio::test]

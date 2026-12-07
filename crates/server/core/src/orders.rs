@@ -21,9 +21,10 @@ use sqlx::FromRow;
 use crate::{
     audit::Actor,
     db::{self, Pool},
-    entitlements::{self, Entitlement, NewGrant, Plan, Source},
+    entitlements::{self, Entitlement, NewGrant, Source},
     error::{Error, Result},
-    products, sales,
+    products::Products,
+    sales,
 };
 
 /// How long the orders of a deleted account are kept after their last change, in seconds
@@ -82,9 +83,9 @@ pub struct Order {
     pub user_id: i64,
     /// The product.
     pub product: String,
-    /// The plan bought.
-    pub plan: Plan,
-    /// Where it is paid: `wechat_pay`, `alipay`, ...
+    /// The plan bought, by its ID.
+    pub plan: String,
+    /// Where it is paid: the payment channel's ID, `wechat-pay`, ...
     pub channel: String,
     /// The channel's id of the transaction, once it has one.
     pub channel_ref: Option<String>,
@@ -108,11 +109,11 @@ pub struct Order {
 pub struct NewOrder<'a> {
     /// The account that places it.
     pub user_id: i64,
-    /// A product the server knows.
+    /// A product of the configuration.
     pub product: &'a str,
-    /// The plan bought.
-    pub plan: Plan,
-    /// Where it is paid: 1 to 32 lower-case letters, digits and `_`.
+    /// The plan bought: one of the product's.
+    pub plan: &'a str,
+    /// Where it is paid: 1 to 32 lower-case letters, digits, `-` and `_`.
     pub channel: &'a str,
     /// The price in the currency's minor unit, 0 or more.
     pub amount: i64,
@@ -150,13 +151,12 @@ impl TryFrom<OrderRow> for Order {
                 format!("order {} has an unknown {what}", row.id).into(),
             ))
         };
-        let plan = Plan::parse(&row.plan).ok_or_else(|| damaged("plan"))?;
         let status = Status::parse(&row.status).ok_or_else(|| damaged("status"))?;
         Ok(Self {
             id: row.id,
             user_id: row.user_id,
             product: row.product.0,
-            plan,
+            plan: row.plan.0,
             channel: row.channel.0,
             channel_ref: row.channel_ref.map(|text| text.0),
             amount: row.amount,
@@ -169,20 +169,27 @@ impl TryFrom<OrderRow> for Order {
     }
 }
 
-/// Places a pending order.
-pub async fn create(pool: &Pool, new: &NewOrder<'_>, now: i64) -> Result<Order> {
-    if products::find(new.product).is_none() {
-        return Err(Error::InvalidOrder("the server does not know the product"));
+/// Places a pending order of a plan of `products`.
+pub async fn create(
+    pool: &Pool,
+    products: &Products,
+    new: &NewOrder<'_>,
+    now: i64,
+) -> Result<Order> {
+    if products.plan(new.product, new.plan).is_none() {
+        return Err(Error::InvalidOrder(
+            "the plan is not one of a product of the configuration",
+        ));
     }
     if new.channel.is_empty()
         || new.channel.len() > 32
         || !new
             .channel
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
     {
         return Err(Error::InvalidOrder(
-            "the channel must be 1 to 32 lower-case letters, digits and underscores",
+            "the channel must be 1 to 32 lower-case letters, digits, '-' and '_'",
         ));
     }
     if new.amount < 0 {
@@ -203,7 +210,7 @@ pub async fn create(pool: &Pool, new: &NewOrder<'_>, now: i64) -> Result<Order> 
     .bind(id)
     .bind(new.user_id)
     .bind(new.product)
-    .bind(new.plan.as_str())
+    .bind(new.plan)
     .bind(new.channel)
     .bind(new.amount)
     .bind(new.currency)
@@ -217,7 +224,7 @@ pub async fn create(pool: &Pool, new: &NewOrder<'_>, now: i64) -> Result<Order> 
         id,
         user_id: new.user_id,
         product: new.product.to_owned(),
-        plan: new.plan,
+        plan: new.plan.to_owned(),
         channel: new.channel.to_owned(),
         channel_ref: None,
         amount: new.amount,
@@ -292,10 +299,13 @@ pub enum Fulfilment {
 /// channel's id of the transaction), and gives what it bought in the same write transaction:
 /// a grant of its plan (`source = order`, `source_ref` the order id, written to the audit log
 /// with `client_ip`) and, for an order below the list price, the lock of its price
-/// ([`crate::sales`]) unless the account holds one for the plan. The caller checks first that
-/// the channel's report is genuine and that its amount is the order's.
+/// ([`crate::sales`]) unless the account holds one for the plan and currency. The plan is
+/// looked up in `products`: an order whose plan the configuration no longer has is refused
+/// ([`Error::InvalidOrder`]) and stays pending. The caller checks first that the channel's
+/// report is genuine and that its amount is the order's.
 pub async fn fulfil(
     pool: &Pool,
+    products: &Products,
     id: i64,
     channel_ref: &str,
     client_ip: Option<IpAddr>,
@@ -318,6 +328,11 @@ pub async fn fulfil(
     if order.status != Status::Pending {
         return Ok(Fulfilment::NotPending(order.status));
     }
+    let Some((product, plan)) = products.plan(&order.product, &order.plan) else {
+        return Err(Error::InvalidOrder(
+            "the order's plan is not in the configuration",
+        ));
+    };
     sqlx::query(
         "UPDATE orders SET status = 'paid', channel_ref = ?, updated_at = ? \
          WHERE id = ? AND status = 'pending'",
@@ -343,8 +358,8 @@ pub async fn fulfil(
         &mut tx,
         order.user_id,
         &NewGrant {
-            product: &order.product,
-            plan: order.plan,
+            product,
+            plan,
             source: Source::Order,
             source_ref: &source_ref,
             actor: Actor::Server,

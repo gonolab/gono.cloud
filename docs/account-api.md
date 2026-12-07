@@ -1,15 +1,19 @@
 # The account API: entitlements, seats, activation codes and licences
 
-Licence-only products (`docs/connect-protocol.md` 1.4), Input Show first, register their devices
-to a Gono Cloud account only to hold the product's licence. This document describes what such a
-device asks of its account once it is registered, how the server decides who gets a licence,
-and the licence token a device checks offline.
+Licence-only products (`docs/connect-protocol.md` 1.4, `docs/deployment.md` "Products") register
+their devices to a Gono Cloud account only to hold the product's licence. This document describes
+what such a device asks of its account once it is registered, how the server decides who gets a
+licence, and the licence token a device checks offline.
 
 - **Entitlement.** An account may use a product's paid features until `paid_until`. An admin
   grants it (admin UI or command line), the user redeems an activation code (4), or the user
   buys a plan (8).
 - **Seats.** At most `seats` devices of the account hold a licence of the product at once
-  (5 unless an admin changes it, at most 50).
+  (those of the entitlement's tier, 5 unless the configuration or an admin says otherwise, at
+  most 50).
+- **Plans and tiers** come from the server's configuration (`[products.<slug>]`): a plan adds
+  calendar months or days of a tier, and a tier sets the seats and the features a licence
+  carries. A product without tiers has one, `default`.
 - **Licence token.** A token signed with the server's licence key that names the account, the
   device and how long the device is licensed. The product checks it offline with the public key
   it builds in.
@@ -57,9 +61,9 @@ The account as the device's product sees it: what the app shows on its account s
 {
   "username": "alice",
   "display_name": "Alice",
-  "product": "input-show",
-  "entitlement": { "plan": "year", "paid_until": 1830297600, "active": true },
-  "seats": { "taken": 2, "limit": 5 },
+  "product": "example-app",
+  "entitlement": { "plan": "pro-year", "tier": "pro", "paid_until": 1830297600, "active": true },
+  "seats": { "taken": 2, "limit": 10 },
   "devices": [
     {
       "endpoint_id": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
@@ -84,8 +88,8 @@ The account as the device's product sees it: what the app shows on its account s
 | Field | Meaning |
 |---|---|
 | `product` | The device's product; everything else is about it |
-| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan of the latest grant (`month`, `quarter`, `year`; other values may come). `active` is the server's view: `paid_until` plus the grace period has not passed |
-| `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats (5 without an entitlement) |
+| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan of the latest grant and `tier` its tier, as the server's configuration names them. `active` is the server's view: `paid_until` plus the grace period has not passed |
+| `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats (the product's without an entitlement) |
 | `devices` | The account's registered devices of the product (not signed out, not revoked), this one included. `licensed_until` is set while the device holds a seat |
 | `licence` | This device's latest token while it has not expired, else `null`. An app that lost its stored token gets it back here without taking a seat |
 | `licences_offered` | Whether the server issues licences (`[licence]`) |
@@ -166,9 +170,9 @@ redeemed for the account all the same, and the answer names its product.
 ```
 200 OK
 {
-  "product": "input-show",
-  "plan": "year",
-  "entitlement": { "plan": "year", "paid_until": 1828224000, "active": true }
+  "product": "example-app",
+  "plan": "pro-year",
+  "entitlement": { "plan": "pro-year", "tier": "pro", "paid_until": 1828224000, "active": true }
 }
 ```
 
@@ -183,15 +187,17 @@ An entitlement belongs to an account and a product. It has:
 | Field | Meaning |
 |---|---|
 | `plan` | The plan of the latest grant |
+| `tier` | That plan's tier: the seats and features the entitlement has |
 | `paid_until` | UNIX seconds |
-| `seats` | 1 to 50, default 5 |
+| `seats` | 1 to 50: the tier's when the entitlement is made or its tier changes, else what an admin set |
 | account ID | A random `a_` and 16 characters, made with the entitlement. Tokens carry it as `account`, so that devices can tell that two tokens belong to the same account without learning its name, email address or phone number |
 
-**Grants.** A grant adds one, three or twelve calendar months (`month`, `quarter`, `year`) to
-the later of now and `paid_until`. Months are calendar months in UTC; a day that the target
-month does not have becomes its last day (January 31 plus one month is February 28 or 29).
-Grants are kept, append-only, with their source (`admin`, `code`, `order`), what they came
-from and who made them; each writes `entitlement.granted`.
+**Grants.** A grant adds its plan's calendar months or days to the later of now and
+`paid_until`, and the entitlement takes the plan's tier at once. Months are calendar months in
+UTC; a day that the target month does not have becomes its last day (January 31 plus one month
+is February 28 or 29). Days are 86,400 seconds each.
+Grants are kept, append-only, with their plan and tier, their source (`admin`, `code`, `order`),
+what they came from and who made them; each writes `entitlement.granted`.
 
 **Seats.** A device holds a seat while its latest token has not expired. Signing a device out
 (itself, from another device, on the account page, in the mini program), revoking it, or
@@ -209,13 +215,13 @@ each licence-only product with its entitlement, seats and grants, and grants a p
 seats. The command line does the same on any server:
 
 ```bash
-gono-cloud user entitlement alice --product input-show                 # show
-gono-cloud user entitlement alice --product input-show --grant year    # add 12 months
-gono-cloud user entitlement alice --product input-show --seats 10      # change the seats
+gono-cloud user entitlement alice --product example-app                     # show
+gono-cloud user entitlement alice --product example-app --grant pro-year   # add a plan
+gono-cloud user entitlement alice --product example-app --seats 10         # change the seats
 ```
 
-`show` prints the plan, `paid_until` (active or lapsed), the seats taken, the account ID, the
-devices with their licences, and the grants.
+`show` prints the plan, the tier, `paid_until` (active or lapsed), the seats taken, the account ID,
+the devices with their licences, and the grants.
 
 **Where users see it.** The account page's Products tab (`/account/products`, listed while the
 server issues licences) shows each licence-only product with its entitlement, seats and
@@ -233,8 +239,9 @@ product (2.5), on the account page or in the WeChat mini program.
 - **Format.** 20 characters of Crockford's base32 (`0`–`9` and the letters but `I`, `L`, `O`
   and `U`), shown in groups of five: `7K3QD-M9X2P-4HTVA-0BWRE`, 100 random bits.
 - **Batches.** Codes are made in named batches; a batch has one product (licence-only) and one
-  plan (`month`, `quarter`, `year`). The server keeps each code's SHA-256 only, so the database
-  never holds a usable code.
+  of its plans. The server keeps each code's SHA-256 only, so the database never holds a usable
+  code. A code of a plan the configuration no longer names is refused as `code_invalid` and
+  stays unused.
 - **No expiry.** A code stays valid until it is redeemed, and an unredeemed code may be passed
   on. Disabling a batch refuses its unredeemed codes until it is enabled again; codes redeemed
   before keep what they granted.
@@ -251,7 +258,7 @@ product (2.5), on the account page or in the WeChat mini program.
 **Administration.**
 
 ```bash
-gono-cloud codes create --product input-show --plan year --count 100 --batch launch-2026 > launch-2026.csv
+gono-cloud codes create --product example-app --plan pro-year --count 100 --batch launch-2026 > launch-2026.csv
 gono-cloud codes list                          # batches: product, plan, redeemed of made, disabled
 gono-cloud codes show 7K3QD-M9X2P-4HTVA-0BWRE  # its batch, and whether and by whom it was redeemed
 gono-cloud codes disable launch-2026           # refuse its unused codes
@@ -291,6 +298,8 @@ never re-serialize the JSON.
 | `account` | string | The account ID (3); paired devices may compare it |
 | `device` | string | The device's key, 64 lowercase hex digits |
 | `plan` | string | The latest grant's plan, for display |
+| `tier` | string | That plan's tier (`default` for a product without tiers) |
+| `features` | array of strings | The tier's features, at most 16, each `[a-z0-9-]{1,32}`; the product unlocks them |
 | `paid_until` | number | Paid up until then, for display |
 | `issued_at` | number | When it was issued |
 | `expires_at` | number | The device is licensed until then (exclusive) |
@@ -314,7 +323,8 @@ licenses a device when all of these hold, in this order:
 5. `now < expires_at`.
 
 Nothing in the payload may be acted on before step 2 holds. `plan` and `paid_until` are for
-display; `expires_at` alone decides.
+display; `expires_at` alone decides whether the device is licensed, and `tier` and `features`
+what it unlocks then (`Licence::has_feature`).
 
 In Rust, `gono_account::licence::Verifier` implements the rule:
 
@@ -323,7 +333,8 @@ use gono_account::licence::{Verifier, parse_public_key};
 
 let verifier = Verifier::new("https://cloud.example.com")
     .with_key("cloud-2026-12", parse_public_key(PUBLIC_KEY_HEX).unwrap());
-let licence = verifier.verify(&token, "input-show", &my_device_id, now)?;
+let licence = verifier.verify(&token, "example-app", &my_device_id, now)?;
+let rich_clipboard = licence.has_feature("rich-clipboard");
 ```
 
 `Verifier::open` checks steps 1 to 3 only, to show what a device held after it expired.
@@ -376,16 +387,16 @@ verifier should reproduce it.
 Payload (exactly these bytes, no trailing newline):
 
 ```json
-{"v":1,"kid":"test-2026-12","issuer":"https://cloud.example.com","product":"input-show","account":"a_7Q2M9X4K8B1R5T3V","device":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","plan":"year","paid_until":1830297600,"issued_at":1764892800,"expires_at":1767484800,"id":"l_Xq3MZb7RkT0aVd9L"}
+{"v":1,"kid":"test-2026-12","issuer":"https://cloud.example.com","product":"example-app","account":"a_7Q2M9X4K8B1R5T3V","device":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","plan":"pro-year","tier":"pro","features":["rich-clipboard"],"paid_until":1830297600,"issued_at":1764892800,"expires_at":1767484800,"id":"l_Xq3MZb7RkT0aVd9L"}
 ```
 
 Token:
 
 ```
-eyJ2IjoxLCJraWQiOiJ0ZXN0LTIwMjYtMTIiLCJpc3N1ZXIiOiJodHRwczovL2Nsb3VkLmV4YW1wbGUuY29tIiwicHJvZHVjdCI6ImlucHV0LXNob3ciLCJhY2NvdW50IjoiYV83UTJNOVg0SzhCMVI1VDNWIiwiZGV2aWNlIjoiOGE4OGUzZGQ3NDA5ZjE5NWZkNTJkYjJkM2NiYTVkNzJjYTY3MDliZjFkOTQxMjFiZjM3NDg4MDFiNDBmNmY1YyIsInBsYW4iOiJ5ZWFyIiwicGFpZF91bnRpbCI6MTgzMDI5NzYwMCwiaXNzdWVkX2F0IjoxNzY0ODkyODAwLCJleHBpcmVzX2F0IjoxNzY3NDg0ODAwLCJpZCI6ImxfWHEzTVpiN1JrVDBhVmQ5TCJ9.mw8nWxYF2AsxRMkQ20h8VOq6SujUa5QC9A2W-XfDD0IitB-nMUZWXfU93O0yWcQv41pdNf122rj5tyLk8bGlBw
+eyJ2IjoxLCJraWQiOiJ0ZXN0LTIwMjYtMTIiLCJpc3N1ZXIiOiJodHRwczovL2Nsb3VkLmV4YW1wbGUuY29tIiwicHJvZHVjdCI6ImV4YW1wbGUtYXBwIiwiYWNjb3VudCI6ImFfN1EyTTlYNEs4QjFSNVQzViIsImRldmljZSI6IjhhODhlM2RkNzQwOWYxOTVmZDUyZGIyZDNjYmE1ZDcyY2E2NzA5YmYxZDk0MTIxYmYzNzQ4ODAxYjQwZjZmNWMiLCJwbGFuIjoicHJvLXllYXIiLCJ0aWVyIjoicHJvIiwiZmVhdHVyZXMiOlsicmljaC1jbGlwYm9hcmQiXSwicGFpZF91bnRpbCI6MTgzMDI5NzYwMCwiaXNzdWVkX2F0IjoxNzY0ODkyODAwLCJleHBpcmVzX2F0IjoxNzY3NDg0ODAwLCJpZCI6ImxfWHEzTVpiN1JrVDBhVmQ5TCJ9.tWQVzhCDU_SP2Gc-DLYjwFcXFTn-WTN2E8OYGDrQBE9rkQLi2pKXer0iEic3kNrnI0d5_auUeFPcQ5vT7auHDw
 ```
 
-The token licenses the device for `input-show` at any time before `1767484800`
+The token licenses the device for `example-app` at any time before `1767484800`
 (2026-01-04T00:00:00Z) and is expired from then on; any other device, product, issuer or key ID
 is refused, and so is the token with any byte of either part changed.
 
@@ -395,22 +406,22 @@ is refused, and so is the token with any byte of either part changed.
 
 | Kind | Recorded when | Actor | Details |
 |---|---|---|---|
-| `entitlement.granted` | A grant (3), also of a redeemed code (4) | admin, CLI; device, user, mini program | product, plan, the months it adds (`starts_at`, `ends_at`), source and what it came from; client IP for the admin UI and codes |
+| `entitlement.granted` | A grant (3), also of a redeemed code (4) | admin, CLI; device, user, mini program | product, plan, tier, the time it adds (`starts_at`, `ends_at`), source and what it came from; client IP for the admin UI and codes |
 | `entitlement.seats_changed` | The seats change (3) | admin, CLI | product, seats before and after |
-| `licence.issued` | A device takes a seat (2.2) | device | product, plan, `expires_at`, seats; client IP |
+| `licence.issued` | A device takes a seat (2.2) | device | product, plan, tier, `expires_at`, seats; client IP |
 | `device.removed` | A device is signed out, by itself, another device of the product, the user or the mini program (2.3, 2.4) | device, user, mini program | — |
 
 ## 7. Storage
 
 | Table | Content |
 |---|---|
-| `entitlements` | One row per account and product: account ID, plan, `paid_until`, seats, and the end the account was last reminded of (8) |
+| `entitlements` | One row per account and product: account ID, plan, tier, `paid_until`, seats, and the end the account was last reminded of (8) |
 | `code_batches` | Batches of activation codes: name, product, plan, size, who made it and when, when it was disabled |
 | `codes` | Each code's SHA-256, its batch, and once redeemed the account and the time. The account becomes empty when it is deleted; the code stays used |
 | `entitlement_grants` | The grants, append-only |
 | `licences` | Each device's latest token: when it took its seat, when the token was issued and expires. Deleted when the device is signed out, revoked or moves to another product |
 | `orders` | What the account bought: product, plan, payment channel and the channel's transaction id, amount and currency, whether the amount is below the list price, status (`pending`, `paid`, `refunded`, `closed`). Payment channels place them (8); a paid order's grant names it (`source` `order`) |
-| `price_locks` | The offer price an account keeps for a plan of a product (8): amount, currency, the paid order that set it. Goes with the account |
+| `price_locks` | The offer price an account keeps for a plan of a product in a currency (8): amount, the paid order that set it. Goes with the account |
 
 Deleting an account deletes its entitlements, grants, licences and price locks. Its orders stay three years
 after their last change, as transaction records must, and its audit records 180 days
@@ -420,19 +431,22 @@ after their last change, as transaction records must, and its audit records 180 
 
 ## 8. Buying, and the pages products link to
 
-A server sells the licence-only products that have a `[sales.<product>]` table
-(`docs/deployment.md`, "Licences"): a list price for each plan it sells, and optionally a launch
-offer, lower prices for plans bought between two times.
+A server sells the licence-only products that have a `[products.<slug>.sale]` table
+(`docs/deployment.md`, "Licences"): list prices per currency for the plans it sells, and
+optionally a launch offer, lower prices per currency for plans bought between two times. The
+purchase page shows the first currency of the configuration.
 
 - **What an account pays** for a plan is the lowest of its list price, its offer price while the
   offer runs, and the price the account keeps for the plan.
-- **Keeping a price.** An order paid below the list price locks its price for the account and
-  the plan, for good, after a lapse too: later orders of the plan pay it, whether the offer still
-  runs or not. A lock is never changed afterwards, and goes with the account.
+- **Keeping a price.** An order paid below the list price locks its price for the account, the
+  plan and the currency, for good, after a lapse too: later orders of the plan pay it, whether
+  the offer still runs or not. A lock is never changed afterwards, and goes with the account.
 - **Paying.** An order is placed at what the account pays, and its payment channel reports the
   payment. The order is then marked paid, its plan granted (`source` `order`, 3) and its price
   locked in one transaction; a channel that reports twice grants nothing more. A payment that
-  lands after its account was deleted marks the order paid and grants nothing, for a refund.
+  lands after its account was deleted marks the order paid and grants nothing, for a refund. A
+  payment of a plan the configuration no longer names is refused and the order stays pending,
+  to be fulfilled once the plan is back.
   Payment channels (WeChat Pay, Alipay) come with later releases; until a server has one, its
   purchase page says that payment is not open.
 - **Reminders.** Within five days of the end of a subscription to a product on sale, the

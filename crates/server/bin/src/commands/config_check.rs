@@ -130,12 +130,19 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
     for (key, value) in settings {
         println!("  {key:<31} {value}");
     }
-    for (product, sale) in &config.sales {
+    for product in config.products.iter() {
         println!(
             "  {:<31} {}",
-            format!("sales.{product}"),
-            sale_summary(sale)
+            format!("products.{}", product.slug),
+            product_summary(product)
         );
+        if let Some(sale) = &product.sale {
+            println!(
+                "  {:<31} {}",
+                format!("products.{}.sale", product.slug),
+                sale_summary(sale)
+            );
+        }
     }
 
     let warnings = config.warnings();
@@ -148,26 +155,89 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What a `[sales.<product>]` table sells: `CNY; month 28.80, year 198.80; offer from … until
-/// … (year 98.80)`, times in UTC.
-fn sale_summary(sale: &gono_server_core::config::SaleConfig) -> String {
-    use gono_server_core::{entitlements::Plan, sales::decimal};
-    let prices = |prices: &gono_server_core::config::PlanPrices| {
-        Plan::ALL
-            .into_iter()
-            .filter_map(|plan| Some(format!("{} {}", plan.as_str(), decimal(prices.get(plan)?))))
+/// What a `[products.<slug>]` table declares: `licence-only; tiers default; plans month (1
+/// month), year (12 months); plugin builtin:example`.
+fn product_summary(product: &gono_server_core::products::Product) -> String {
+    use gono_server_core::products::Length;
+    let tiers: Vec<String> = product
+        .tiers
+        .iter()
+        .map(|tier| {
+            let mut text = tier.id.clone();
+            if !tier.features.is_empty() {
+                text.push_str(&format!(" [{}]", tier.features.join(", ")));
+            }
+            text
+        })
+        .collect();
+    let plans: Vec<String> = product
+        .plans
+        .iter()
+        .map(|plan| {
+            let length = match plan.length() {
+                Length::Months(1) => "1 month".to_owned(),
+                Length::Months(months) => format!("{months} months"),
+                Length::Days(1) => "1 day".to_owned(),
+                Length::Days(days) => format!("{days} days"),
+            };
+            let tier = if product.tiers.len() > 1 {
+                format!(", {}", plan.tier)
+            } else {
+                String::new()
+            };
+            let trial = if plan.trial { ", trial" } else { "" };
+            format!("{} ({length}{tier}{trial})", plan.id)
+        })
+        .collect();
+    let mut summary = format!(
+        "{}; tiers {}; plans {}",
+        product.class.as_str(),
+        tiers.join(", "),
+        if plans.is_empty() {
+            "(none)".to_owned()
+        } else {
+            plans.join(", ")
+        }
+    );
+    if let Some(plugin) = &product.plugin {
+        summary.push_str(&format!("; plugin {plugin}"));
+        if let Some(sha256) = &product.plugin_sha256 {
+            summary.push_str(&format!(" (sha256 {sha256})"));
+        }
+    }
+    summary
+}
+
+/// What a `[products.<slug>.sale]` table sells: `CNY: month 28.80, year 198.80; USD: year
+/// 29.99; offer from … until … (CNY: year 98.80)`, times in UTC.
+fn sale_summary(sale: &gono_server_core::sales::Sale) -> String {
+    use gono_server_core::sales::{PriceList, decimal};
+    let lists = |lists: &[PriceList]| {
+        lists
+            .iter()
+            .map(|list| {
+                let prices: Vec<String> = list
+                    .prices
+                    .iter()
+                    .map(|(plan, amount)| format!("{plan} {}", decimal(*amount)))
+                    .collect();
+                format!("{}: {}", list.currency, prices.join(", "))
+            })
             .collect::<Vec<_>>()
-            .join(", ")
+            .join("; ")
     };
-    let mut summary = format!("{}; {}", sale.currency, prices(&sale.prices));
+    let mut summary = lists(&sale.prices);
     if let Some(offer) = &sale.offer {
         let at = |secs| crate::files::view::when(crate::i18n::Lang::En, 0, secs).1;
         summary.push_str(&format!(
             "; offer from {} until {} ({})",
             at(offer.starts),
             at(offer.ends),
-            prices(&offer.prices())
+            lists(&offer.prices)
         ));
+    }
+    if !sale.channels.is_empty() {
+        summary.push_str(&format!("; channels {}", sale.channels.join(", ")));
     }
     summary
 }

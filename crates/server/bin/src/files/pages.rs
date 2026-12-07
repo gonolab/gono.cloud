@@ -14,7 +14,8 @@
 //!   form. The first level-1 heading is the page's title.
 //! - **Reading.** Files are read on every request, at most 256 KiB each: a changed file shows at
 //!   once. A missing page, product or directory answers `404`.
-//! - Anyone may read them; a signed-in visitor keeps their masthead.
+//! - Anyone may read them; a signed-in visitor keeps their masthead. The masthead and the tab
+//!   title show the product's `site_name`, if it has one, instead of the server's.
 
 use std::path::Path as FsPath;
 
@@ -90,17 +91,20 @@ async fn show(
     product: &str,
     name: &str,
 ) -> Response {
+    let Some(known) = state.products.find(product) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let mut chrome = match visitor(state, headers, uri).await {
         Some(visitor) => visitor.chrome(Nav::None),
         None => Chrome::for_request(headers),
-    };
+    }
+    .of_product(known);
     chrome.here = uri.path().to_owned();
     let Some(markdown) = read(state, product, name, chrome.lang).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let (title, body) = render(&markdown);
-    let title =
-        title.unwrap_or_else(|| gono_server_core::products::name(product, chrome.lang == Lang::Zh));
+    let title = title.unwrap_or_else(|| known.name(chrome.lang == Lang::Zh).to_owned());
     let footer = part(state, product, FOOTER_PART, chrome.lang).await;
     web::render(
         StatusCode::OK,
@@ -133,7 +137,7 @@ fn is_page_name(name: &str) -> bool {
 /// in `lang` if there is a file for it.
 async fn read(state: &AppState, product: &str, name: &str, lang: Lang) -> Option<String> {
     let dir = state.pages.as_deref()?;
-    gono_server_core::products::find(product)?;
+    state.products.find(product)?;
     let folder = dir.join(product);
     let tag = match lang {
         Lang::En => "en",
@@ -245,19 +249,19 @@ mod tests {
     #[test]
     fn markdown_renders_without_raw_html_or_unsafe_links() {
         let (title, html) = render(
-            "# 方片键鼠通 `Pro`\n\nOne **line**.\n\n<script>alert(1)</script>\n\n\
-             | | Free |\n|---|---|\n| A | ✓ |\n\n~~¥68.8~~ [ok](/products/input-show/pro) \
+            "# 示例应用 `Pro`\n\nOne **line**.\n\n<script>alert(1)</script>\n\n\
+             | | Free |\n|---|---|\n| A | ✓ |\n\n~~¥68.8~~ [ok](/products/example-app/pro) \
              [mail](mailto:help@example.com) [bad](javascript:alert(1)) [far](//evil.example) \
              <b>inline</b>\n",
         );
-        assert_eq!(title.as_deref(), Some("方片键鼠通 Pro"));
+        assert_eq!(title.as_deref(), Some("示例应用 Pro"));
         for part in [
-            "<h1>方片键鼠通 <code>Pro</code></h1>",
+            "<h1>示例应用 <code>Pro</code></h1>",
             "<strong>line</strong>",
             "&lt;script&gt;alert(1)&lt;/script&gt;",
             "<table>",
             "<del>¥68.8</del>",
-            "<a href=\"/products/input-show/pro\">ok</a>",
+            "<a href=\"/products/example-app/pro\">ok</a>",
             "<a href=\"mailto:help@example.com\">mail</a>",
             "<a href=\"\">bad</a>",
             "<a href=\"\">far</a>",

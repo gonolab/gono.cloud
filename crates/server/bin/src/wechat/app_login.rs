@@ -207,20 +207,21 @@ async fn device_refusal(
     user: &User,
     device: &login_flows::FlowDevice,
 ) -> Option<Response> {
-    if device.is_remote() && !user.services.has(Service::Direct) {
+    if device.is_remote(&state.products) && !user.services.has(Service::Direct) {
         return Some(error(StatusCode::FORBIDDEN, "service_not_enabled"));
     }
     let checked = async {
-        let two_factor_ok = !device.is_remote()
+        let two_factor_ok = !device.is_remote(&state.products)
             || !state.remote_access_needs_two_factor()
             || two_factor::is_enrolled(&state.db, user.id).await?;
-        let devices = devices::count_active(&state.db, user.id, &device.product).await?;
+        let devices =
+            devices::count_active(&state.db, &state.products, user.id, &device.product).await?;
         Ok::<_, gono_server_core::Error>((two_factor_ok, devices))
     }
     .await;
     match checked {
         Ok((false, _)) => Some(error(StatusCode::FORBIDDEN, "two_factor_required")),
-        Ok((true, count)) if count >= devices::device_cap(&device.product) => {
+        Ok((true, count)) if count >= devices::device_cap(&state.products, &device.product) => {
             Some(error(StatusCode::CONFLICT, "too_many_devices"))
         }
         Ok(_) => None,

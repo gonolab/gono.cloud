@@ -6,8 +6,8 @@ use gono_server_core::{
     Error, Username,
     audit::{self, Actor, Record},
     db::{self, Pool},
-    entitlements::Plan,
     orders::{self, NewOrder, Status},
+    products,
     users::{self, NewUser},
 };
 
@@ -41,8 +41,8 @@ async fn user(pool: &Pool, name: &str) -> i64 {
 fn order(user_id: i64) -> NewOrder<'static> {
     NewOrder {
         user_id,
-        product: "input-show",
-        plan: Plan::Year,
+        product: "example-app",
+        plan: "year",
         channel: "wechat_pay",
         amount: 9_900,
         currency: "CNY",
@@ -62,13 +62,17 @@ async fn deleted_accounts_keep_their_audit_records_and_orders() {
     )
     .await
     .unwrap();
-    let paid = orders::create(&pool, &order(alice), NOW - 5).await.unwrap();
+    let paid = orders::create(&pool, &products::testing(), &order(alice), NOW - 5)
+        .await
+        .unwrap();
     assert!(
         orders::settle(&pool, paid.id, Status::Paid, Some("4200001"), NOW)
             .await
             .unwrap()
     );
-    let kept = orders::create(&pool, &order(bob), NOW - 5).await.unwrap();
+    let kept = orders::create(&pool, &products::testing(), &order(bob), NOW - 5)
+        .await
+        .unwrap();
 
     let deleted = users::delete(
         &pool,
@@ -130,7 +134,9 @@ async fn deleted_accounts_keep_their_audit_records_and_orders() {
 async fn orders_move_from_pending_to_paid_closed_or_refunded() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
-    let placed = orders::create(&pool, &order(alice), NOW).await.unwrap();
+    let placed = orders::create(&pool, &products::testing(), &order(alice), NOW)
+        .await
+        .unwrap();
     assert_eq!(placed.status, Status::Pending);
     assert_eq!(
         orders::get(&pool, placed.id).await.unwrap().as_ref(),
@@ -173,7 +179,9 @@ async fn orders_move_from_pending_to_paid_closed_or_refunded() {
     assert_eq!(refunded.channel_ref.as_deref(), Some("T-1"), "kept");
     assert_eq!((refunded.created_at, refunded.updated_at), (NOW, NOW + 4));
 
-    let unpaid = orders::create(&pool, &order(alice), NOW + 5).await.unwrap();
+    let unpaid = orders::create(&pool, &products::testing(), &order(alice), NOW + 5)
+        .await
+        .unwrap();
     assert!(
         orders::settle(&pool, unpaid.id, Status::Closed, None, NOW + 6)
             .await
@@ -193,7 +201,9 @@ async fn orders_move_from_pending_to_paid_closed_or_refunded() {
     assert_eq!(ids, [unpaid.id, placed.id], "newest first");
 
     // A channel's transaction id belongs to one order.
-    let other = orders::create(&pool, &order(alice), NOW + 7).await.unwrap();
+    let other = orders::create(&pool, &products::testing(), &order(alice), NOW + 7)
+        .await
+        .unwrap();
     assert!(matches!(
         orders::settle(&pool, other.id, Status::Paid, Some("T-1"), NOW + 8).await,
         Err(Error::Database(_))
@@ -232,13 +242,15 @@ async fn malformed_orders_are_refused() {
     ] {
         assert!(
             matches!(
-                orders::create(&pool, &new, NOW).await,
+                orders::create(&pool, &products::testing(), &new, NOW).await,
                 Err(Error::InvalidOrder(_))
             ),
             "{new:?}"
         );
     }
-    let placed = orders::create(&pool, &order(alice), NOW).await.unwrap();
+    let placed = orders::create(&pool, &products::testing(), &order(alice), NOW)
+        .await
+        .unwrap();
     assert!(matches!(
         orders::settle(&pool, placed.id, Status::Paid, Some(""), NOW).await,
         Err(Error::InvalidOrder(_))

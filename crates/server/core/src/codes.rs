@@ -5,14 +5,15 @@
 //!   spaces and full-width characters do not matter, and `I`, `L` and `O` are read as `1`, `1`
 //!   and `0`. The database keeps only the SHA-256 digest of a code's canonical form, so it never
 //!   holds a usable code: a code is shown once, when its batch is made ([`create`]).
-//! - **A batch** is a set of codes made together, each granting the batch's [`Plan`] of its
-//!   product once. Codes never expire, and an unredeemed code is bound to no account, so it may
+//! - **A batch** is a set of codes made together, each granting the batch's plan of its
+//!   product once (by the plan's ID, looked up when a code is redeemed). Codes never expire, and an unredeemed code is bound to no account, so it may
 //!   be given away. An admin can disable a batch ([`set_disabled`]): its unredeemed codes are
 //!   then refused like codes that do not exist.
 //! - **Redeeming** ([`redeem`]) marks the code used and grants its plan to the account in one
 //!   write transaction, as a grant with `source = code` and the batch's name as `source_ref`;
-//!   the grant writes `entitlement.granted` ([`crate::entitlements::grant_in`]). How often an
-//!   account or an address may fail is the caller's to limit.
+//!   the grant writes `entitlement.granted` ([`crate::entitlements::grant_in`]). A code whose
+//!   plan the configuration no longer has is refused like a code of a disabled batch, and stays
+//!   unredeemed. How often an account or an address may fail is the caller's to limit.
 
 use std::{collections::HashSet, fmt, net::IpAddr};
 
@@ -22,9 +23,9 @@ use sqlx::FromRow;
 use crate::{
     audit::Actor,
     db::{self, Pool},
-    entitlements::{self, Entitlement, Grant, NewGrant, Plan, Source},
+    entitlements::{self, Entitlement, Grant, NewGrant, Source},
     error::{Error, Result},
-    products,
+    products::Products,
 };
 
 /// Characters of a code.
@@ -133,10 +134,10 @@ pub fn is_batch_name(name: &str) -> bool {
             .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
 }
 
-/// Whether codes may grant `product`: a licence-only product the server knows. Remote products
+/// Whether codes may grant `product`: a licence-only product of `products`. Remote products
 /// have no entitlements to sell.
-pub fn is_code_product(product: &str) -> bool {
-    products::licence_only().any(|known| known == product)
+pub fn is_code_product(products: &Products, product: &str) -> bool {
+    products.licence_only_product(product).is_some()
 }
 
 /// A batch of codes.
@@ -148,8 +149,8 @@ pub struct Batch {
     pub name: String,
     /// The product its codes grant.
     pub product: String,
-    /// The plan each of its codes grants.
-    pub plan: Plan,
+    /// The plan each of its codes grants, by its ID.
+    pub plan: String,
     /// How many codes it has.
     pub size: i64,
     /// How many of them were redeemed.
@@ -181,8 +182,7 @@ impl From<BatchRow> for Batch {
             id: row.id,
             name: row.name,
             product: row.product,
-            // The column has a CHECK; a later plan would be read as the longest.
-            plan: Plan::parse(&row.plan).unwrap_or(Plan::Year),
+            plan: row.plan,
             size: row.size,
             redeemed: row.redeemed,
             created_by: row.created_by,
@@ -204,27 +204,35 @@ pub struct NewBatch<'a> {
     pub name: &'a str,
     /// The product its codes grant ([`is_code_product`]).
     pub product: &'a str,
-    /// The plan each code grants.
-    pub plan: Plan,
+    /// The plan each code grants: one of the product's.
+    pub plan: &'a str,
     /// How many codes (1 to [`MAX_BATCH_SIZE`]).
     pub size: u32,
     /// Who makes it.
     pub actor: Actor,
 }
 
-/// Makes the batch `new` and its codes, which are returned this once: the database keeps only
-/// their digests.
-pub async fn create(pool: &Pool, new: &NewBatch<'_>, now: i64) -> Result<(Batch, Vec<Code>)> {
+/// Makes the batch `new` of a product of `products` and its codes, which are returned this
+/// once: the database keeps only their digests.
+pub async fn create(
+    pool: &Pool,
+    products: &Products,
+    new: &NewBatch<'_>,
+    now: i64,
+) -> Result<(Batch, Vec<Code>)> {
     if !is_batch_name(new.name) {
         return Err(Error::InvalidBatch(
             "the name must be 1 to 64 of a-z, 0-9, '.', '_' and '-', starting with a letter or \
              digit",
         ));
     }
-    if !is_code_product(new.product) {
+    let Some(product) = products.licence_only_product(new.product) else {
         return Err(Error::InvalidBatch(
-            "codes grant licence-only products the server knows",
+            "codes grant licence-only products of the configuration",
         ));
+    };
+    if product.plan(new.plan).is_none() {
+        return Err(Error::InvalidBatch("the plan is not one of the product's"));
     }
     if !(1..=MAX_BATCH_SIZE).contains(&new.size) {
         return Err(Error::InvalidBatch("a batch has 1 to 10000 codes"));
@@ -256,7 +264,7 @@ pub async fn create(pool: &Pool, new: &NewBatch<'_>, now: i64) -> Result<(Batch,
     .bind(id)
     .bind(new.name)
     .bind(new.product)
-    .bind(new.plan.as_str())
+    .bind(new.plan)
     .bind(i64::from(new.size))
     .bind(new.actor.as_str())
     .bind(now)
@@ -368,7 +376,8 @@ pub enum Redeemed {
     },
     /// No batch has the code.
     Unknown,
-    /// The code's batch is disabled, and the code was not redeemed.
+    /// The code's batch is disabled, or its plan is no longer in the configuration, and the
+    /// code was not redeemed.
     Disabled,
     /// The code was redeemed before.
     Used {
@@ -378,9 +387,11 @@ pub enum Redeemed {
 }
 
 /// Redeems `code` for account `user_id`: marks it used and grants its batch's plan of its
-/// product, in one write transaction, so that a code is never redeemed twice.
+/// product (looked up in `products`), in one write transaction, so that a code is never
+/// redeemed twice.
 pub async fn redeem(
     pool: &Pool,
+    products: &Products,
     user_id: i64,
     code: &Code,
     actor: Actor,
@@ -412,6 +423,10 @@ pub async fn redeem(
     if batch.disabled_at.is_some() {
         return Ok(Redeemed::Disabled);
     }
+    // A plan the configuration dropped: the code waits, unredeemed, until it comes back.
+    let Some((product, plan)) = products.plan(&batch.product, &batch.plan) else {
+        return Ok(Redeemed::Disabled);
+    };
     sqlx::query(
         "UPDATE codes SET redeemed_by = ?, redeemed_at = ? \
          WHERE digest = ? AND redeemed_at IS NULL",
@@ -425,8 +440,8 @@ pub async fn redeem(
         &mut tx,
         user_id,
         &NewGrant {
-            product: &batch.product,
-            plan: batch.plan,
+            product,
+            plan,
             source: Source::Code,
             source_ref: &batch.name,
             actor,
@@ -490,14 +505,15 @@ mod tests {
 
     #[test]
     fn batch_names_are_slugs() {
-        for good in ["a", "2026-launch", "input-show.year_1", &"x".repeat(64)] {
+        for good in ["a", "2026-launch", "example-app.year_1", &"x".repeat(64)] {
             assert!(is_batch_name(good), "{good}");
         }
         for bad in ["", "-a", ".a", "A", "a b", "批次", &"x".repeat(65)] {
             assert!(!is_batch_name(bad), "{bad}");
         }
-        assert!(is_code_product("input-show"));
-        assert!(!is_code_product("desk-show"));
-        assert!(!is_code_product("unknown"));
+        let products = crate::products::testing();
+        assert!(is_code_product(&products, "example-app"));
+        assert!(!is_code_product(&products, "example-remote"));
+        assert!(!is_code_product(&products, "unknown"));
     }
 }

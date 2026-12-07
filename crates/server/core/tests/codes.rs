@@ -6,7 +6,8 @@ use gono_server_core::{
     audit::{self, Actor},
     codes::{self, Code, NewBatch, Redeemed},
     db::{self, Pool},
-    entitlements::{self, Plan},
+    entitlements,
+    products::{self, Products},
     users::{self, NewUser},
 };
 
@@ -36,10 +37,14 @@ async fn user(pool: &Pool, name: &str) -> i64 {
     .unwrap()
 }
 
-fn batch(name: &str, plan: Plan, size: u32) -> NewBatch<'_> {
+fn registry() -> Products {
+    products::testing()
+}
+
+fn batch<'a>(name: &'a str, plan: &'a str, size: u32) -> NewBatch<'a> {
     NewBatch {
         name,
-        product: "input-show",
+        product: "example-app",
         plan,
         size,
         actor: Actor::Cli,
@@ -51,7 +56,7 @@ async fn a_code_grants_its_plan_once() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     let bob = user(&pool, "bob").await;
-    let (made, codes) = codes::create(&pool, &batch("launch", Plan::Year, 3), NOW)
+    let (made, codes) = codes::create(&pool, &registry(), &batch("launch", "year", 3), NOW)
         .await
         .unwrap();
     assert_eq!(codes.len(), 3);
@@ -59,10 +64,10 @@ async fn a_code_grants_its_plan_once() {
         (
             made.name.as_str(),
             made.product.as_str(),
-            made.plan,
+            made.plan.as_str(),
             made.size
         ),
-        ("launch", "input-show", Plan::Year, 3)
+        ("launch", "example-app", "year", 3)
     );
     assert_eq!((made.redeemed, made.created_by.as_str()), (0, "cli"));
     assert_eq!((made.created_at, made.disabled_at), (NOW, None));
@@ -74,15 +79,24 @@ async fn a_code_grants_its_plan_once() {
         batch,
         entitlement,
         grant,
-    } = codes::redeem(&pool, alice, &typed, Actor::User, client, NOW + 10)
-        .await
-        .unwrap()
+    } = codes::redeem(
+        &pool,
+        &registry(),
+        alice,
+        &typed,
+        Actor::User,
+        client,
+        NOW + 10,
+    )
+    .await
+    .unwrap()
     else {
         panic!("not granted");
     };
     assert_eq!(batch, "launch");
-    assert_eq!(entitlement.product, "input-show");
-    assert_eq!(entitlement.plan, Plan::Year);
+    assert_eq!(entitlement.product, "example-app");
+    assert_eq!(entitlement.plan, "year");
+    assert_eq!(entitlement.tier, products::DEFAULT_TIER);
     assert_eq!(grant.starts_at, NOW + 10);
     assert_eq!(grant.ends_at, entitlements::add_months(NOW + 10, 12));
     assert_eq!(entitlement.paid_until, grant.ends_at);
@@ -95,20 +109,34 @@ async fn a_code_grants_its_plan_once() {
     // Once only, whoever asks.
     for (who, mine) in [(alice, true), (bob, false)] {
         assert_eq!(
-            codes::redeem(&pool, who, &codes[0], Actor::User, None, NOW + 20)
-                .await
-                .unwrap(),
+            codes::redeem(
+                &pool,
+                &registry(),
+                who,
+                &codes[0],
+                Actor::User,
+                None,
+                NOW + 20
+            )
+            .await
+            .unwrap(),
             Redeemed::Used {
                 by_this_account: mine
             }
         );
     }
     // A second code adds a year after the first.
-    let Redeemed::Granted { entitlement, .. } =
-        codes::redeem(&pool, alice, &codes[1], Actor::MiniProgram, None, NOW + 30)
-            .await
-            .unwrap()
-    else {
+    let Redeemed::Granted { entitlement, .. } = codes::redeem(
+        &pool,
+        &registry(),
+        alice,
+        &codes[1],
+        Actor::MiniProgram,
+        None,
+        NOW + 30,
+    )
+    .await
+    .unwrap() else {
         panic!("not granted");
     };
     assert_eq!(
@@ -116,9 +144,17 @@ async fn a_code_grants_its_plan_once() {
         entitlements::add_months(entitlements::add_months(NOW + 10, 12), 12)
     );
     assert_eq!(
-        codes::redeem(&pool, alice, &Code::generate(), Actor::User, None, NOW)
-            .await
-            .unwrap(),
+        codes::redeem(
+            &pool,
+            &registry(),
+            alice,
+            &Code::generate(),
+            Actor::User,
+            None,
+            NOW
+        )
+        .await
+        .unwrap(),
         Redeemed::Unknown
     );
 
@@ -154,11 +190,11 @@ async fn a_code_grants_its_plan_once() {
 async fn a_disabled_batch_refuses_its_unused_codes() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
-    let (_, codes) = codes::create(&pool, &batch("promo", Plan::Month, 2), NOW)
+    let (_, codes) = codes::create(&pool, &registry(), &batch("promo", "month", 2), NOW)
         .await
         .unwrap();
     assert!(matches!(
-        codes::redeem(&pool, alice, &codes[0], Actor::User, None, NOW)
+        codes::redeem(&pool, &registry(), alice, &codes[0], Actor::User, None, NOW)
             .await
             .unwrap(),
         Redeemed::Granted { .. }
@@ -176,16 +212,32 @@ async fn a_disabled_batch_refuses_its_unused_codes() {
         .unwrap();
     assert_eq!(again.disabled_at, Some(NOW + 5));
     assert_eq!(
-        codes::redeem(&pool, alice, &codes[1], Actor::User, None, NOW + 10)
-            .await
-            .unwrap(),
+        codes::redeem(
+            &pool,
+            &registry(),
+            alice,
+            &codes[1],
+            Actor::User,
+            None,
+            NOW + 10
+        )
+        .await
+        .unwrap(),
         Redeemed::Disabled
     );
     // A used code stays used.
     assert_eq!(
-        codes::redeem(&pool, alice, &codes[0], Actor::User, None, NOW + 10)
-            .await
-            .unwrap(),
+        codes::redeem(
+            &pool,
+            &registry(),
+            alice,
+            &codes[0],
+            Actor::User,
+            None,
+            NOW + 10
+        )
+        .await
+        .unwrap(),
         Redeemed::Used {
             by_this_account: true
         }
@@ -197,9 +249,17 @@ async fn a_disabled_batch_refuses_its_unused_codes() {
         .unwrap();
     assert_eq!(enabled.disabled_at, None);
     assert!(matches!(
-        codes::redeem(&pool, alice, &codes[1], Actor::User, None, NOW + 30)
-            .await
-            .unwrap(),
+        codes::redeem(
+            &pool,
+            &registry(),
+            alice,
+            &codes[1],
+            Actor::User,
+            None,
+            NOW + 30
+        )
+        .await
+        .unwrap(),
         Redeemed::Granted { .. }
     ));
     assert!(
@@ -213,31 +273,34 @@ async fn a_disabled_batch_refuses_its_unused_codes() {
 #[tokio::test]
 async fn batches_are_checked() {
     let (_dir, pool) = fixture().await;
-    codes::create(&pool, &batch("taken", Plan::Year, 1), NOW)
+    codes::create(&pool, &registry(), &batch("taken", "year", 1), NOW)
         .await
         .unwrap();
     let refused = [
-        batch("taken", Plan::Year, 1),
-        batch("Bad Name", Plan::Year, 1),
-        batch("empty", Plan::Year, 0),
-        batch("huge", Plan::Year, codes::MAX_BATCH_SIZE + 1),
+        batch("taken", "year", 1),
+        batch("Bad Name", "year", 1),
+        batch("empty", "year", 0),
+        batch("huge", "year", codes::MAX_BATCH_SIZE + 1),
         NewBatch {
-            product: "desk-show",
-            ..batch("remote", Plan::Year, 1)
+            product: "example-remote",
+            ..batch("remote", "year", 1)
         },
+        batch("weekly", "week", 1),
         NewBatch {
             product: "unknown",
-            ..batch("unknown", Plan::Year, 1)
+            ..batch("unknown", "year", 1)
         },
     ];
     for new in refused {
-        let err = codes::create(&pool, &new, NOW).await.unwrap_err();
+        let err = codes::create(&pool, &registry(), &new, NOW)
+            .await
+            .unwrap_err();
         assert!(matches!(err, Error::InvalidBatch(_)), "{}: {err}", new.name);
     }
     assert_eq!(codes::list(&pool).await.unwrap().len(), 1);
 
     // A large batch is inserted in several statements.
-    let (made, codes) = codes::create(&pool, &batch("large", Plan::Quarter, 1000), NOW)
+    let (made, codes) = codes::create(&pool, &registry(), &batch("large", "quarter", 1000), NOW)
         .await
         .unwrap();
     assert_eq!((made.size, codes.len()), (1000, 1000));
@@ -251,10 +314,10 @@ async fn codes_stay_used_after_their_account_is_deleted() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     let bob = user(&pool, "bob").await;
-    let (_, codes) = codes::create(&pool, &batch("gift", Plan::Year, 1), NOW)
+    let (_, codes) = codes::create(&pool, &registry(), &batch("gift", "year", 1), NOW)
         .await
         .unwrap();
-    codes::redeem(&pool, alice, &codes[0], Actor::User, None, NOW)
+    codes::redeem(&pool, &registry(), alice, &codes[0], Actor::User, None, NOW)
         .await
         .unwrap();
     users::delete(&pool, &Username::new("alice").unwrap(), Actor::Admin, None)
@@ -263,12 +326,48 @@ async fn codes_stay_used_after_their_account_is_deleted() {
     let status = codes::look_up(&pool, &codes[0]).await.unwrap().unwrap();
     assert_eq!((status.redeemed_at, status.redeemed_by), (Some(NOW), None));
     assert_eq!(
-        codes::redeem(&pool, bob, &codes[0], Actor::User, None, NOW + 1)
-            .await
-            .unwrap(),
+        codes::redeem(
+            &pool,
+            &registry(),
+            bob,
+            &codes[0],
+            Actor::User,
+            None,
+            NOW + 1
+        )
+        .await
+        .unwrap(),
         Redeemed::Used {
             by_this_account: false
         }
     );
     assert_eq!(codes::list(&pool).await.unwrap()[0].redeemed, 1);
+}
+
+#[tokio::test]
+async fn a_code_of_a_plan_gone_from_the_configuration_waits_for_it() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let (_, codes) = codes::create(&pool, &registry(), &batch("gone", "month", 1), NOW)
+        .await
+        .unwrap();
+    let without = Products::from_toml(&products::TESTING.replace(
+        "[products.example-app.plans.month]\nmonths = 1\nname = \"Monthly\"\nname_zh = \"按月\"\n",
+        "",
+    ))
+    .unwrap();
+    assert!(without.plan("example-app", "month").is_none());
+    assert_eq!(
+        codes::redeem(&pool, &without, alice, &codes[0], Actor::User, None, NOW)
+            .await
+            .unwrap(),
+        Redeemed::Disabled
+    );
+    // Still unused: once the plan is back, the code grants it.
+    assert!(matches!(
+        codes::redeem(&pool, &registry(), alice, &codes[0], Actor::User, None, NOW)
+            .await
+            .unwrap(),
+        Redeemed::Granted { .. }
+    ));
 }

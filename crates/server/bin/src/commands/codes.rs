@@ -17,7 +17,7 @@ use crate::cli::CodesCommand;
 
 /// Runs one `codes` subcommand.
 pub async fn run(config_path: &Path, command: CodesCommand) -> anyhow::Result<()> {
-    let (_config, pool) = open_database(config_path).await?;
+    let (config, pool) = open_database(config_path).await?;
     let result = match command {
         CodesCommand::Create {
             product,
@@ -27,10 +27,11 @@ pub async fn run(config_path: &Path, command: CodesCommand) -> anyhow::Result<()
         } => {
             let (made, codes) = codes::create(
                 &pool,
+                &config.products,
                 &NewBatch {
                     name: &batch,
                     product: &product,
-                    plan,
+                    plan: &plan,
                     size: count,
                     actor: Actor::Cli,
                 },
@@ -40,22 +41,13 @@ pub async fn run(config_path: &Path, command: CodesCommand) -> anyhow::Result<()
             let mut out = std::io::stdout().lock();
             writeln!(out, "code,product,plan,batch")?;
             for code in &codes {
-                writeln!(
-                    out,
-                    "{code},{},{},{}",
-                    made.product,
-                    made.plan.as_str(),
-                    made.name
-                )?;
+                writeln!(out, "{code},{},{},{}", made.product, made.plan, made.name)?;
             }
             out.flush()?;
             eprintln!(
                 "Made the batch {} of {} codes; each grants {} of {} once. They are not shown \
                  again: the server keeps only their digests.",
-                made.name,
-                made.size,
-                made.plan.as_str(),
-                made.product
+                made.name, made.size, made.plan, made.product
             );
             Ok(())
         }
@@ -85,7 +77,7 @@ pub async fn run(config_path: &Path, command: CodesCommand) -> anyhow::Result<()
                     println!(
                         "{parsed}: batch {}, {} of {}{}",
                         batch.name,
-                        batch.plan.as_str(),
+                        batch.plan,
                         batch.product,
                         if batch.disabled_at.is_some() {
                             " (the batch is disabled)"
@@ -141,7 +133,7 @@ fn row(batch: &Batch) -> Vec<String> {
     vec![
         batch.name.clone(),
         batch.product.clone(),
-        batch.plan.as_str().to_owned(),
+        batch.plan.clone(),
         format!("{} of {}", batch.redeemed, batch.size),
         format_time(batch.created_at),
         batch.created_by.clone(),

@@ -6,9 +6,9 @@ use anyhow::{Context, bail};
 use gono_server_core::{
     audit::Actor,
     db,
-    entitlements::{self, NewGrant, Plan, Source},
+    entitlements::{self, NewGrant, Source},
     identities::{self, How, Unbound, Which},
-    password, products,
+    password,
     services::Service,
     storage::DataLayout,
     two_factor::{self, TurnedOff},
@@ -279,24 +279,46 @@ async fn entitlement(
     config: &gono_server_core::Config,
     username: &gono_server_core::Username,
     product: &str,
-    grant: Option<Plan>,
+    grant: Option<String>,
     seats: Option<i64>,
 ) -> anyhow::Result<()> {
     let user = users::get(pool, username).await?;
-    if products::find(product).is_none() {
-        let known: Vec<&str> = products::PRODUCTS.iter().map(|p| p.slug).collect();
+    let Some(known) = config.products.find(product) else {
+        let known: Vec<&str> = config
+            .products
+            .iter()
+            .map(|product| product.slug.as_str())
+            .collect();
+        if known.is_empty() {
+            bail!("the server does not know the product {product:?}: [products] names none");
+        }
         bail!(
             "the server does not know the product {product:?}; it knows {}",
             known.join(", ")
         );
-    }
+    };
     let now = db::unix_now();
-    if let Some(plan) = grant {
+    if let Some(grant) = grant {
+        let Some(plan) = known.plan(&grant).filter(|plan| !plan.trial) else {
+            let plans: Vec<&str> = known
+                .plans
+                .iter()
+                .filter(|plan| !plan.trial)
+                .map(|plan| plan.id.as_str())
+                .collect();
+            if plans.is_empty() {
+                bail!("{product} has no plans: [products.{product}.plans] names none");
+            }
+            bail!(
+                "{product} has no plan {grant:?}; its plans are {}",
+                plans.join(", ")
+            );
+        };
         let (entitlement, grant) = entitlements::grant(
             pool,
             user.id,
             &NewGrant {
-                product,
+                product: known,
                 plan,
                 source: Source::Admin,
                 source_ref: "",
@@ -307,8 +329,9 @@ async fn entitlement(
         )
         .await?;
         println!(
-            "Granted {username} a {} of {product} from {}: paid up until {}.",
-            plan.as_str(),
+            "Granted {username} the plan {} ({}) of {product} from {}: paid up until {}.",
+            plan.id,
+            plan.tier,
             format_time(grant.starts_at),
             format_time(entitlement.paid_until)
         );
@@ -322,7 +345,7 @@ async fn entitlement(
         }
         println!("{username} has {seats} seats of {product} now.");
     }
-    let view = entitlements::product_view(pool, user.id, product, now).await?;
+    let view = entitlements::product_view(pool, &config.products, user.id, product, now).await?;
     let Some(entitlement) = &view.entitlement else {
         println!("{username} has no entitlement to {product}.");
         return Ok(());
@@ -337,7 +360,8 @@ async fn entitlement(
         "lapsed"
     };
     println!("Product:    {product}");
-    println!("Plan:       {}", entitlement.plan.as_str());
+    println!("Plan:       {}", entitlement.plan);
+    println!("Tier:       {}", entitlement.tier);
     println!(
         "Paid until: {} ({state})",
         format_time(entitlement.paid_until)

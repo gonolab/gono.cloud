@@ -19,8 +19,8 @@
 //!
 //! **The verifier's rule.** A device is licensed while `now < expires_at`. The server sets
 //! `expires_at` to the earlier of `issued_at` plus the token lifetime and `paid_until` plus its
-//! grace period, so a token never outlives what was paid for. `plan` and `paid_until` are for
-//! display.
+//! grace period, so a token never outlives what was paid for. `tier` and `features` say what
+//! the device may use; `plan` and `paid_until` are for display.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub const CONTEXT: &str = "gono-licence v1";
 /// The payload version this crate reads and writes ([`Licence::v`]).
 pub const VERSION: u32 = 1;
 
-/// The largest payload, in bytes. A payload is about 330 bytes.
+/// The largest payload, in bytes. A payload is about 360 bytes, and a feature adds up to 67.
 pub const MAX_PAYLOAD_BYTES: usize = 2048;
 
 /// The length of an Ed25519 signature.
@@ -57,8 +57,15 @@ pub struct Licence {
     /// The device it was issued to, as its key (64 lowercase hex digits). A peer compares it
     /// with the key the device authenticated with.
     pub device: DeviceId,
-    /// The plan of the account's latest grant: `month`, `quarter` or `year`.
+    /// The plan of the account's latest grant, by the ID the server's configuration gives it
+    /// (`month`, `pro-year`, ...).
     pub plan: String,
+    /// The tier of that plan (`default` for a product without tiers, `basic`, `pro`, ...):
+    /// what the product's paid features depend on.
+    pub tier: String,
+    /// What the tier includes, as the server's configuration names it (`rich-clipboard`, ...):
+    /// a product may switch features on by them instead of by the tier.
+    pub features: Vec<String>,
     /// The account is paid up until then, UNIX seconds.
     pub paid_until: i64,
     /// When the server issued it, UNIX seconds.
@@ -73,6 +80,11 @@ impl Licence {
     /// Whether it licenses its device at `now` (UNIX seconds): `now < expires_at`.
     pub fn is_live(&self, now: i64) -> bool {
         now < self.expires_at
+    }
+
+    /// Whether its tier includes `feature` (one of [`Licence::features`]).
+    pub fn has_feature(&self, feature: &str) -> bool {
+        self.features.iter().any(|each| each == feature)
     }
 }
 
@@ -189,12 +201,14 @@ mod tests {
             v: VERSION,
             kid: "cloud-2026-12".to_owned(),
             issuer: "https://cloud.example.com".to_owned(),
-            product: "input-show".to_owned(),
+            product: "example-app".to_owned(),
             account: "a_7Q2M9X4K8B1R5T3V".to_owned(),
             device: "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
                 .parse()
                 .unwrap(),
-            plan: "year".to_owned(),
+            plan: "pro-year".to_owned(),
+            tier: "pro".to_owned(),
+            features: vec!["rich-clipboard".to_owned()],
             paid_until: 1_830_297_600,
             issued_at: 1_764_892_800,
             expires_at: 1_767_484_800,
@@ -213,6 +227,8 @@ mod tests {
         assert!(signed.starts_with(b"gono-licence v1\0{\"v\":1,"));
         let parts = split(&token).unwrap();
         assert_eq!(parts.licence, licence());
+        assert!(parts.licence.has_feature("rich-clipboard"));
+        assert!(!parts.licence.has_feature("files"));
         assert_eq!(parts.signature, [7; SIGNATURE_BYTES]);
         assert_eq!(signed_bytes(&parts.payload), signed);
         assert!(!token.contains('='));

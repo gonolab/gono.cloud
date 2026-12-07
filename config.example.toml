@@ -132,8 +132,8 @@ path = "/manage"
 enabled = true
 
 [relay]
-# The relay through which devices (Input Show, and later other Gono products) reach each other
-# across the internet when they cannot connect directly. It forwards packets that are encrypted
+# The relay through which devices of remote products ([products.*]) reach each other across the
+# internet when they cannot connect directly. It forwards packets that are encrypted
 # end to end between the devices and never sees their content. `serve` runs it when enabled,
 # and with an https base_url also serves remote access under /gono/v1/: device registration and
 # the control channel (docs/connect-protocol.md); `gono-cloud relay` runs it alone on a host of
@@ -163,7 +163,7 @@ bind = "127.0.0.1:16103"
 # tls_key = "relay-tls/privkey.pem"
 
 # Devices that may use the relay besides those registered for remote access, by device id: the
-# 64 hex digits that Input Show shows for a device. `serve` admits the registered devices of
+# 64 hex digits that a product shows for a device. `serve` admits the registered devices of
 # accounts with remote access ([connect]) on its own, when base_url is https; `gono-cloud relay`
 # on a host of its own admits only this list. Every other device is refused, and the log names
 # it. Default: [].
@@ -193,8 +193,8 @@ allowed_endpoints = []
 # require_two_factor = true
 
 # [licence]
-# The licence key that signs the licence tokens of licence-only products such as Input Show
-# (docs/account-api.md). Without this table the server issues no licences. Make the key once
+# The licence key that signs the licence tokens of licence-only products ([products.*],
+# docs/account-api.md). Without this table the server issues no licences. Make the key once
 # with `gono-cloud licence keygen` and back it up with this file, apart from the database:
 # products build its public key in, by key_id, and trust no other key. `serve` refuses to start
 # while key_file does not exist. A key is never replaced: a new key gets a new key_id and a new
@@ -204,6 +204,42 @@ allowed_endpoints = []
 # lifetime_days = 30              # the longest a token is valid, 1 to 366. Default: 30
 # renew_after_days = 7            # when devices ask for the next token. Default: 7
 # grace_days = 0                  # how long a token may outlive the paid-up date, 0 to 31
+
+# [products.example-app]
+# The products whose devices sign in to this server, one table per product slug (the slug its
+# devices send, [a-z0-9-]{1,32}). A product the configuration does not name is remote: its
+# devices use remote access ([relay], [connect]). docs/deployment.md, "Products", has the rest.
+# name = "Example App"            # its name for people. Required
+# name_zh = "示例应用"             # its name in Chinese. Default: name
+# site_name = "Example App"       # the masthead and tab titles of its pages. Default: the server's
+# class = "licence-only"          # "remote" (default) or "licence-only": licences, no remote access
+# seats = 5                       # devices that may hold a licence at once, 1 to 50. Default: 5
+#
+# [products.example-app.tiers.pro]
+# What an entitlement unlocks. A product without tiers has one, "default".
+# rank = 2                        # higher ranks are upgrades; unique within the product
+# seats = 10                      # instead of the product's
+# features = ["rich-clipboard"]   # [a-z0-9-]{1,32}, at most 16: licence tokens carry them
+#
+# [products.example-app.plans.pro-year]
+# What a grant adds: calendar months or days of a tier. Codes, orders and the admin UI name it.
+# tier = "pro"                    # Default: "default"
+# months = 12                     # or days = 7; exactly one of them
+# name = "Pro, yearly"            # Default: made from its length, "Yearly"
+# name_zh = "专业版按年"
+#
+# [products.example-app.sale]
+# The purchase page of a licence-only product (/account/purchase/example-app), with prices in
+# minor units' decimals per currency. The page shows the first currency. Needs [licence].
+# terms_url = "https://example.com/terms"
+# utc_offset = "+08:00"           # the time zone of the offer's end and of reminders
+# [products.example-app.sale.prices.CNY]
+# pro-year = "198.80"
+# [products.example-app.sale.offer]
+# starts = 2027-01-01T00:00:00+08:00
+# ends = 2027-04-01T00:00:00+08:00
+# [products.example-app.sale.offer.prices.CNY]
+# pro-year = "98.80"              # below the list price; an account that pays it keeps it
 
 [s3]
 # The S3-compatible API: S3 clients and applications upload files with an access key, and files

@@ -1656,6 +1656,11 @@ pub struct Chrome {
     /// Origins besides this one that the page's forms reach through a redirect (the OAuth
     /// providers of its sign-in buttons), separated by spaces: they join its `form-action`.
     pub form_action: String,
+    /// The site name of the masthead and the tab title instead of the server's: a product's
+    /// `site_name` on its pages and its purchase page ([`Chrome::of_product`]).
+    pub site_name: Option<String>,
+    /// The tab title is the page's title alone, without the site name.
+    pub bare_title: bool,
 }
 
 impl Chrome {
@@ -1687,7 +1692,21 @@ impl Chrome {
             query: String::new(),
             script_text: script_text(t),
             form_action: String::new(),
+            site_name: None,
+            bare_title: false,
         }
+    }
+
+    /// The same frame on a page of `product`: with its site name, if it has one.
+    #[must_use]
+    pub fn of_product(mut self, product: &gono_server_core::products::Product) -> Self {
+        self.site_name.clone_from(&product.site_name);
+        self
+    }
+
+    /// The site name of the masthead and the tab title: [`Chrome::site_name`] or the server's.
+    pub fn site(&self) -> &str {
+        self.site_name.as_deref().unwrap_or("Gono Cloud")
     }
 
     /// The frame of a page for an anonymous visitor, in the browser's language.

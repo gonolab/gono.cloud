@@ -1,17 +1,17 @@
 //! The product pages (`/products/<product>`, `[pages]`) and the part they add to the purchase
 //! page, through the router.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::{body::Body, http::StatusCode};
-use gono_server_core::config::{PlanPrices, SaleConfig};
+use gono_server_core::products::{self, Products};
 
 use super::{Browser, Fixture, fixture, offer_products};
 
-/// Writes `files` (name, text) into `<pages>/input-show/` and points the server at `<pages>`.
+/// Writes `files` (name, text) into `<pages>/example-app/` and points the server at `<pages>`.
 fn pages(f: &mut Fixture, files: &[(&str, &str)]) {
     let dir = f._dir.path().join("pages");
-    let product = dir.join("input-show");
+    let product = dir.join("example-app");
     std::fs::create_dir_all(&product).unwrap();
     for (name, text) in files {
         std::fs::write(product.join(name), text).unwrap();
@@ -27,7 +27,7 @@ async fn product_pages_come_from_the_page_directory() {
     let mut f = fixture().await;
     // No `[pages]`: no pages.
     let mut browser = Browser::new(&f.state);
-    let page = browser.get("/products/input-show").await;
+    let page = browser.get("/products/example-app").await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
 
     pages(
@@ -35,8 +35,8 @@ async fn product_pages_come_from_the_page_directory() {
         &[
             (
                 "index.md",
-                "# Input Show\n\nA keyboard for your phone. <script>alert(1)</script>\n\n\
-                 [Price list](/account/purchase/input-show) · [Bad](javascript:alert(1))\n",
+                "# Example App\n\nAn app for your phone. <script>alert(1)</script>\n\n\
+                 [Price list](/account/purchase/example-app) · [Bad](javascript:alert(1))\n",
             ),
             (
                 "cancel.md",
@@ -51,14 +51,16 @@ async fn product_pages_come_from_the_page_directory() {
         ],
     );
     let mut browser = Browser::new(&f.state);
-    let page = browser.get("/products/input-show").await;
+    let page = browser.get("/products/example-app").await;
     assert_eq!(page.status, StatusCode::OK);
     let text = page.text();
     for shown in [
-        "<title>Input Show – Gono Cloud</title>",
-        "<h1>Input Show</h1>",
-        "A keyboard for your phone. &lt;script&gt;alert(1)&lt;/script&gt;",
-        "<a href=\"/account/purchase/input-show\">Price list</a>",
+        // The product's site name, in the masthead and after the page's title.
+        "<title>Example App – Example App Site</title>",
+        "translate=\"no\">Example App Site</a>",
+        "<h1>Example App</h1>",
+        "An app for your phone. &lt;script&gt;alert(1)&lt;/script&gt;",
+        "<a href=\"/account/purchase/example-app\">Price list</a>",
         "<a href=\"\">Bad</a>",
         // The footer part, below the page.
         "<footer class=\"product-footer prose small muted\">\n<p>Example Ltd · <a href=\"https://beian.miit.gov.cn/\">ICP 0000</a></p>",
@@ -75,12 +77,12 @@ async fn product_pages_come_from_the_page_directory() {
     );
 
     // A page, and its Chinese version for a Chinese visitor.
-    let text = browser.get("/products/input-show/cancel").await.text();
+    let text = browser.get("/products/example-app/cancel").await.text();
     assert!(text.contains("<h1>Cancel auto-renewal</h1>"), "{text}");
     let text = browser
         .send(
             "GET",
-            "/products/input-show/cancel",
+            "/products/example-app/cancel",
             &[("Accept-Language", "zh-CN,zh;q=0.9")],
             Body::empty(),
         )
@@ -91,25 +93,25 @@ async fn product_pages_come_from_the_page_directory() {
     let text = browser
         .send(
             "GET",
-            "/products/input-show",
+            "/products/example-app",
             &[("Accept-Language", "zh-CN,zh;q=0.9")],
             Body::empty(),
         )
         .await
         .text();
-    assert!(text.contains("<h1>Input Show</h1>"), "{text}");
+    assert!(text.contains("<h1>Example App</h1>"), "{text}");
 
     // No other addresses: the home by name, parts, missing pages, odd names, unknown products.
     for missing in [
-        "/products/input-show/index",
-        "/products/input-show/_purchase",
-        "/products/input-show/_footer",
-        "/products/input-show/cancel.zh",
-        "/products/input-show/missing",
-        "/products/input-show/Cancel",
-        "/products/input-show/-cancel",
+        "/products/example-app/index",
+        "/products/example-app/_purchase",
+        "/products/example-app/_footer",
+        "/products/example-app/cancel.zh",
+        "/products/example-app/missing",
+        "/products/example-app/Cancel",
+        "/products/example-app/-cancel",
         "/products/no-such-product",
-        "/products/desk-show",
+        "/products/example-remote",
     ] {
         let page = browser.get(missing).await;
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{missing}");
@@ -118,7 +120,7 @@ async fn product_pages_come_from_the_page_directory() {
     // A signed-in visitor keeps their masthead.
     assert!(!text.contains("Alice Example"), "{text}");
     browser.sign_in().await;
-    let text = browser.get("/products/input-show").await.text();
+    let text = browser.get("/products/example-app").await.text();
     assert!(text.contains("Alice Example"), "{text}");
 }
 
@@ -126,22 +128,15 @@ async fn product_pages_come_from_the_page_directory() {
 async fn the_purchase_page_shows_the_purchase_part() {
     let mut f = fixture().await;
     offer_products(&mut f).await;
-    f.state.sales = Arc::new(BTreeMap::from([(
-        "input-show".to_owned(),
-        SaleConfig {
-            currency: "CNY".to_owned(),
-            prices: PlanPrices {
-                month: Some(2880),
-                quarter: None,
-                year: None,
-            },
-            offer: None,
-            terms_url: None,
-            utc_offset: 0,
-        },
-    )]));
+    f.state.products = Arc::new(
+        Products::from_toml(&format!(
+            "{}\n[products.example-app.sale.prices.CNY]\nmonth = \"28.80\"\n",
+            products::TESTING
+        ))
+        .unwrap(),
+    );
     let mut browser = Browser::new(&f.state);
-    let text = browser.get("/account/purchase/input-show").await.text();
+    let text = browser.get("/account/purchase/example-app").await.text();
     assert!(!text.contains("class=\"panel-body sep prose\""), "{text}");
 
     pages(
@@ -156,7 +151,7 @@ async fn the_purchase_page_shows_the_purchase_part() {
         if signed_in {
             browser.sign_in().await;
         }
-        let text = browser.get("/account/purchase/input-show").await.text();
+        let text = browser.get("/account/purchase/example-app").await.text();
         assert!(
             text.contains("<p>Questions? Write to <strong>support</strong>.</p>"),
             "{signed_in}: {text}"

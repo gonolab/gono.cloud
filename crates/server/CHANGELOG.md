@@ -12,38 +12,58 @@ compatible within a major version: released clients keep working with newer serv
 
 ### Added
 
-- Prices of licence-only products (`[sales.<product>]`): a list price for each plan sold, and
-  a launch offer with lower prices between two dates. An account that pays a plan below its list
-  price keeps that price for the plan for good, after a lapse too.
+- **Products from the configuration** (`[products.<slug>]`, `docs/deployment.md`, "Products"):
+  each product the server knows has its name in English and Chinese, the site name of its
+  pages, its class (remote, reached through the relay, or licence-only), the seats of its
+  devices, the services its devices may offer and its plugin. A device of a product the
+  configuration does not name is a remote device. `gono-cloud config check` lists the products.
+- Tiers (`[products.<slug>.tiers.<id>]`), each with a rank, seats, a quota, services and
+  features; a product without tiers has the one tier `default`. Plans
+  (`[products.<slug>.plans.<id>]`) name their tier and run for a number of months or days, with
+  names in English and Chinese. Grants, codes, `gono-cloud user entitlement --grant <plan>`,
+  `gono-cloud codes create --plan <plan>`, the admin pages, the products tab and the mini
+  program take the plans of the configuration. A code or a paid order whose plan the
+  configuration no longer has waits for it.
+- Licence tokens carry the tier of their plan and its features (`docs/account-api.md`, 5.1), and
+  an entitlement of the account API its tier; the client's verifier has `Licence::has_feature`.
+- Prices of licence-only products (`[products.<slug>.sale]`): list prices for each plan sold, in
+  one or more currencies, and a launch offer with lower prices between two dates. An account
+  that pays a plan below its list price keeps that price for the plan and currency for good,
+  after a lapse too.
 - A paid order grants its plan and locks its offer price in one transaction; an order whose
   account was deleted while the payment was under way is kept as paid, for a refund.
 - The purchase page of a product on sale, `/account/purchase/<product>`: the account's
-  subscription, and each plan with what the account pays, the list price struck through beside
-  a lower price, and until when the subscription is paid if the plan is bought now. Payment
-  channels come later; until then the page says that payment is not open. Inside WeChat's own
-  browser it asks the user to open it in their browser. The products tab links to it, and
-  `gono-cloud config check` shows what is sold.
+  subscription, and each plan with what the account pays in the sale's first currency, the list
+  price struck through beside a lower price, and until when the subscription is paid if the plan
+  is bought now. Payment channels come later; until then the page says that payment is not
+  open. Inside WeChat's own browser it asks the user to open it in their browser. The products
+  tab links to it, and `gono-cloud config check` shows what is sold.
+- `site_name` of a product names its site in the top bar and the title of its product pages and
+  its purchase page, whose title is "Buy" and the product's name.
 - `/account/redeem`, a short link to the redeem form on the products tab.
 - `continue` on the consent page of a device's sign-in (`/login/v2/flow/<token>?continue=<path>`):
   once the user grants the device, the browser goes on to that page of the server, such as the
   purchase page. Only a local path is taken, and every detour of the sign-in keeps it.
 - Renewal reminders: five days before a subscription to a product on sale ends, the products
   tab and the purchase page say so, and the account's address gets one message per end, in
-  Chinese and English, with the link to the purchase page. `utc_offset` in `[sales.<product>]`
-  sets the time zone of the message.
+  Chinese and English, with the link to the purchase page. `utc_offset` in
+  `[products.<slug>.sale]` sets the time zone of the message.
 - Product pages (`[pages]`): public pages of the products the server knows, such as
-  `/products/input-show` and `/products/input-show/cancel`, written by the operator as Markdown
-  files and read on every request. Raw HTML is shown as text and links go only to web, mail and
-  local addresses. `_purchase.md` adds the operator's text to the purchase page, and
-  `_footer.md` a footer below every page of the product and its purchase page.
+  `/products/<slug>` and `/products/<slug>/cancel`, written by the operator as Markdown files
+  and read on every request. Raw HTML is shown as text and links go only to web, mail and local
+  addresses. `_purchase.md` adds the operator's text to the purchase page, and `_footer.md` a
+  footer below every page of the product and its purchase page.
 - The purchase page shows its prices to visitors who are not signed in, with a button that
   signs in and comes back; the end of the launch offer is given in the sale's time zone
   (北京时间 in Chinese for UTC+08:00), and the offer note names the periods it covers.
 - Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
+- Migration 9: plans are IDs of the configuration rather than `month`, `quarter` and `year`;
+  entitlements and their grants record the tier, and `price_locks` the currency.
 
 ### Changed
 
-- Input Show is called 方片键鼠通 in Chinese pages, mail and the mini program.
+- The server knows no products of its own: their names, classes, seats and plans come from
+  `[products.<slug>]`.
 
 ## [3.3.0] - 2026-12-07
 
