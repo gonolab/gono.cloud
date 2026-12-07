@@ -1208,7 +1208,9 @@ sudo systemctl restart gono-cloud
   An account that pays a plan below its list price keeps that price for the plan for good, after
   a lapse too ([account-api.md](account-api.md) 8); the page marks such a price as the
   account's. Anyone may see the prices: signed out, the page shows what everyone pays now, with
-  a button that signs in and comes back. The offer's end is given in the sale's `utc_offset`.
+  a button that signs in and comes back. The offer's end is given in the sale's `utc_offset`
+  (as 北京时间 in Chinese when it is `+08:00`), and the note names the periods that have an offer
+  price.
   `gono-cloud config check` shows what is sold, times in UTC. Only licence-only
   products are sold, and only with `[licence]`. Payment channels come with later releases:
   until one is configured, the page says that payment is not open and links to the redeem form.
@@ -1242,6 +1244,7 @@ dir = "pages"                  # relative to this file: /etc/gono-cloud/pages
     cancel.md                  # /products/input-show/cancel
     cancel.en.md               # the same for a visitor who reads English
     _purchase.md               # shown on /account/purchase/input-show
+    _footer.md                 # below every page above and the purchase page
 ```
 
 - **Addresses.** `<product>/index.md` is `/products/<product>`, `<product>/<page>.md` is
@@ -1250,7 +1253,8 @@ dir = "pages"                  # relative to this file: /etc/gono-cloud/pages
 - **Languages.** `<page>.zh.md` or `<page>.en.md` is taken for a visitor of that language (the
   language of the other pages), then `<page>.md`.
 - **Parts.** A file whose name starts with `_` is no page of its own. `_purchase.md` is shown at
-  the bottom of the product's purchase page, signed in or out.
+  the bottom of the product's purchase page, signed in or out; `_footer.md` below every page of
+  the product and below its purchase page, for the seller's name, address and ICP filing.
 - **Markdown** (CommonMark) with tables and strikethrough. The first level-1 heading is the
   page's title. Raw HTML is shown as text, and links go only to `https`, `http`, `mailto` and
   paths of this server; images come only from this server. A page cannot carry scripts, styles

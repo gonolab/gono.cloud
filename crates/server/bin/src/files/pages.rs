@@ -5,7 +5,8 @@
 //! - **Names.** A page name is 1 to 64 characters of `a-z`, `0-9` and `-`, not starting with
 //!   `-`; `index` is the product's home and has no other address. A file whose name starts with
 //!   `_` is no page of its own but a part of another: `_purchase.md` is shown on the product's
-//!   purchase page ([`super::account::purchase`]).
+//!   purchase page ([`super::account::purchase`]), and `_footer.md` below every page of the
+//!   product and its purchase page (the seller, its address and its ICP filing, say).
 //! - **Languages.** `<page>.en.md` or `<page>.zh.md` is taken before `<page>.md` for a visitor
 //!   of that language.
 //! - **Markdown** with tables and strikethrough. Raw HTML is shown as text and links go only to
@@ -41,6 +42,9 @@ const MAX_BYTES: u64 = 256 * 1024;
 /// The part of a product's purchase page that comes from its page directory.
 pub const PURCHASE_PART: &str = "_purchase";
 
+/// The part below every page of a product and below its purchase page.
+pub const FOOTER_PART: &str = "_footer";
+
 /// `products/page.html`.
 #[derive(Template)]
 #[template(path = "products/page.html")]
@@ -50,6 +54,8 @@ struct ProductPage {
     title: String,
     /// The rendered Markdown.
     body: String,
+    /// The product's footer part ([`FOOTER_PART`]).
+    footer: Option<String>,
 }
 
 page!(ProductPage);
@@ -95,12 +101,14 @@ async fn show(
     let (title, body) = render(&markdown);
     let title =
         title.unwrap_or_else(|| gono_server_core::products::name(product, chrome.lang == Lang::Zh));
+    let footer = part(state, product, FOOTER_PART, chrome.lang).await;
     web::render(
         StatusCode::OK,
         &ProductPage {
             chrome,
             title,
             body,
+            footer,
         },
     )
 }

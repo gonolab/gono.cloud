@@ -5,5 +5,10 @@
 <article class="panel"><div class="panel-body prose">
 {{ body|safe }}
 </div></article>
+{%- if let Some(footer) = footer %}
+<footer class="product-footer prose small muted">
+{{ footer|safe }}
+</footer>
+{%- endif %}
 </main>
 {%- endblock -%}

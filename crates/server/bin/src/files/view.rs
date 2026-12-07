@@ -61,10 +61,13 @@ pub fn unix(time: SystemTime) -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// `secs` as a date and time `utc_offset` seconds east of UTC, which it names.
+/// `secs` as a date and time `utc_offset` seconds east of UTC, which it names: in Chinese,
+/// UTC+08:00 is 北京时间, the name readers know.
 pub fn zoned(lang: Lang, secs: i64, utc_offset: i64) -> String {
     let (y, mo, d, h, mi, _) = civil(secs + utc_offset);
-    let zone = if utc_offset == 0 {
+    let zone = if lang == Lang::Zh && utc_offset == 8 * 3600 {
+        "北京时间".to_owned()
+    } else if utc_offset == 0 {
         "UTC".to_owned()
     } else {
         let sign = if utc_offset < 0 { '-' } else { '+' };

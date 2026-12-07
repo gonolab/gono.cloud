@@ -614,7 +614,8 @@ mod tests {
         for part in [
             "账号 alice，https://cloud.example.com",
             "你的方片键鼠通订阅",
-            "2027年3月1日 00:30（UTC+08:00）到期",
+            // UTC+08:00 is 北京时间 to Chinese readers.
+            "2027年3月1日 00:30（北京时间）到期",
             "account alice at https://cloud.example.com",
             "Mar 1, 2027, 00:30 (UTC+08:00)",
             "https://cloud.example.com/account/purchase/input-show",

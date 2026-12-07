@@ -64,7 +64,7 @@ async fn the_purchase_page_shows_what_the_account_pays() {
         "Launch offer prices until",
         // In the sale's time zone, which the script leaves as it is.
         "data-zoned>",
-        " (UTC)</time>, standard prices after that.",
+        " (UTC)</time>, standard prices after that. An account that bought a quarter or a year at the launch offer price",
         "<b>¥58.80</b> <s class=\"muted\"><span class=\"sr-only\">Standard price </span>¥68.80</s> <span class=\"badge ok\">Launch offer</span>",
         "href=\"/login?next=%2Faccount%2Fpurchase%2Finput-show\"",
         "Sign in to buy",

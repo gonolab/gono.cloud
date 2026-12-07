@@ -34,9 +34,11 @@ compatible within a major version: released clients keep working with newer serv
 - Product pages (`[pages]`): public pages of the products the server knows, such as
   `/products/input-show` and `/products/input-show/cancel`, written by the operator as Markdown
   files and read on every request. Raw HTML is shown as text and links go only to web, mail and
-  local addresses. `_purchase.md` adds the operator's text to the purchase page.
+  local addresses. `_purchase.md` adds the operator's text to the purchase page, and
+  `_footer.md` a footer below every page of the product and its purchase page.
 - The purchase page shows its prices to visitors who are not signed in, with a button that
-  signs in and comes back; the end of the launch offer is given in the sale's time zone.
+  signs in and comes back; the end of the launch offer is given in the sale's time zone
+  (北京时间 in Chinese for UTC+08:00), and the offer note names the periods it covers.
 - Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
 
 ### Changed

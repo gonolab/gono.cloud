@@ -601,7 +601,11 @@ texts! {
     buy_months_12: "12 months", "12 个月";
     buy_offer_badge: "Launch offer", "首发优惠";
     buy_locked_badge: "Your price", "保留价";
-    buy_offer_note: "Launch offer prices until {}, standard prices after that. A plan bought at its offer price keeps that price for the account, for every later purchase of the plan.", "首发优惠价截至 {}，之后按标准价。以首发优惠价买过的时长，以后再买同一时长时一直按首发优惠价。";
+    buy_offer_note: "Launch offer prices until {}, standard prices after that. An account that bought {} at the launch offer price during the offer keeps that price whenever it buys or renews the same period later.", "首发优惠价截至 {}，之后按标准价。在优惠期内以首发优惠价买过{}的账号，以后再购买或续费同一期限，一直按首发优惠价。";
+    buy_period_month: "a month", "一个月";
+    buy_period_quarter: "a quarter", "一个季度";
+    buy_period_year: "a year", "一年";
+    buy_or: " or ", "或";
     buy_locked_note: "Plans marked “{}” keep the offer price this account paid before.", "标有“{}”的时长，本账号一直按之前的优惠价购买。";
     buy_not_open: "Payment is not open on this server yet. An activation code adds a plan as well.", "本服务器暂未开通在线支付。也可以兑换激活码开通。";
     buy_in_wechat: "To pay, open this page in your browser: tap ··· at the top right, then Open in Browser.", "请在浏览器中打开本页付款：点右上角“···”，选择“在浏览器打开”。";

@@ -44,6 +44,10 @@ async fn product_pages_come_from_the_page_directory() {
             ),
             ("cancel.zh.md", "# 取消自动续费\n\n在应用的设置里。\n"),
             ("_purchase.md", "Questions? Write to support.\n"),
+            (
+                "_footer.md",
+                "Example Ltd · [ICP 0000](https://beian.miit.gov.cn/)\n",
+            ),
         ],
     );
     let mut browser = Browser::new(&f.state);
@@ -56,6 +60,8 @@ async fn product_pages_come_from_the_page_directory() {
         "A keyboard for your phone. &lt;script&gt;alert(1)&lt;/script&gt;",
         "<a href=\"/account/purchase/input-show\">Price list</a>",
         "<a href=\"\">Bad</a>",
+        // The footer part, below the page.
+        "<footer class=\"product-footer prose small muted\">\n<p>Example Ltd · <a href=\"https://beian.miit.gov.cn/\">ICP 0000</a></p>",
     ] {
         assert!(text.contains(shown), "{shown} is missing: {text}");
     }
@@ -97,6 +103,7 @@ async fn product_pages_come_from_the_page_directory() {
     for missing in [
         "/products/input-show/index",
         "/products/input-show/_purchase",
+        "/products/input-show/_footer",
         "/products/input-show/cancel.zh",
         "/products/input-show/missing",
         "/products/input-show/Cancel",
@@ -139,7 +146,10 @@ async fn the_purchase_page_shows_the_purchase_part() {
 
     pages(
         &mut f,
-        &[("_purchase.md", "Questions? Write to **support**.\n")],
+        &[
+            ("_purchase.md", "Questions? Write to **support**.\n"),
+            ("_footer.md", "Example Ltd\n"),
+        ],
     );
     let mut browser = Browser::new(&f.state);
     for signed_in in [false, true] {
@@ -149,6 +159,12 @@ async fn the_purchase_page_shows_the_purchase_part() {
         let text = browser.get("/account/purchase/input-show").await.text();
         assert!(
             text.contains("<p>Questions? Write to <strong>support</strong>.</p>"),
+            "{signed_in}: {text}"
+        );
+        assert!(
+            text.contains(
+                "<footer class=\"product-footer prose small muted\">\n<p>Example Ltd</p>"
+            ),
             "{signed_in}: {text}"
         );
     }

@@ -38,3 +38,8 @@
     </div>
     {%- endif %}
   </section>
+  {%- if let Some(footer) = body.footer %}
+  <footer class="product-footer prose small muted">
+{{ footer|safe }}
+  </footer>
+  {%- endif %}

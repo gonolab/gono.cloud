@@ -71,7 +71,8 @@ pub struct OfferNote {
     pub before: &'static str,
     pub ends: String,
     pub ends_iso: String,
-    pub after: &'static str,
+    /// The rest, with the plans that have an offer price.
+    pub after: String,
 }
 
 /// What the purchase page shows, signed in or out (`account/purchase_panel.html`).
@@ -95,6 +96,8 @@ struct PurchaseBody {
     sign_in: Option<String>,
     /// The rendered `_purchase.md` of the product's pages.
     part: Option<String>,
+    /// The product's footer part (`_footer.md`), below the panel.
+    footer: Option<String>,
 }
 
 /// `account/purchase.html`: signed in, in the account frame.
@@ -227,6 +230,7 @@ pub async fn page(
         terms_url: sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: None,
         part: pages::part(&state, &product, pages::PURCHASE_PART, lang).await,
+        footer: pages::part(&state, &product, pages::FOOTER_PART, lang).await,
     };
     web::render(
         StatusCode::OK,
@@ -270,6 +274,7 @@ async fn public_page(
         terms_url: sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: Some(format!("/login?next={}", encode_query(here))),
         part: pages::part(state, product, pages::PURCHASE_PART, lang).await,
+        footer: pages::part(state, product, pages::FOOTER_PART, lang).await,
     };
     web::render(StatusCode::OK, &PublicPurchasePage { chrome, body })
 }
@@ -302,7 +307,26 @@ fn offer_note(t: &Text, lang: Lang, sale: &SaleConfig, now: i64) -> Option<Offer
         .offer
         .as_ref()
         .filter(|offer| offer.starts <= now && now < offer.ends)?;
-    let (before, after) = t.buy_offer_note.split_once("{}")?;
+    // The periods with an offer price, "a quarter or a year".
+    let periods: Vec<&str> = entitlements::Plan::ALL
+        .into_iter()
+        .filter(|plan| offer.prices().get(*plan).is_some() && sale.price(*plan).is_some())
+        .map(|plan| match plan {
+            entitlements::Plan::Month => t.buy_period_month,
+            entitlements::Plan::Quarter => t.buy_period_quarter,
+            entitlements::Plan::Year => t.buy_period_year,
+        })
+        .collect();
+    let periods = match periods.split_last() {
+        None => return None,
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => {
+            let comma = if lang == Lang::Zh { "、" } else { ", " };
+            format!("{}{}{last}", rest.join(comma), t.buy_or)
+        }
+    };
+    let (before, rest) = t.buy_offer_note.split_once("{}")?;
+    let after = fill(rest, &[&periods]);
     // `ends` is the first moment without the offer; people read "until" as the last one. In
     // the sale's time zone, which it names: the offer ends at the same moment for everyone.
     let last = offer.ends - 1;

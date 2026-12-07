@@ -635,6 +635,8 @@ legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 500; }
 .inline-form input { flex: 1; min-inline-size: 0; }
 /* Product pages and the purchase page's own part: the operator's Markdown (`[pages]`). */
 .prose { line-height: 1.65; }
+.product-footer { margin-top: 16px; text-align: center; }
+.product-footer p { margin: 0; }
 .prose h1 { margin: 0 0 12px; }
 .prose h2 { margin: 24px 0 8px; font-size: 1.125rem; }
 .prose h3 { margin: 18px 0 6px; font-size: 1rem; font-weight: 600; }
