@@ -244,7 +244,7 @@ browser's origin does not match `base_url`.
 
 ## The relay
 
-With `relay.enabled`, Gono Cloud also runs the relay through which devices (Input Show) reach
+With `relay.enabled`, Gono Cloud also runs the relay through which devices of remote products reach
 each other when they cannot connect directly; [deployment.md](deployment.md#the-relay) covers
 the settings, the allowed devices and the certificate. The relay serves plain HTTP on
 `relay.bind` (`127.0.0.1:16103` by default), and the proxy terminates HTTPS for it:

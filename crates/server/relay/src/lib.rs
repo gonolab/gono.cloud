@@ -1,6 +1,6 @@
 //! The relay through which devices reach each other across the internet.
 //!
-//! Devices (Input Show today) connect to each other with iroh. When two devices cannot reach
+//! Devices of remote products connect to each other with iroh. When two devices cannot reach
 //! each other directly, iroh sends their QUIC packets through a relay; the packets are
 //! encrypted end to end between the devices, so the relay never sees their content. The relay
 //! also tells devices the public address it sees them at (QUIC address discovery, QAD), which

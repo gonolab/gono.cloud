@@ -183,12 +183,12 @@ mod tests {
 
     #[test]
     fn slugs() {
-        for slug in ["input-show", "windows", "harmonyos", "a", &"a".repeat(32)] {
+        for slug in ["example-app", "windows", "harmonyos", "a", &"a".repeat(32)] {
             assert!(is_slug(slug), "{slug:?}");
         }
         for value in [
             "",
-            "Input Show",
+            "Example App",
             "Windows",
             "ios\u{202E}",
             "mac\nos",

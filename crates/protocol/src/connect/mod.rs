@@ -140,7 +140,7 @@ impl Discovery {
 pub struct LoginStart {
     /// The device's key.
     pub endpoint_id: DeviceId,
-    /// `desk-show`, `input-show`, ...
+    /// `example-app`, `example-remote`, ...
     pub product: String,
     /// `macos`, ...
     pub platform: String,
@@ -322,7 +322,7 @@ mod tests {
             device: DeviceEntry {
                 endpoint_id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
                 name: "Home PC".to_owned(),
-                product: "desk-show".to_owned(),
+                product: "example-remote".to_owned(),
                 platform: "linux".to_owned(),
                 version: String::new(),
                 registered_at: 0,

@@ -111,7 +111,8 @@ impl BindAddresses {
 /// address changes or at its upgrade check, every 60 s. Until then the connection stays on the
 /// relay, which still carries it. 3 s abandons the fewest working paths of the values measured
 /// (2–3 s); a silent break then reaches the relay about 3.1 s after the drop, longer than
-/// Input Show's 2 s key-release timeout, so held keys are released once at the switch.
+/// a 2 s key-release timeout of a remote-input product, so held keys are released once at the
+/// switch.
 pub const REMOTE_PATH_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How often the remote endpoint pings a path that carries nothing else (iroh: 5 s), so that
@@ -142,7 +143,7 @@ impl Profile {
     }
 }
 
-/// QUIC transport parameters a product tunes for its protocol, for example Input Show's stream
+/// QUIC transport parameters a product tunes for its protocol, for example a product's stream
 /// limits, its datagram buffers and the remote profile of plan 3.7. `None` keeps the default:
 /// iroh's value, except for the path timers of the remote endpoint.
 ///

@@ -1,7 +1,7 @@
 #!/bin/sh
 # What a product without iroh takes in with gono-account (default features off): no iroh, no
 # gono-connect, no cryptography but ring (no aws-lc-rs, OpenSSL or the dalek crates), no
-# webpki-roots, and only the licences of Input Show's allow list (its core/deny.toml). The tree
+# webpki-roots, and only the licences of the allow list below (`ALLOW`). The tree
 # covers the systems products ship on, not only this machine's, since the platform verifier takes
 # in different crates on each. `openssl-probe` is allowed: rustls-native-certs uses it on Linux
 # to find the system's certificate files, and it neither links nor contains OpenSSL.

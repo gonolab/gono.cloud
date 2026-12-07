@@ -431,7 +431,7 @@ mod tests {
             endpoint_id: DeviceId::from(key.public()),
             name: name.to_owned(),
             platform: "windows".to_owned(),
-            product: "desk-show".to_owned(),
+            product: "example-remote".to_owned(),
         }
     }
 

@@ -260,7 +260,7 @@ impl Remote {
     ///   announced (8.2). `known` asks the product's state each time, so a pairing key it
     ///   learns from the channel counts at the dialer's next retransmission, about a second
     ///   later at worst;
-    /// - Input Show passes the account's devices, so that each still gets its own close code
+    /// - a product may pass the account's devices, so that each still gets its own close code
     ///   from `admit` (blocked, stale, remote access off).
     ///
     /// **Rules for `known`:**
@@ -562,7 +562,7 @@ mod tests {
             discovery,
             credentials: credentials("https://cloud.example.com", 1),
             key: SecretKey::from_bytes(&[1; 32]),
-            alpns: vec![b"inputshow/1".to_vec()],
+            alpns: vec![b"example/1".to_vec()],
             port: 0,
             bind: Default::default(),
             dns: Dns::System,
@@ -576,7 +576,7 @@ mod tests {
         let published = channel_options(&options(None));
         assert_eq!(
             published.settings.and_then(|settings| settings.services),
-            Some(vec!["inputshow/1".to_owned()])
+            Some(vec!["example/1".to_owned()])
         );
 
         // Settings of the product keep their own services, and gain the ALPNs otherwise.
@@ -593,7 +593,7 @@ mod tests {
         });
         let filled = channel_options(&options(Some(own))).settings.unwrap();
         assert_eq!(filled.accept_remote, Some(true));
-        assert_eq!(filled.services, Some(vec!["inputshow/1".to_owned()]));
+        assert_eq!(filled.services, Some(vec!["example/1".to_owned()]));
     }
 
     #[test]

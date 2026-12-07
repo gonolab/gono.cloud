@@ -691,7 +691,7 @@ mod tests {
         hub.register(
             1,
             device,
-            "desk-show",
+            "example-remote",
             ip,
             now,
             true,
@@ -819,13 +819,13 @@ mod tests {
         let mut without = hub.register(
             1,
             key(2),
-            "desk-show",
+            "example-remote",
             ip,
             0,
             false,
             Outgoing::Close(4001, ""),
         );
-        hub.broadcast_pairing(1, "desk-show", "p", None);
+        hub.broadcast_pairing(1, "example-remote", "p", None);
         hub.broadcast(1, None, "b", None);
         assert_eq!(
             with.rx.recv().await,

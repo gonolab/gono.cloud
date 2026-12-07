@@ -153,7 +153,7 @@ pub(crate) mod tests {
         DeviceEntry {
             endpoint_id: device_id(seed),
             name: format!("Device {seed}"),
-            product: "desk-show".to_owned(),
+            product: "example-remote".to_owned(),
             platform: "linux".to_owned(),
             version: String::new(),
             registered_at: 0,

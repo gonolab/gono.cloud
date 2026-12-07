@@ -70,7 +70,7 @@ pub struct PairRequest {
 }
 
 /// A device that an approval introduces (protocol 8.4). The flags are seen from the
-/// introduced device, as in Input Show's `TrustedDevice`.
+/// introduced device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Introduced {
     /// Its key.

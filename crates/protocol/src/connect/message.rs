@@ -14,7 +14,7 @@ pub struct DeviceEntry {
     pub endpoint_id: DeviceId,
     /// Its name.
     pub name: String,
-    /// `desk-show`, `input-show`, ...
+    /// `example-app`, `example-remote`, ...
     pub product: String,
     /// `macos`, ...
     pub platform: String,
@@ -631,7 +631,7 @@ mod tests {
         let message = ClientMessage::Connect {
             id: 4,
             target: id(1),
-            service: "inputshow/1".to_owned(),
+            service: "example/1".to_owned(),
             purpose: Purpose::Session,
             request_id: None,
         };

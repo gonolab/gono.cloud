@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# Products that cannot take iroh use this crate directly (Input Show); gono-connect builds on it.
+# Products that cannot take iroh use this crate directly; gono-connect builds on it.
 # Keep its normal dependencies to what such a product accepts: ring as the only cryptography
 # (rustls with ring, reqwest's `rustls-no-provider`, never aws-lc-rs), no iroh, no OpenSSL, and
 # licences among MIT, Apache-2.0, BSD, ISC, Zlib and Unicode. `webpki-roots` (CDLA-Permissive-2.0)

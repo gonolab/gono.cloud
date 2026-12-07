@@ -8,7 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 /// may reach each other through the remote endpoint.
 ///
 /// iroh filters none of these, so without this check a compromised server could make a device
-/// send probes to its own loopback (Input Show's LAN endpoint) or to multicast groups.
+/// send probes to its own loopback (a product's LAN endpoint) or to multicast groups.
 pub fn is_dialable(addr: &SocketAddr) -> bool {
     if addr.port() == 0 {
         return false;

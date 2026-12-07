@@ -50,7 +50,7 @@ const MAX_FLOW_SECS: i64 = 60 * 60;
 /// What a device reports about itself (protocol 4.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
-    /// `[a-z0-9-]{1,32}`: `desk-show`, `input-show`, ...
+    /// `[a-z0-9-]{1,32}`: `example-app`, `example-remote`, ...
     pub product: String,
     /// `[a-z0-9-]{1,32}`: `macos`, `windows`, `linux`, `harmonyos`, ...
     pub platform: String,
@@ -534,7 +534,7 @@ mod tests {
             device: DeviceEntry {
                 endpoint_id: DeviceKey::from_seed(&[1; 32]).id(),
                 name: "Device".to_owned(),
-                product: "desk-show".to_owned(),
+                product: "example-remote".to_owned(),
                 platform: "linux".to_owned(),
                 version: String::new(),
                 registered_at: 0,
