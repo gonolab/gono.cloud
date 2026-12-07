@@ -313,3 +313,12 @@ async fn keys_list_by_prefix_in_byte_order() {
     assert_eq!(list("", None, 0).await, Vec::<String>::new());
     assert_eq!(list("x", None, 10).await, Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn reload_requests_count_up() {
+    let (_dir, pool) = fixture().await;
+    assert_eq!(plugin_store::reload_requests(&pool).await.unwrap(), 0);
+    assert_eq!(plugin_store::request_reload(&pool).await.unwrap(), 1);
+    assert_eq!(plugin_store::request_reload(&pool).await.unwrap(), 2);
+    assert_eq!(plugin_store::reload_requests(&pool).await.unwrap(), 2);
+}

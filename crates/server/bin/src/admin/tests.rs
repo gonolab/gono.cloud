@@ -110,6 +110,7 @@ async fn fixture() -> Fixture {
     };
     let state = AppState {
         db: pool.clone(),
+        plugins: Default::default(),
         auth: Arc::new(Authenticator::new(pool.clone(), limiter.clone())),
         dav,
         uploads,

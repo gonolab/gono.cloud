@@ -436,6 +436,16 @@ pub struct Plugins {
     current: RwLock<Arc<Set>>,
 }
 
+impl fmt::Debug for Plugins {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let current = self.current();
+        f.debug_struct("Plugins")
+            .field("payments", &current.payments.keys().collect::<Vec<_>>())
+            .field("products", &current.products.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
 impl Plugins {
     pub fn new(set: Set) -> Plugins {
         Plugins {

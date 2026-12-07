@@ -927,3 +927,24 @@ async fn the_store_lives_in_the_database() {
         .unwrap();
     assert_eq!(stored, Some(b"two".to_vec()));
 }
+
+#[tokio::test]
+async fn the_test_plugins_fixture_passes() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/test-plugin/fixtures");
+    let json = std::fs::read_to_string(dir.join("notify.json")).unwrap();
+    let fixture: gono_server_plugins::fixture::Fixture = serde_json::from_str(&json).unwrap();
+    let outcomes =
+        gono_server_plugins::fixture::run(&PluginRef::Builtin("test".into()), &fixture, &dir)
+            .await
+            .unwrap();
+    assert_eq!(outcomes.len(), 6);
+    for outcome in &outcomes {
+        assert_eq!(
+            outcome.matched,
+            Some(true),
+            "{}: {}",
+            outcome.call,
+            outcome.output
+        );
+    }
+}

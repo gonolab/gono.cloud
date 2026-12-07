@@ -175,6 +175,44 @@ pub async fn purge_expired(pool: &Pool, now: i64) -> Result<u64> {
     Ok(removed)
 }
 
+/// The setting (`settings` table) that `gono-cloud plugin reload` changes to ask running
+/// servers to reload their plugins; `serve` polls it.
+const RELOAD_SETTING: &str = "plugins_reload";
+
+/// Asks running servers to reload their plugins: counts the setting they poll up. The new
+/// count.
+pub async fn request_reload(pool: &Pool) -> Result<u64> {
+    let mut tx = db::begin_immediate(pool).await?;
+    let current: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE name = ?")
+        .bind(RELOAD_SETTING)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let next = current
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0)
+        + 1;
+    sqlx::query("DELETE FROM settings WHERE name = ?")
+        .bind(RELOAD_SETTING)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO settings (name, value) VALUES (?, ?)")
+        .bind(RELOAD_SETTING)
+        .bind(next.to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(next)
+}
+
+/// How often reloads were asked for: what `serve` compares.
+pub async fn reload_requests(pool: &Pool) -> Result<u64> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE name = ?")
+        .bind(RELOAD_SETTING)
+        .fetch_optional(pool)
+        .await?;
+    Ok(value.and_then(|value| value.parse().ok()).unwrap_or(0))
+}
+
 fn check(key: &str, value: &[u8]) -> std::result::Result<(), Refused> {
     if !valid_key(key) {
         return Err(Refused::InvalidKey);

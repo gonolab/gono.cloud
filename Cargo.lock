@@ -1797,6 +1797,7 @@ dependencies = [
  "gono-server-core",
  "gono-server-dav",
  "gono-server-nextcloud",
+ "gono-server-plugins",
  "gono-server-relay",
  "gono-server-s3",
  "http-body-util",

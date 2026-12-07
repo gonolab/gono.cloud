@@ -78,6 +78,7 @@ async fn fixture_with(files: bool) -> Fixture {
     let base_url = Url::parse(ORIGIN).unwrap();
     let state = AppState {
         db: pool.clone(),
+        plugins: Default::default(),
         auth: Arc::new(Authenticator::new(pool.clone(), limiter.clone())),
         dav,
         uploads,

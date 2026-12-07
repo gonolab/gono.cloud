@@ -14,6 +14,7 @@
 //! - expired WeChat bind tickets and mini program sessions, and subscription messages that
 //!   waited longer than an hour ([`wechat::purge_expired`]), whether or not `[wechat]` is on, and expired pending identities, the signup tokens of the
 //!   mini program among them ([`identities::purge_expired`]);
+//! - expired keys of the plugins' store ([`plugin_store::purge_expired`]);
 //! - expired S3 multipart uploads with their parts, and part directories that belong to no
 //!   upload ([`gono_server_s3::multipart::purge`]), when the S3 API is on;
 //! - the lifecycle rules of S3 buckets ([`gono_server_s3::lifecycle::apply`]), when the S3 API
@@ -40,7 +41,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use gono_server_core::{
     audit::{self, Actor},
     config::SaleConfig,
-    db, devices, direct_downloads, email, identities, login_flows, orders, sales, sign_in_codes,
+    db, devices, direct_downloads, email, identities, login_flows, orders, plugin_store, sales,
+    sign_in_codes,
     storage::DataLayout,
     users, web_sessions, wechat,
 };
@@ -130,6 +132,11 @@ impl Janitor {
             Ok(0) => {}
             Ok(removed) => tracing::debug!(removed, "removed expired pending identities"),
             Err(err) => tracing::warn!(error = %err, "cannot clean up pending identities"),
+        }
+        match plugin_store::purge_expired(&self.db, now).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::debug!(removed, "removed expired keys of plugins"),
+            Err(err) => tracing::warn!(error = %err, "cannot clean up the keys of plugins"),
         }
         self.delete_due_accounts(now).await;
         self.purge_deleted(now).await;

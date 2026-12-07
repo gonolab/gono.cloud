@@ -322,6 +322,17 @@ impl Host {
         {
             return Ok(component.clone());
         }
+        // A component starts with the magic and the version of the component layer; a core
+        // module (wasm32-wasip1, wasm32-unknown-unknown) with that of the core layer.
+        match source.bytes.get(..8) {
+            Some([0, b'a', b's', b'm', _, _, 1, 0]) => {}
+            Some([0, b'a', b's', b'm', 1, 0, 0, 0]) => {
+                return Err(LoadError::Invalid(
+                    "a core WebAssembly module, not a component: build it for wasm32-wasip2".into(),
+                ));
+            }
+            _ => return Err(LoadError::Invalid("not a WebAssembly component".into())),
+        }
         let engine = self.inner.engine.clone();
         let bytes = source.bytes.clone();
         let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
