@@ -591,7 +591,7 @@ texts! {
     redeem_label: "Code", "激活码";
     redeem_placeholder: "XXXXX-XXXXX-XXXXX-XXXXX", "XXXXX-XXXXX-XXXXX-XXXXX";
     redeem_button: "Redeem", "兑换";
-    buy_title: "Buy {}", "购买 {}";
+    buy_title: "Buy {}", "购买{}";
     buy_lead: "A plan adds to the subscription: after the current one ends, if it has not.", "购买的时长加在订阅上：订阅未到期时，从到期时间往后延。";
     buy_plan: "Plan", "时长";
     buy_price: "Price", "价格";
@@ -601,12 +601,14 @@ texts! {
     buy_months_12: "12 months", "12 个月";
     buy_offer_badge: "Launch offer", "首发优惠";
     buy_locked_badge: "Your price", "保留价";
-    buy_offer_note: "Launch offer until {}. A plan this account buys at its offer price keeps that price for the account, for every later purchase of the plan.", "首发优惠截至 {}。本账号以优惠价购买的时长，以后再买同一时长时一直按这个价格。";
+    buy_offer_note: "Launch offer prices until {}, standard prices after that. A plan bought at its offer price keeps that price for the account, for every later purchase of the plan.", "首发优惠价截至 {}，之后按标准价。以首发优惠价买过的时长，以后再买同一时长时一直按首发优惠价。";
     buy_locked_note: "Plans marked “{}” keep the offer price this account paid before.", "标有“{}”的时长，本账号一直按之前的优惠价购买。";
     buy_not_open: "Payment is not open on this server yet. An activation code adds a plan as well.", "本服务器暂未开通在线支付。也可以兑换激活码开通。";
     buy_in_wechat: "To pay, open this page in your browser: tap ··· at the top right, then Open in Browser.", "请在浏览器中打开本页付款：点右上角“···”，选择“在浏览器打开”。";
     buy_redeem: "Redeem a code", "兑换激活码";
     buy_terms: "Terms of sale", "购买条款";
+    buy_sign_in: "Sign in to buy", "登录后购买";
+    buy_standard_price: "Standard price", "标准价";
     product_buy: "Buy or renew", "购买或续费";
     product_ending: "This subscription ends within {} days: renew it, or redeem a code, to keep it.", "这个订阅将在 {} 天内到期：续费或兑换激活码即可延续。";
     notice_code_redeemed: "Code redeemed. The subscription below shows its new end.", "兑换成功。下方订阅已显示新的到期时间。";
@@ -1167,8 +1169,8 @@ texts! {
     mail_replaced_text: "The email address of the account {} at\n{} was changed: this address no longer receives\nits password reset codes. If you did not do this, contact your\nadministrator at once.\n", "账号 {}（{}）\n的邮箱已更换：这个邮箱以后不会再收到它的密码重置验证码。\n如果不是你本人操作，请立即联系管理员。\n";
     mail_identity_subject: "Gono Cloud: a sign-in was linked to your account", "Gono Cloud：有一种登录方式关联到了你的账号";
     mail_identity_text: "Your {} account {} was linked to the account {} at\n{}, because it has this address. It signs in to\nthe account from now on, without two-step verification.\n\nIf this was you, there is nothing to do. If it was not, unbind it on\nthe account page (Ways to sign in), change your password, and secure\nthis mailbox: whoever can read it could do the same.\n", "你的 {} 账号 {} 已关联到 {}（{}）\n上的账号，因为它使用这个邮箱。以后可以用它登录这个账号，\n不需要两步验证。\n\n如果是你本人操作，无需处理。如果不是，请在账户页的\n“登录方式”中解除它，修改密码，并保护好这个邮箱：\n能读这个邮箱的人也能这样做。\n";
-    mail_ending_subject: "{} subscription ends soon", "Gono Cloud：{} 订阅即将到期";
-    mail_ending_text: "Your {} subscription (account {} at {}) ends on\n{}.\n\nTo renew it, or to redeem a code, go to\n{}\n\nIf you renewed already, there is nothing to do.\n", "你的 {} 订阅（账号 {}，{}）将于\n{} 到期。\n\n续费或兑换激活码，请前往\n{}\n\n如果已经续费，无需处理。\n";
+    mail_ending_subject: "{} subscription ends soon", "Gono Cloud：{}订阅即将到期";
+    mail_ending_text: "Your {} subscription (account {} at {}) ends on\n{}.\n\nTo renew it, or to redeem a code, go to\n{}\n\nIf you renewed already, there is nothing to do.\n", "你的{}订阅（账号 {}，{}）将于\n{}到期。\n\n续费或兑换激活码，请前往\n{}\n\n如果已经续费，无需处理。\n";
     mail_removed_subject: "Gono Cloud: your email address was removed", "Gono Cloud：你的邮箱已删除";
     mail_removed_text: "This address was removed from the account {} at\n{}: it no longer receives its password reset\ncodes. If you did not do this, contact your administrator at once.\n", "这个邮箱已从账号 {}（{}）\n中删除，以后不会再收到它的密码重置验证码。\n如果不是你本人操作，请立即联系管理员。\n";
 }

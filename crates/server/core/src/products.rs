@@ -52,7 +52,7 @@ pub const PRODUCTS: &[Product] = &[
         slug: "input-show",
         class: Class::LicenceOnly,
         name: "Input Show",
-        name_zh: "Input Show",
+        name_zh: "方片键鼠通",
     },
     Product {
         slug: "gono-md",

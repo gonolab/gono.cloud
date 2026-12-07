@@ -98,7 +98,8 @@
       return;
     }
     const zh = LANG.startsWith("zh");
-    for (const node of document.querySelectorAll("time[datetime]")) {
+    // `data-zoned`: the text names its own time zone (such as an offer's end) and stays.
+    for (const node of document.querySelectorAll("time[datetime]:not([data-zoned])")) {
       const date = new Date(node.getAttribute("datetime"));
       if (Number.isNaN(date.getTime())) continue;
       node.title = date.toLocaleString(LANG);

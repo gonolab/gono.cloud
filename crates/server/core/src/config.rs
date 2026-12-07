@@ -103,6 +103,20 @@ pub struct Config {
     /// prices. None by default.
     #[serde(default)]
     pub sales: std::collections::BTreeMap<String, SaleConfig>,
+    /// `[pages]`: the product pages, Markdown files of the operator. None by default.
+    #[serde(default)]
+    pub pages: PagesConfig,
+}
+
+/// `[pages]`: the public pages of the products, `/products/<product>` and
+/// `/products/<product>/<page>`, rendered from the Markdown files `dir/<product>/index.md` and
+/// `dir/<product>/<page>.md`. They are read on every request, so a changed file shows at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PagesConfig {
+    /// The directory of the pages, one subdirectory per product; relative to the
+    /// configuration file's directory. Unset: no product pages.
+    pub dir: Option<PathBuf>,
 }
 
 /// `[sales.<product>]`: a licence-only product the account pages sell (`crate::sales`): the
@@ -1565,6 +1579,7 @@ impl Config {
             self.wechat.verify_file.as_mut(),
             self.oauth.google.client_secret_file.as_mut(),
             self.oauth.github.client_secret_file.as_mut(),
+            self.pages.dir.as_mut(),
         ]
         .into_iter()
         .flatten()
@@ -1749,6 +1764,16 @@ impl Config {
         // [sales.<product>]
         for (slug, sale) in &self.sales {
             validate_sale(slug, sale, self.licence.is_some(), &mut reject);
+        }
+
+        // [pages]
+        if self
+            .pages
+            .dir
+            .as_ref()
+            .is_some_and(|dir| dir.as_os_str().is_empty())
+        {
+            reject("pages.dir", "must not be empty".to_owned());
         }
 
         if issues.is_empty() {
@@ -4178,6 +4203,21 @@ mod tests {
         config.files_ui.enabled = true;
         config.server.base_url = Url::parse("http://127.0.0.1:8080").unwrap();
         assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+    }
+
+    #[test]
+    fn product_pages_resolve_against_the_config_directory() {
+        let mut config = parse(&format!("{MINIMAL}\n[pages]\ndir = \"pages\"\n"));
+        config.resolve_relative_paths(Path::new("/etc/gono-cloud"));
+        assert_eq!(
+            config.pages.dir.as_deref(),
+            Some(Path::new("/etc/gono-cloud/pages"))
+        );
+        config.validate().expect("the pages should be valid");
+        assert_eq!(parse(MINIMAL).pages, PagesConfig::default());
+        let empty = parse(&format!("{MINIMAL}\n[pages]\ndir = \"\"\n"));
+        let issues = format!("{:?}", empty.validate().unwrap_err());
+        assert!(issues.contains("pages.dir"), "{issues}");
     }
 
     /// A `[sales.input-show]` table with `extra` lines, after `[licence]`.

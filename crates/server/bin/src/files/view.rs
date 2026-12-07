@@ -61,6 +61,25 @@ pub fn unix(time: SystemTime) -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// `secs` as a date and time `utc_offset` seconds east of UTC, which it names.
+pub fn zoned(lang: Lang, secs: i64, utc_offset: i64) -> String {
+    let (y, mo, d, h, mi, _) = civil(secs + utc_offset);
+    let zone = if utc_offset == 0 {
+        "UTC".to_owned()
+    } else {
+        let sign = if utc_offset < 0 { '-' } else { '+' };
+        let abs = utc_offset.abs();
+        format!("UTC{sign}{:02}:{:02}", abs / 3600, abs % 3600 / 60)
+    };
+    match lang {
+        Lang::En => {
+            let month = MONTHS[(mo - 1) as usize];
+            format!("{month} {d}, {y}, {h:02}:{mi:02} ({zone})")
+        }
+        Lang::Zh => format!("{y}年{mo}月{d}日 {h:02}:{mi:02}（{zone}）"),
+    }
+}
+
 /// A modification time for a list: relative words for today and yesterday, the date alone
 /// for other years. UTC; the script shows it in the browser's time zone. Returns the text and
 /// the ISO 8601 value for `<time datetime>`.

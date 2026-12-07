@@ -55,13 +55,27 @@ async fn the_purchase_page_shows_what_the_account_pays() {
 
     offer_products(&mut f).await;
     let mut browser = Browser::new(&f.state);
-    // Signed out, it signs in first and comes back.
+    // Signed out, it shows the prices, with a button to sign in and come back.
     let page = browser.get("/account/purchase/input-show").await;
-    assert_eq!(page.status, StatusCode::SEE_OTHER);
-    assert_eq!(
-        page.location(),
-        "/login?next=%2Faccount%2Fpurchase%2Finput-show"
-    );
+    assert_eq!(page.status, StatusCode::OK);
+    let text = page.text();
+    for shown in [
+        "Buy Input Show",
+        "Launch offer prices until",
+        // In the sale's time zone, which the script leaves as it is.
+        "data-zoned>",
+        " (UTC)</time>, standard prices after that.",
+        "<b>¥58.80</b> <s class=\"muted\"><span class=\"sr-only\">Standard price </span>¥68.80</s> <span class=\"badge ok\">Launch offer</span>",
+        "href=\"/login?next=%2Faccount%2Fpurchase%2Finput-show\"",
+        "Sign in to buy",
+        "href=\"https://input.show/terms\"",
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    // Neither the account's subscription nor the account tabs.
+    for hidden in ["No subscription", "href=\"/account/products\""] {
+        assert!(!text.contains(hidden), "{hidden} is shown: {text}");
+    }
     browser.sign_in().await;
     let page = browser.get("/account/purchase/input-show").await;
     assert_eq!(page.status, StatusCode::OK);
@@ -69,10 +83,10 @@ async fn the_purchase_page_shows_what_the_account_pays() {
     for shown in [
         "Buy Input Show",
         "No subscription",
-        "Launch offer until",
+        "Launch offer prices until",
         "¥28.80",
-        "<b>¥58.80</b> <s class=\"muted\">¥68.80</s> <span class=\"badge ok\">Launch offer</span>",
-        "<b>¥98.80</b> <s class=\"muted\">¥198.80</s>",
+        "<b>¥58.80</b> <s class=\"muted\"><span class=\"sr-only\">Standard price </span>¥68.80</s> <span class=\"badge ok\">Launch offer</span>",
+        "<b>¥98.80</b> <s class=\"muted\"><span class=\"sr-only\">Standard price </span>¥198.80</s>",
         "12 months",
         "Payment is not open on this server yet",
         "href=\"/account/redeem\"",
@@ -81,7 +95,7 @@ async fn the_purchase_page_shows_what_the_account_pays() {
         assert!(text.contains(shown), "{shown} is missing: {text}");
     }
     // The month has no offer.
-    assert!(!text.contains("<s class=\"muted\">¥28.80</s>"), "{text}");
+    assert!(!text.contains("</span>¥28.80</s>"), "{text}");
     // The products tab links to it.
     let products = browser.get("/account/products").await.text();
     assert!(
@@ -151,7 +165,7 @@ async fn an_account_keeps_the_offer_price_it_paid() {
     let text = browser.get("/account/purchase/input-show").await.text();
     for shown in [
         "Yearly, paid until",
-        "<b>¥98.80</b> <s class=\"muted\">¥198.80</s> <span class=\"badge ok\">Your price</span>",
+        "<b>¥98.80</b> <s class=\"muted\"><span class=\"sr-only\">Standard price </span>¥198.80</s> <span class=\"badge ok\">Your price</span>",
         "Plans marked “Your price” keep the offer price",
         "<b>¥68.80</b>",
     ] {

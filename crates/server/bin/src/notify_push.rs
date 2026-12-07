@@ -511,6 +511,7 @@ mod tests {
             code_sign_in: None,
             code_attempts: Default::default(),
             sales: Default::default(),
+            pages: None,
             licences: None,
         };
         let app = crate::app::router(state.clone());

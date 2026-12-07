@@ -100,6 +100,9 @@ mime_guess = { version = "2.0.5", default-features = false }
 # Global allocator of the musl builds only; see crates/server/bin/src/main.rs.
 mimalloc = { version = "0.1.52", default-features = false }
 pin-project-lite = "0.2.17"
+# The product pages, Markdown files of the operator (`[pages]`): rendered to HTML, raw HTML
+# escaped.
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 # The QR code of two-step verification enrolment, rendered as SVG on the server.
 qrcodegen = "1.8.0"
 rand = "0.10.3"

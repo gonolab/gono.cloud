@@ -1,0 +1,9 @@
+{%- extends "layout.html" -%}
+{%- block title %}{{ body.title }}{% endblock -%}
+{%- block body -%}
+<main class="container site-main" id="main" tabindex="-1">
+<div class="stack">
+{% include "account/purchase_panel.html" %}
+</div>
+</main>
+{%- endblock -%}

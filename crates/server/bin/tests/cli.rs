@@ -1073,6 +1073,7 @@ fn the_licence_key_is_made_once_and_entitlements_are_granted() {
     // Without [licence] there is no key to make.
     assert!(refused(&["licence", "keygen"]).contains("[licence]"));
     assert!(shown(&["config", "check"]).contains("no licences issued"));
+    assert!(shown(&["config", "check"]).contains("no product pages"));
     let mut config = std::fs::read_to_string(instance.config()).unwrap();
     config.push_str("\n[licence]\nkey_id = \"test-1\"\n");
     std::fs::write(instance.config(), config).unwrap();

@@ -144,6 +144,9 @@ pub struct AppState {
     /// The licence-only products the account pages sell, with their prices (`[sales.*]`,
     /// [`crate::files::account::purchase`]). Empty: nothing is sold.
     pub sales: Arc<std::collections::BTreeMap<String, gono_server_core::config::SaleConfig>>,
+    /// The directory of the product pages (`[pages] dir`, [`crate::files::pages`]); `None`:
+    /// no product pages.
+    pub pages: Option<Arc<std::path::PathBuf>>,
 }
 
 impl AppState {
@@ -711,6 +714,7 @@ mod tests {
             restores: Default::default(),
             code_attempts: Default::default(),
             sales: Default::default(),
+            pages: None,
             licences: None,
         };
         Fixture {

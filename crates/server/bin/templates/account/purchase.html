@@ -1,38 +1,6 @@
 {%- extends "account/frame.html" -%}
 {%- block content %}
 <div class="stack">
-  <section class="panel" aria-labelledby="buy-title">
-    <div class="panel-head"><div><h2 id="buy-title">{{ title }}</h2><p class="muted small">{{ chrome.t.buy_lead }}</p></div></div>
-    <div class="panel-body">
-      <dl class="facts"><dt>{{ chrome.t.product_subscription }}</dt><dd>{{ current }}</dd></dl>
-      {%- if let Some(ending) = ending %}
-      <div class="flash warn" role="status">{{ ending }}</div>
-      {%- endif %}
-      {%- if let Some(offer) = offer %}
-      <p class="small">{{ offer.before }}<time datetime="{{ offer.ends_iso }}">{{ offer.ends }}</time>{{ offer.after }}</p>
-      {%- endif %}
-      {%- if let Some(note) = note %}
-      <p class="small">{{ note }}</p>
-      {%- endif %}
-    </div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th></tr></thead>
-      <tbody>
-      {%- for plan in plans %}
-        <tr><td><b>{{ plan.name }}</b><div class="muted small">{{ plan.months }}</div></td>
-          <td><b>{{ plan.price }}</b>{% if let Some(list) = plan.list %} <s class="muted">{{ list }}</s>{% endif %}{% if let Some(badge) = plan.badge %} <span class="badge ok">{{ badge }}</span>{% endif %}</td>
-          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td></tr>
-      {%- endfor %}
-      </tbody>
-    </table></div>
-    <div class="panel-body sep">
-      {%- if in_wechat %}
-      <div class="flash warn" role="status">{{ chrome.t.buy_in_wechat }}</div>
-      {%- else %}
-      <div class="flash warn" role="status">{{ chrome.t.buy_not_open }}</div>
-      {%- endif %}
-      <p class="actions"><a class="btn" href="/account/redeem">{{ chrome.t.buy_redeem }}</a>{% if let Some(terms) = terms_url %} <a class="btn link" href="{{ terms }}" rel="noopener noreferrer" target="_blank">{{ chrome.t.buy_terms }}</a>{% endif %}</p>
-    </div>
-  </section>
+{% include "account/purchase_panel.html" %}
 </div>
 {%- endblock %}

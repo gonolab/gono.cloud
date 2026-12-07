@@ -1,0 +1,9 @@
+{%- extends "layout.html" -%}
+{%- block title %}{{ title }}{% endblock -%}
+{%- block body -%}
+<main class="container site-main" id="main" tabindex="-1">
+<article class="panel"><div class="panel-body prose">
+{{ body|safe }}
+</div></article>
+</main>
+{%- endblock -%}

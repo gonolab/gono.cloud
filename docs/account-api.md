@@ -441,11 +441,11 @@ offer, lower prices for plans bought between two times.
   link to the purchase page. A grant moves the end; the new end is told in its turn.
 
 The products open these pages in the browser. Each signs the visitor in first if need be and
-comes back to the page:
+comes back to the page, except the purchase page, which shows its prices to anyone:
 
 | Page | What it is |
 |---|---|
-| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer or the account's own price) and until when the subscription is paid if the plan is bought now. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. |
+| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer or the account's own price) and until when the subscription is paid if the plan is bought now. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. |
 | `/account/redeem` | The redeem form (4), the first panel of `/account/products`. |
 | `continue` on the consent page | `/login/v2/flow/<login token>?continue=<path>`, the page a device's sign-in opens (`docs/connect-protocol.md` 4.2): once the user grants the device, the browser goes on to `<path>` instead of the page that says access was granted, so that 升级到 Pro on a device that is not signed in signs it in and opens the purchase page in one trip. Only a local path is taken: one leading `/`, not `//`, no `\`, no control characters, at most 1024 bytes, checked after decoding; anything else is ignored. The sign-in form, third-party sign-in, two-step verification and its enrolment come back to the page with it; `deny` and refusals show the usual pages. The device polls for its token as usual. |
 

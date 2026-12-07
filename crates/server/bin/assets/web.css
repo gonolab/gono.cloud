@@ -633,6 +633,22 @@ legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 500; }
 .mount-head { margin-bottom: 4px; color: var(--text-muted); font-size: 12px; font-weight: 600; }
 .inline-form { display: flex; gap: 8px; }
 .inline-form input { flex: 1; min-inline-size: 0; }
+/* Product pages and the purchase page's own part: the operator's Markdown (`[pages]`). */
+.prose { line-height: 1.65; }
+.prose h1 { margin: 0 0 12px; }
+.prose h2 { margin: 24px 0 8px; font-size: 1.125rem; }
+.prose h3 { margin: 18px 0 6px; font-size: 1rem; font-weight: 600; }
+.prose ul,
+.prose ol { margin: 0 0 12px; padding-inline-start: 1.4em; }
+.prose li + li { margin-top: 4px; }
+.prose table { display: block; overflow-x: auto; inline-size: max-content; max-inline-size: 100%; margin: 0 0 16px; }
+.prose th,
+.prose td { padding: 8px 12px; }
+.prose del { color: var(--text-muted); }
+.prose hr { margin: 20px 0; border: 0; border-block-start: 1px solid var(--line); }
+.prose blockquote { margin: 0 0 12px; padding-inline-start: 12px; border-inline-start: 3px solid var(--line); color: var(--text-muted); }
+.prose > :last-child { margin-bottom: 0; }
+
 /* S3 buckets and access keys on the account page. */
 .panel-body.sep { border-block-start: 1px solid var(--line); }
 .panel-body h3 { margin: 0 0 4px; font-size: 0.9375rem; font-weight: 600; }

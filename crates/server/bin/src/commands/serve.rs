@@ -456,6 +456,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         restores: Default::default(),
         code_attempts: Default::default(),
         sales: Arc::new(config.sales.clone()),
+        pages: config.pages.dir.clone().map(Arc::new),
         licences,
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));

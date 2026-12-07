@@ -1,0 +1,40 @@
+  <section class="panel" aria-labelledby="buy-title">
+    <div class="panel-head"><div><h2 id="buy-title">{{ body.title }}</h2><p class="muted small">{{ chrome.t.buy_lead }}</p></div></div>
+    <div class="panel-body">
+      {%- if let Some(current) = body.current %}
+      <dl class="facts"><dt>{{ chrome.t.product_subscription }}</dt><dd>{{ current }}</dd></dl>
+      {%- endif %}
+      {%- if let Some(ending) = body.ending %}
+      <div class="flash warn" role="status">{{ ending }}</div>
+      {%- endif %}
+      {%- if let Some(offer) = body.offer %}
+      <p class="small">{{ offer.before }}<time datetime="{{ offer.ends_iso }}" data-zoned>{{ offer.ends }}</time>{{ offer.after }}</p>
+      {%- endif %}
+      {%- if let Some(note) = body.note %}
+      <p class="small">{{ note }}</p>
+      {%- endif %}
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th></tr></thead>
+      <tbody>
+      {%- for plan in body.plans %}
+        <tr><td><b>{{ plan.name }}</b><div class="muted small">{{ plan.months }}</div></td>
+          <td><b>{{ plan.price }}</b>{% if let Some(list) = plan.list %} <s class="muted"><span class="sr-only">{{ chrome.t.buy_standard_price }} </span>{{ list }}</s>{% endif %}{% if let Some(badge) = plan.badge %} <span class="badge ok">{{ badge }}</span>{% endif %}</td>
+          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    <div class="panel-body sep">
+      {%- if body.in_wechat %}
+      <div class="flash warn" role="status">{{ chrome.t.buy_in_wechat }}</div>
+      {%- else %}
+      <div class="flash warn" role="status">{{ chrome.t.buy_not_open }}</div>
+      {%- endif %}
+      <p class="actions">{% if let Some(sign_in) = body.sign_in %}<a class="btn primary" href="{{ sign_in }}">{{ chrome.t.buy_sign_in }}</a> {% endif %}<a class="btn" href="/account/redeem">{{ chrome.t.buy_redeem }}</a>{% if let Some(terms) = body.terms_url %} <a class="btn link" href="{{ terms }}" rel="noopener noreferrer" target="_blank">{{ chrome.t.buy_terms }}</a>{% endif %}</p>
+    </div>
+    {%- if let Some(part) = body.part %}
+    <div class="panel-body sep prose">
+{{ part|safe }}
+    </div>
+    {%- endif %}
+  </section>

@@ -115,6 +115,13 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
             .as_ref()
             .map_or_else(|| "(none)".to_owned(), ToString::to_string),
     ));
+    settings.push((
+        "pages.dir",
+        config.pages.dir.as_ref().map_or_else(
+            || "(none: no product pages)".to_owned(),
+            |dir| dir.display().to_string(),
+        ),
+    ));
     settings.push(("sign_in.email_code", config.sign_in.email_code.to_string()));
     settings.push((
         "sign_in.email_signup",

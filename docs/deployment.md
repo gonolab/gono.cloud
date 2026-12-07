@@ -1207,16 +1207,59 @@ sudo systemctl restart gono-cloud
 
   An account that pays a plan below its list price keeps that price for the plan for good, after
   a lapse too ([account-api.md](account-api.md) 8); the page marks such a price as the
-  account's. `gono-cloud config check` shows what is sold, times in UTC. Only licence-only
+  account's. Anyone may see the prices: signed out, the page shows what everyone pays now, with
+  a button that signs in and comes back. The offer's end is given in the sale's `utc_offset`.
+  `gono-cloud config check` shows what is sold, times in UTC. Only licence-only
   products are sold, and only with `[licence]`. Payment channels come with later releases:
   until one is configured, the page says that payment is not open and links to the redeem form.
-  `/account/redeem` leads to that form too.
+  `/account/redeem` leads to that form too. A product page part, `_purchase.md` (see
+  [Product pages](#product-pages)), adds text of the operator's to the purchase page, such as
+  the refund rules.
 - **Renewal reminders.** Five days before a subscription to a product on sale ends, its
   account is told once per end: the products tab and the purchase page say so, and the server
   mails the account's address (in Chinese and English, the end given in the sale's
   `utc_offset`, with the link to the purchase page). The mail needs `[smtp]` and is sent by the
   background cleanup, at most 100 messages every ten minutes; a message that cannot be sent is
   tried again ten minutes later. Accounts without an address are told on their pages only.
+
+## Product pages
+
+`[pages]` serves public pages of the products the server knows, written by the operator as
+Markdown files: what a product's buyers read on the server's own domain, such as its home, its
+plans, how to cancel a renewal, customer service and the subscription terms. Payment providers
+ask to see such pages on the domain that takes the payments.
+
+```toml
+[pages]
+dir = "pages"                  # relative to this file: /etc/gono-cloud/pages
+```
+
+```text
+/etc/gono-cloud/pages/
+  input-show/
+    index.md                   # /products/input-show
+    pro.md                     # /products/input-show/pro
+    cancel.md                  # /products/input-show/cancel
+    cancel.en.md               # the same for a visitor who reads English
+    _purchase.md               # shown on /account/purchase/input-show
+```
+
+- **Addresses.** `<product>/index.md` is `/products/<product>`, `<product>/<page>.md` is
+  `/products/<product>/<page>`. A page name is `a-z`, `0-9` and `-`, at most 64 characters,
+  not starting with `-`. A folder of a product the server does not know is not served.
+- **Languages.** `<page>.zh.md` or `<page>.en.md` is taken for a visitor of that language (the
+  language of the other pages), then `<page>.md`.
+- **Parts.** A file whose name starts with `_` is no page of its own. `_purchase.md` is shown at
+  the bottom of the product's purchase page, signed in or out.
+- **Markdown** (CommonMark) with tables and strikethrough. The first level-1 heading is the
+  page's title. Raw HTML is shown as text, and links go only to `https`, `http`, `mailto` and
+  paths of this server; images come only from this server. A page cannot carry scripts, styles
+  or forms.
+- **Changes** show at once: the files are read on every request, no restart. A file larger than
+  256 KiB, or a missing one, answers `404`. Keep the folder readable by the service user and
+  writable only by root, like the configuration.
+- The pages are part of the web UI and need `[files_ui]` on. Anyone may read them; a signed-in
+  visitor keeps the menu of their account. `gono-cloud config check` shows the folder.
 
 ## Logs
 

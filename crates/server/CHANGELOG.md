@@ -31,7 +31,17 @@ compatible within a major version: released clients keep working with newer serv
   tab and the purchase page say so, and the account's address gets one message per end, in
   Chinese and English, with the link to the purchase page. `utc_offset` in `[sales.<product>]`
   sets the time zone of the message.
+- Product pages (`[pages]`): public pages of the products the server knows, such as
+  `/products/input-show` and `/products/input-show/cancel`, written by the operator as Markdown
+  files and read on every request. Raw HTML is shown as text and links go only to web, mail and
+  local addresses. `_purchase.md` adds the operator's text to the purchase page.
+- The purchase page shows its prices to visitors who are not signed in, with a button that
+  signs in and comes back; the end of the launch offer is given in the sale's time zone.
 - Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
+
+### Changed
+
+- Input Show is called 方片键鼠通 in Chinese pages, mail and the mini program.
 
 ## [3.3.0] - 2026-12-07
 

@@ -37,6 +37,7 @@
 
 pub mod account;
 mod ops;
+pub(crate) mod pages;
 mod upload;
 pub(crate) mod view;
 mod zip;
@@ -170,6 +171,11 @@ pub fn routes() -> Router<AppState> {
             get(account::purchase::page),
         )
         .route(&format!("{ACCOUNT}/redeem"), get(account::purchase::redeem))
+        .route(&format!("{}/{{product}}", pages::PREFIX), get(pages::home))
+        .route(
+            &format!("{}/{{product}}/{{page}}", pages::PREFIX),
+            get(pages::page),
+        )
         .route(
             &format!("{ACCOUNT}/display-name"),
             post(account::set_display_name),
