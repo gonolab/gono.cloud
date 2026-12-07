@@ -170,8 +170,8 @@ interface crypto {
 
     hmac-sha256: func(key: secret, data: list<u8>) -> result<list<u8>, error>;
 
-    /// Signs `data` with the private key named `key` (a PEM file: PKCS#8, or PKCS#1 for RSA,
-    /// or SEC1 for P-256).
+    /// Signs `data` with the private key named `key` (a PEM file: PKCS#8 for RSA, P-256 and
+    /// Ed25519, or PKCS#1 for RSA; `openssl pkcs8 -topk8 -nocrypt` converts a SEC1 EC key).
     sign: func(key: string, algorithm: signature-algorithm, data: list<u8>) -> result<list<u8>, error>;
 
     /// Whether `signature` is a valid signature of `data` by `key`.

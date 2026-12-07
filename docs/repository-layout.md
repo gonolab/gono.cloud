@@ -22,6 +22,12 @@ other's way.
 │   │                       configuration, gono-account's registration with iroh's key, the
 │   │                       control channel client, iroh's address lookup through it). Not in
 │   │                       default-members
+│   ├── plugin-sdk/         gono-plugin-sdk: the Rust SDK of plugins (bindings of wit/, the
+│   │                       export macros, the imports as functions); docs/plugins.md
+│   ├── plugins/            Plugins, which the server's build compiles for wasm32-wasip2
+│   │                       (crates/server/plugins/build.rs) and embeds as `builtin:<name>`
+│   │                       when their manifest says so: test-plugin (`builtin:test`, which
+│   │                       the host's tests drive) and example-product (a file)
 │   ├── protocol/           gono-protocol: wire types shared by server and clients (today the
 │   │                       connect protocol of docs/connect-protocol.md). Its default feature
 │   │                       `iroh` checks device keys and signs and opens statements with
@@ -39,10 +45,15 @@ other's way.
 │       │                   Login Flow v2 documents, notify_push hub
 │       ├── connect/        gono-server-connect: the device directory and the control channel of
 │       │                   remote access (registration, presence, addresses, pairing, revocation)
+│       ├── plugins/        gono-server-plugins: the plugin host (wasmtime, the imports, their
+│       │                   limits, fixtures); its feature `runtime`, which the binary's
+│       │                   feature `plugins` turns on, carries wasmtime
 │       ├── relay/          gono-server-relay: the iroh relay through which devices reach each
-│                           other, with its admission and counters
+│       │                   other, with its admission and counters
 │       └── s3/             gono-server-s3: the S3-compatible API on s3s (buckets are folders of
 │                           the users' trees; access keys, ACLs, multipart uploads)
+├── wit/                    The WIT package gono:commerce of plugins (worlds `product` and
+│                           `payment`)
 ├── packaging/
 │   └── server/             Release archive contents (systemd unit, README), the
 │                           install script, the packing script and the install test

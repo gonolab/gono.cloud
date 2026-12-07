@@ -34,6 +34,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+          rustup target add wasm32-wasip2  # the builtin plugins (crates/plugins)
 
       - name: Cache
         uses: Swatinem/rust-cache@v2
@@ -99,6 +100,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add wasm32-wasip2  # the builtin plugins (crates/plugins)
 
       - name: Cache
         uses: Swatinem/rust-cache@v2
@@ -131,6 +133,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add wasm32-wasip2  # the builtin plugins (crates/plugins)
 
       - name: Install litmus and nextcloudcmd
         run: |
@@ -176,6 +179,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add wasm32-wasip2  # the builtin plugins (crates/plugins)
 
       - name: Install Go
         uses: actions/setup-go@v6
@@ -256,6 +260,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add wasm32-wasip2  # the builtin plugins (crates/plugins)
           rustup target add "$(uname -m)-unknown-linux-musl"
 
       - name: Install zig and cargo-zigbuild
@@ -308,6 +313,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add wasm32-wasip2  # the builtin plugins (crates/plugins)
           rustup target add "$(uname -m)-unknown-linux-musl"
 
       - name: Install zig and cargo-zigbuild

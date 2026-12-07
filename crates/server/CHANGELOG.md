@@ -40,6 +40,24 @@ compatible within a major version: released clients keep working with newer serv
   signs in and comes back; the end of the launch offer is given in the sale's time zone
   (北京时间 in Chinese for UTC+08:00), and the offer note names the periods it covers.
 - Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
+- **Plugins** (`docs/plugins.md`): WebAssembly components of the WIT package
+  `gono:commerce@1.0.0` (`wit/`), a world `payment` for payment channels and a world `product`
+  for the hooks of a product, run by wasmtime in a sandbox: 5 seconds a call (30 with HTTP),
+  64 MiB of memory, no files, sockets or environment; a call that traps fails alone. Their
+  imports give them the log, the time, random bytes, HTTPS to the hosts the operator allowed,
+  signatures and encryption with keys the server holds and they only name, a key-value store
+  of their own, and for product plugins the product's accounts and entitlements. The SDK
+  `gono-plugin-sdk` writes them in Rust. The engine calls them in a later release.
+- Payment channels in the configuration (`[payments.<id>]`): the plugin (`builtin:<name>`, or
+  a file pinned by `plugin_sha256`), its currencies, `http_hosts`, settings, key files and
+  store product ids. `serve` loads them at start and `config check` lists them.
+- `gono-cloud plugin check <file|builtin:name>` shows a component's world, version, exports,
+  imports and SHA-256; `plugin test <plugin> <fixture>` calls it with recorded inputs and HTTP
+  exchanges; `plugin reload` (or SIGHUP) makes the running server load the plugins again, all
+  at once or not at all.
+- The Cargo feature `plugins`, on by default, carries the WebAssembly runtime; building the
+  server needs `rustup target add wasm32-wasip2` for the plugins it embeds.
+- Migration 15: the table `plugin_store` (the plugins' key-value store).
 
 ### Changed
 
