@@ -3,7 +3,7 @@
 - Status: draft for review. This is Phase 0 of `plan/remote-connect-iroh.md`.
 - Covers: [connect-protocol.md](connect-protocol.md), the control protocol (version 1). Section
   numbers in the form "protocol 8.5" point into it.
-- Reviewers: gono-cloud, and Input Show NE.
+- Reviewers: gono-cloud, and a product team's network engineers (NE).
 
 This document lists what remote connectivity has to protect, from whom, and what each
 adversary can and cannot do under the protocol. The rules it depends on are collected as
@@ -18,18 +18,18 @@ listed in section 8.
 - gono-cloud's control plane: registration, directory, control channel, pairing, revocation,
   audit and two-step verification;
 - its embedded iroh relay;
-- the device side of these as `gono-connect` and Input Show implement it, in stage 1: remote
-  access on a second endpoint on iroh, with the LAN still on quinn.
+- the device side of these as `gono-connect` and the products that use it implement it, in
+  stage 1: remote access on a second endpoint on iroh, with the LAN still on quinn.
 
 **Taken as given:**
 - **TLS 1.3 and the iroh handshakes** work as specified. Dialing by key fails on any other
   key, and the relay handshake proves the client's key.
-- **Input Show's pairing protocol** (version 2: commit-then-reveal, with the code bound to the
+- **The product's pairing protocol** (version 2: commit-then-reveal, with the code bound to the
   TLS session's exporter) gives a man in the middle one chance in 10^6 per attempt.
 - **Devices that are not compromised** do what this document requires of them.
 
 **Not covered:**
-- Input Show's LAN threat model, except where remote access changes it (5.3);
+- the product's LAN threat model, except where remote access changes it (5.3);
 - WebDAV and the files of an account;
 - screen viewing and port forwarding, which come later;
 - the security of the operating systems.
@@ -133,7 +133,7 @@ protocol 1.1).
 
 **Mitigations:**
 - end-to-end TLS (G2), and dialing by key (C2);
-- held keys are released by Input Show's switching heartbeat (500 ms, released after 2 s of
+- held keys are released by the product's switching heartbeat (500 ms, released after 2 s of
   silence), so dropped or delayed traffic cannot leave a key pressed down;
 - relay frames' source labels are used only for routing and to ignore strangers before the
   handshake (C8), never for identity (C2). A false label gets a stranger past that filter, not
@@ -212,7 +212,7 @@ and turns malicious.
 
 ### 5.3 A malicious device on the LAN
 
-Stage 1 leaves the LAN path on quinn with Input Show's existing protections: TLS with raw public
+Stage 1 leaves the LAN path on quinn with the product's existing protections: TLS with raw public
 keys, "accept, then check", and unknown keys limited to pairing. Remote access adds no LAN
 listener.
 
@@ -234,11 +234,11 @@ listener.
   account, such as a colleague's computer, is a direct pairing. Through an honest server it
   cannot vouch for anyone, because the server accepts approvals only from devices of the
   account (protocol 8.6). Through a compromised server it can (5.8).
-- **mDNS reveals endpoint IDs.** The full device ID is in the TXT record (`_inputshow._udp`),
-  so anyone who has shared a LAN with a device knows its endpoint ID. That is why endpoint IDs
-  are treated as public (5.6).
+- **mDNS reveals endpoint IDs.** The full device ID is in the product's mDNS TXT record, so
+  anyone who has shared a LAN with a device knows its endpoint ID. That is why endpoint IDs are
+  treated as public (5.6).
 
-**Remaining:** prompt spam, limited by Input Show's rate limits; LAN metadata.
+**Remaining:** prompt spam, limited by the product's rate limits; LAN metadata.
 
 ### 5.4 A leaked device key
 
@@ -355,8 +355,8 @@ does first:
 - **The device's addresses.** iroh registers the connection before the application can close
   it, and registering sends the peer every direct address of the device (`ADD_ADDRESS`): its
   interface addresses, global IPv6 ones included, and with QUIC address discovery on the relay
-  its public IPv4 address and port. Input Show measured that a stranger dialing through the
-  relay got them on about half of its first connections, in the 1 to 3 ms before the close.
+  its public IPv4 address and port. A product team measured that a stranger dialing through
+  the relay got them on about half of its first connections, in the 1 to 3 ms before the close.
 - **Probes to addresses the peer picks.** noq acts on the peer's NAT-traversal frames
   (`REACH_OUT`) as soon as the handshake completes: the peer can name up to 32 addresses per
   round, loopback and the LAN included, and the device sends each a small probe (55 bytes of
@@ -496,7 +496,7 @@ account page, and revocation.
    This lasts until the peer reconnects to gono-cloud. During an outage of gono-cloud it lasts
    until the outage ends. C14 bounds it: a device refuses remote sessions when its last
    `welcome` is older than 24 hours. That turns a long outage into a loss of remote access, but
-   not of LAN use, and Input Show decides it (protocol 16).
+   not of LAN use, and the product decides it (protocol 16).
 2. **A compromised server that withholds the revocation.** Peers never hear of it. What helps:
    - the per-device revocation status on the account page (S13), which an honest server shows
      truthfully;
@@ -537,14 +537,14 @@ These are the rules the analysis depends on. V9, the security review, checks eac
 | S13 | Each device's application of each revocation is shown on the account page | 9.3 |
 | S14 | One control connection per device: a replaced or dropped connection answers no further request. Repeated replacement from different addresses is recorded | 5.1 |
 
-### 7.2 Devices (`gono-connect`, Input Show)
+### 7.2 Devices (`gono-connect`, products)
 
 | # | Requirement | Protocol |
 |---|---|---|
 | C1 | The trust list is local. The server's directory is never a source of trust | 1.1, 8 |
 | C2 | Peers are dialed by key. Keys come from the trust list or from a verified approval, never from the directory alone. Addresses and relay source labels are never identity | 1.1, 8.4 |
 | C3 | Every statement is verified strictly, with all checks of protocol 8.5. Vouching goes one level deep. Consumed approvals are remembered until they expire, so none is applied twice | 2.3, 8.5 |
-| C4 | Remote pairing uses Input Show's pairing protocol (version 2, bound to the TLS exporter), with a user step on both sides: the code typed on the approver, and a confirmation on the new device before it stores anything | 8.2 |
+| C4 | Remote pairing uses the product's pairing protocol (version 2, bound to the TLS exporter), with a user step on both sides: the code typed on the approver, and a confirmation on the new device before it stores anything | 8.2 |
 | C5 | On a revocation: add the key to the revoked set, close sessions, remove the entry (LAN pairings included), list the entries it vouched for and offer to remove them, and report `revocations.applied` | 9.3 |
 | C6 | On `4003`: stop using the credentials and never register the key again. On `503` or `1011`: never treat it as signed out | 5.1, 5.4, 9.3 |
 | C7 | Nothing is granted because of `incoming`, presence, or any claim the server makes; revocation is the only thing taken on the server's word | 7.2 |
@@ -553,7 +553,7 @@ These are the rules the analysis depends on. V9, the security review, checks eac
 | C10 | Every device added by an approval is announced on the device that accepted it, naming the approver. A setting turns acceptance of vouched devices off | 8.5 |
 | C11 | Only remote sessions are reported; LAN sessions never are | 12.2 |
 | C12 | Logged events are processed in order, and the cursor is stored only after acting on them | 5.6 |
-| C13 | The device key and the app password are kept in the operating system's protected storage where it has one: Keychain; DPAPI, or TPM-backed storage, on Windows; a key wrapped by the Android Keystore; HUKS on HarmonyOS. Otherwise a file with mode 0600, as Input Show does today. This protects the key at rest only: iroh needs the secret key in process memory to sign TLS handshakes, so the protected storage wraps the stored seed and cannot keep the key in hardware | — |
+| C13 | The device key and the app password are kept in the operating system's protected storage where it has one: Keychain; DPAPI, or TPM-backed storage, on Windows; a key wrapped by the Android Keystore; HUKS on HarmonyOS. Otherwise a file with mode 0600, as the product does today. This protects the key at rest only: iroh needs the secret key in process memory to sign TLS handshakes, so the protected storage wraps the stored seed and cannot keep the key in hardware | — |
 | C14 | (SHOULD) Remote sessions are refused when the last `welcome` is older than 24 hours (configurable). LAN use is unaffected. `gono-connect` tells when the server was last heard from (`ControlChannel::last_heard`) | 16 |
 | C15 | The iroh endpoint is configured as in plan 3.5, with exactly the discovery document's `relay_url` | 3 |
 | C16 | Every signature made with the device key outside TLS and iroh uses a context of protocol 2.3. No data from the server is ever signed as it is | 2.3 |
@@ -581,18 +581,18 @@ These are the rules the analysis depends on. V9, the security review, checks eac
 
 ## 9. Review
 
-The two projects review this document together with the protocol. In particular, Input Show NE
-reviews:
-- C4, C8, C9, C10 and C13 against `inputshow-net`, `inputshow-config` and the platform lanes;
+The two projects review this document together with the protocol. In particular, the product
+team's NE reviews:
+- C4, C8, C9, C10 and C13 against the product's network and configuration crates and the
+  platform lanes;
 - the trust-list fields of protocol 8.1;
 - the default of the setting that turns acceptance of vouched devices off;
 - whether to adopt C14.
 
 The review is done when both projects have signed it off (plan 4.1).
 
-**Input Show NE's review (2026-11-16)** of this document, the protocol and their
-implementation at gono.cloud `4831c3a` (Input Show `docs/notes/NE-汇报-connect-protocol-review.md`)
-found the design sound and three MUST items, two of them here:
+**The NE review (2026-11-16)** of this document, the protocol and their implementation at
+gono.cloud `4831c3a` found the design sound and three MUST items, two of them here:
 - remote pairing authenticated only the new device to the approver: the new device now asks
   its user too (protocol 8.2 step 3, C4, 5.2);
 - a replayed approval re-added devices the user had removed: devices now remember consumed
@@ -607,9 +607,9 @@ access" next to revocation on the account page (protocol 9.4), per-source handsh
 NAT-traversal frames from strangers (5.6), C13's limit, revoked keys kept after their account
 is deleted, and the retired usernames of deleted accounts that registered devices (protocol
 9.1). The answers to the questions above:
-C4, C8, C9, C10 and C13 fit `inputshow-net`; the trust list gains `remote` and the consumed
-approvals; acceptance of vouched devices is **on** by default, because only `remote` entries
-can vouch; Input Show adopts C14 for incoming remote sessions.
+C4, C8, C9, C10 and C13 fit the product's network crate; the trust list gains `remote` and the
+consumed approvals; acceptance of vouched devices is **on** by default, because only `remote`
+entries can vouch; the product adopts C14 for incoming remote sessions.
 
 **Review of the implementation (November 2026).** Before the first deployment, the server side
 (parts 2b and 2c) and `gono-connect` were reviewed against this document, area by area:
@@ -629,7 +629,7 @@ The findings were fixed together with the review; the main ones:
 
 This covers our own code, not iroh and noq, which V9 of the plan reviews.
 
-**Input Show's privacy test V-4 (November 2026)** found that a stranger who completes a
+**A product team's privacy test V-4 (November 2026)** found that a stranger who completes a
 handshake gets the device's addresses and its probes before the remote endpoint can close the
 connection (5.6), which broke G5 for anyone on the relay who knows a device's ID. Relayed
 attempts from keys the product does not know are now ignored before the handshake (C8). The
