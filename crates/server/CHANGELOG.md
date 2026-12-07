@@ -10,6 +10,18 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-07
+
+Products of their own and licences: Input Show joins as a licence-only product whose devices
+sign in to an account to hold a licence the server signs, with entitlements and seats that
+administrators grant; every server with an HTTPS origin registers devices, with or without the
+relay; the WeChat mini program gets subscription messages; and a deleted account leaves what
+the law asks to keep (its audit records for 180 days, its orders for three years) while its
+files are erased after `storage.deleted_retention_days`. Migrations 2 to 5 apply when the
+server starts, and a 3.0.0 server cannot start on the migrated database: **back up a MySQL
+database with `mysqldump` before upgrading**, since the install script copies only SQLite
+databases.
+
 **Desk Show devices move from the product `input-show` to `desk-show`** (migration 3, applied
 when the server starts). `input-show` now names Input Show, a licence-only product without
 remote access. Desk Show builds must send `desk-show` before they sign in to this release: a
@@ -699,7 +711,8 @@ their tags stay as they are.
 - Documentation: deployment (`docs/deployment.md`), reverse proxies (`docs/reverse-proxy.md`),
   v1 scope and the mobile test checklist.
 
-[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.0.0...HEAD
+[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.1.0...HEAD
+[3.1.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.0.0...server-v3.1.0
 [3.0.0]: https://github.com/gonolab/gono.cloud/compare/server-v2.0.2...server-v3.0.0
 [2.0.2]: https://github.com/gonolab/gono.cloud/compare/server-v2.0.0...server-v2.0.2
 [2.0.0]: https://github.com/gonolab/gono.cloud/compare/server-v1.2.0...server-v2.0.0

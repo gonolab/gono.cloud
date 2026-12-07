@@ -30,7 +30,7 @@ sudo sh cloud.server.sh --base-url https://cloud.example.com
 ```
 
 To install a particular release, take its script instead
-(`https://github.com/gonolab/gono.cloud/releases/download/server-v3.0.0/cloud.server.sh`) or
+(`https://github.com/gonolab/gono.cloud/releases/download/server-v3.1.0/cloud.server.sh`) or
 pass `--version`. Release 1.0.0 also carries the same script under its original name,
 `install.sh`.
 
@@ -72,7 +72,7 @@ hand, and that they were built by this repository's release workflow:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify gono-cloud-3.0.0-x86_64-unknown-linux-musl.tar.gz --repo gonolab/gono.cloud
+gh attestation verify gono-cloud-3.1.0-x86_64-unknown-linux-musl.tar.gz --repo gonolab/gono.cloud
 ```
 
 ### Paths
@@ -97,8 +97,8 @@ users.
 The release archive contains everything the script uses. On Linux:
 
 ```sh
-tar -xzf gono-cloud-3.0.0-x86_64-unknown-linux-musl.tar.gz
-cd gono-cloud-3.0.0-x86_64-unknown-linux-musl
+tar -xzf gono-cloud-3.1.0-x86_64-unknown-linux-musl.tar.gz
+cd gono-cloud-3.1.0-x86_64-unknown-linux-musl
 
 sudo useradd --system --user-group --home-dir /var/lib/gono-cloud --no-create-home \
   --shell /usr/sbin/nologin gono-cloud
@@ -1154,6 +1154,10 @@ and the service file and starts the service again. The server applies database m
 it starts. The configuration and the files are not touched, and old backups are never deleted:
 remove them yourself once the new version runs well.
 
+The script copies only a SQLite database. **Back up a MySQL database with `mysqldump` before
+the upgrade** ([The database](#the-database) under Backup and restore): once the new version
+has migrated it, the dump is the only way back.
+
 Downgrading is not supported once a newer version has migrated the database: an older server
 refuses to start on it. To go back, install the older release without starting it, restore the
 database from the backup taken before the upgrade (see [Restoring](#restoring)), and start the
@@ -1161,7 +1165,7 @@ service:
 
 ```sh
 sudo sh cloud.server.sh --version 3.0.0 --no-start   # the cloud.server.sh of any release
-# restore /var/lib/gono-cloud/backups/<time>-3.0.0/gono-cloud.db as described below
+# restore /var/lib/gono-cloud/backups/<time>-3.0.0/gono-cloud.db, or the MySQL dump, as described below
 sudo systemctl start gono-cloud
 ```
 
