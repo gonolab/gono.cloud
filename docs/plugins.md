@@ -77,14 +77,14 @@ webhook = "keys/example-app/webhook.key"
 | Field | |
 | --- | --- |
 | `plugin` | `builtin:<name>`, or the path of a `.wasm` file (relative to the configuration file). |
-| `plugin_sha256` | Required for a file, refused for a builtin: the file's SHA-256 in hex. A file whose hash differs is not loaded, so replacing it takes a change of the configuration too. |
+| `plugin_sha256` | Required for a file, refused for a builtin: the file's SHA-256 in hex. A file whose hash differs is not loaded, so replacing it takes a change of the configuration too. A built-in plugin is not pinned (kept as built): it is part of the binary, so checking the binary's release checks it, and upgrading the server upgrades it. |
 | `currencies` | The ISO 4217 codes the channel charges. |
 | `http_hosts` | The only hosts the plugin may send requests to: `host`, or `host:port` for a port other than 443. Empty: no requests. |
 | `settings` | A table handed to the plugin as JSON (`context.settings`). No secrets: anyone who can read the log of `config check` sees them. |
-| `keys` | Key files by name, relative to the configuration file. The server reads them; the plugin passes the name to `crypto` and never sees the bytes. Keep them `0600` or `0640`: the server warns about files every user can read. |
+| `keys` | Key files by name, relative to the configuration file. The server reads them; the plugin passes the name to `crypto` and never sees the bytes. Keep them `0600` or `0640`: the server warns about files every user can read, and not about files its group may read, since `0640` owned by root with the service's group is the documented setup (kept as built). |
 | `skus` | Store channels: each store product id and the product and plan it buys. |
 | `wechat` | `true` lets the plugin use the `wechat` import (the mini program's virtual payment); needs `[wechat]`. |
-| `allow_grant` | Products: `true` lets the plugin grant, set seats and revoke through `commerce`. Default `false`. |
+| `allow_grant` | Products: `true` lets the plugin grant, set seats and revoke through `commerce`. Default `false`. A `redeem-foreign` answer grants without it ([Product plugins in the engine](#product-plugins-in-the-engine)). |
 
 A product's `plugin`, `plugin_sha256`, `allow_grant`, `http_hosts`, `keys` and `settings` are
 the same fields in `[products.<slug>]`; `allow_grant`, `http_hosts`, `keys` and `settings`
@@ -514,9 +514,11 @@ change its grant as `adjust-grant` may, which is asked after it. **`redeem-forei
 for text that is no code of the engine: the plugin of the device's product when an app
 redeems, otherwise each plugin that exports it in the order of the product slugs, until one
 answers. Its grant must be a plan of its own product; the engine grants it with the source
-`plugin` and the plugin's reference, cut to its first 64 characters. A plugin keeps the codes
-it accepted in `store` (`store.add`) so that each is used once. A refusal is shown as
-`code_refused` (`account-api.md`).
+`plugin` and the plugin's reference, cut to its first 64 characters. It needs no `allow_grant`
+(kept as built): an account typed the code, and choosing the plugin for the product is the
+operator's opt-in to the codes it accepts; `allow_grant` is for grants nobody asked for, through
+`commerce`. A plugin keeps the codes it accepted in `store` (`store.add`) so that each is used
+once. A refusal is shown as `code_refused` (`account-api.md`).
 
 **`commerce`** reads the product's entitlements and orders (newest first; `number` is the order's
 number that the buyer and the payment channel see, `G` and digits and letters). With
@@ -755,7 +757,9 @@ takes the money, and the server takes the store's receipts. Such a plugin export
 says `supports().receipts`, offers no methods, and leaves `create`, `query`, `close` and
 `refund` unsupported. `[payments.<id>.skus]` maps the store's product ids to a product and
 plan ([deployment.md](deployment.md#store-channels)); the plugin returns the store's ids as
-they are.
+they are. A purchase is always an order of kind `plan` of the SKU's plan, never an upgrade
+(kept as built): the store charged its own price, so the server credits no time against it,
+and a SKU of a higher tier runs at once with the lower tier's time after it.
 
 `crates/plugins/example-store` is one to start from. It speaks to a made-up store whose API
 has the usual shape: the app sends its receipt, the plugin asks the store to verify it, the

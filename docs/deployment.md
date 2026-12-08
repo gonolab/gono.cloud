@@ -1663,7 +1663,12 @@ sudo systemctl restart gono-cloud
   at its list price even when an offer or a coupon lowered the price. Time that cost nothing
   (codes, admin grants, trials) or was paid in another currency moves to the new tier,
   shortened by the ratio of the tiers' prices. Tokens end when the tier does, so devices take
-  the next tier's at once.
+  the next tier's at once. Currencies are never converted (D35, kept as built): the upgrade is
+  sold in the page's currency, whatever the lower tier's time was paid in; only time paid in
+  that currency is credit, and the ratio of the tiers' prices is taken from that currency's
+  price list, the lowest price per day of each tier's plans; time of a tier without a price in
+  it moves one to one (`config check` warns about such a tier). To upgrade time paid in another
+  currency at its worth, the buyer picks that currency on the page.
 - **Add-on seats.** `seat_prices` per currency and tier puts seats on sale on top of the
   tier's, per seat and month, prorated to the day until the current tier ends; they end then
   (or are extended by buying more), and devices may hold that many more licences. An account
@@ -1767,6 +1772,12 @@ terms_url = "https://example.com/terms"
 ```
 
 Keep the key files in `/etc/gono-cloud/keys`, owned by root, group `gono-cloud`, mode `0640`.
+`serve`, `config check` and `plugin reload` warn about a key file every user of the host may
+read; they say nothing about one the group may read, since `0640 root:gono-cloud` is the setup
+above (kept as built). The official channels are built into the binary (`builtin:wechat-pay`,
+`builtin:alipay`) and have no `plugin_sha256`: they come with the binary, whose release is what
+the operator checks; a plugin file of the operator's is pinned by its hash
+([plugins.md](plugins.md)).
 
 - **Buying.** The purchase page says how to pay ("One-time payment through WeChat Pay or
   Alipay.") in each currency a channel of the sale charges, and leads each plan, add-on seats
@@ -1898,6 +1909,12 @@ http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
   most 64 KiB; [account-api.md](account-api.md)). The plugin verifies it with the store; each
   purchase it holds is taken once: an order of the channel at the store's amount, paid at
   once, which grants the plan's time. A receipt another account sent first is refused.
+- **Plans, never upgrades** (kept as built): a receipt is an order of kind `plan` of the SKU's
+  plan. A SKU of a higher tier's plan runs at once on the time line, and the lower tier's time
+  resumes after it; the server credits nothing and cuts nothing, since the store charged its
+  own price, and it sells no add-on seats or codes to give. An upgrade with credit is bought on
+  the server's own purchase page; a store that prorates an upgrade itself reports the new SKU
+  as a purchase of its plan.
 - **Notifications** of the store (renewals, refunds) come to the channel's notify route. A
   renewal is the account's whose receipt started the subscription; one nobody sent a receipt
   for waits until somebody does. A purchase the store refunded or revoked is refunded here in
