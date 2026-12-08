@@ -68,7 +68,7 @@ compatible within a major version: released clients keep working with newer serv
   signatures and encryption with keys the server holds and they only name, a key-value store
   of their own, and for product plugins the product's accounts and entitlements. The SDK
   `gono-plugin-sdk` writes them in Rust. The engine calls product plugins (below) and pays
-  orders through payment plugins; store receipts and auto-renewal come in a later release.
+  orders through payment plugins, takes store receipts and renews automatically through them.
 - Payment channels in the configuration (`[payments.<id>]`): the plugin (`builtin:<name>`, or
   a file pinned by `plugin_sha256`), its currencies, `http_hosts`, settings, key files and
   store product ids. `serve` loads them at start and `config check` lists them. The
@@ -115,7 +115,7 @@ compatible within a major version: released clients keep working with newer serv
 - **What deleting an account ends**: the account page, the admin UI's deletion page and the
   mini program (`GET /gono/v1/wechat/account/deletion`) list the time paid and not used, the
   kept offer prices, the codes bought to give that nobody redeemed, and the orders kept for the
-  books; later releases add what refuses a deletion.
+  books, and what refuses a deletion (an unpaid bill, an organization the account pays for).
 - The mini program's buying API (`docs/wechat-miniprogram.md`, "Buying"): `prices`, `quote`,
   `trial`, `orders` and `orders/<id>`.
 - **Paying through payment channels** (`docs/deployment.md`, "Payments"): the purchase page
@@ -123,7 +123,7 @@ compatible within a major version: released clients keep working with newer serv
   upgrade, add-on seats and codes to give lead to a checkout page that says, above the pay
   button, what is bought, its price, until when it runs, the 30 minutes the order waits for its
   payment and where the refund rules are, with an unticked box to agree to the terms of sale.
-  Every payment is a single one; nothing renews by itself. The methods fit the client: QR
+  A payment is a single one unless the buyer chooses auto-renewal. The methods fit the client: QR
   codes (drawn by the server) and the channels' pages in browsers, `wx.requestPayment` in the
   mini program. An order that costs nothing is paid at once, without a channel.
 - The order's page shows the QR code while the order waits, asks the channel at "I have paid"
@@ -152,15 +152,15 @@ compatible within a major version: released clients keep working with newer serv
   `pay_method` and `expires_at`.
 - `gono_plugin_sdk::time` formats and reads RFC 3339 and plain times at an offset, and
   `form::encode_value` encodes one value of a form.
-- Migration 25: orders gain their number (`G` and the id for orders placed before), when they
-  close, the method they are paid with, the QR code's payload and their checks; the table
-  `payment_refunds`.
 - `[billing] retention_years` (10 by default, 1 to 30): how long the orders of deleted
   accounts, with their refunds and coupon uses, are kept after their last change.
 - Migration 20: `entitlement_periods`, `trials_used`, `coupons`, `coupon_uses` and `refunds`;
   orders gain their kind, quantity, prices, credit, coupon and end; grants their length and
   what revoked or shortened them; entitlements their add-on seats; codes bought to give their
   order and buyer.
+- Migration 25: orders gain their number (`G` and the id for orders placed before), when they
+  close, the method they are paid with, the QR code's payload and their checks; the table
+  `payment_refunds`.
 - **Product plugins** (`[products.<slug>] plugin`, `docs/plugins.md`): a component pinned by
   `plugin_sha256`, with `allow_grant`, `http_hosts`, `keys` and `settings` as payment channels
   have them. `serve` loads them with the payment channels and refuses to start when one does
@@ -191,7 +191,7 @@ compatible within a major version: released clients keep working with newer serv
   database.
 - Checkout asks the product's plugin first (`may-buy`); the purchase page shows its refusal,
   and the mini program answers `403 refused` with its reason and message. Plugins and events
-  name an order by its number.
+  name an order by its id, and show its number to people.
 - **Template T1** (`templates/subscription-licence`): a subscription licence to copy, with a
   product plugin (token fields by tier, a limit on paying ahead, a first-order bonus, a signed
   webhook, a licence page and a status endpoint), a sample configuration and sample pages.
@@ -282,8 +282,6 @@ compatible within a major version: released clients keep working with newer serv
   months of updates and renewal prices. **Template T3** (`templates/service-membership`): a
   membership that opens the file services, and S3 and the relay in its higher tier, with
   storage quotas.
-- Migration 50: `entitlement_grants.perpetual`, `entitlements.perpetual_tier`,
-  `perpetual_plan` and `services_at`, and the table `service_grants`.
 - **Metered usage** (`[products.<slug>.meters.<meter>]`, `docs/deployment.md`, "Metered
   usage"): bytes relayed at the full rate, bytes downloaded (WebDAV, the web file UI, direct
   links, S3), storage sampled hourly and S3 requests are counted per account by every instance,
@@ -310,13 +308,15 @@ compatible within a major version: released clients keep working with newer serv
   ledger, and sets its currency, adjusts its credits and sets its postpaid terms, audited
   (`credits.currency`, `credits.adjusted`, `credits.postpaid`) with the admin's name and
   address.
-- Plugin events `credits-low`, `bill-issued` and `bill-overdue` (WIT `gono:server` product
+- Plugin events `credits-low`, `bill-issued` and `bill-overdue` (WIT `gono:commerce` product
   world); template T1 forwards them.
 - **Template T5** (`templates/metered-usage`): a metered product to copy, with a monthly plan
   that includes an allowance, top-ups of credits and prices for the four meters.
 - Migration 45: `usage_counters`, `billing_accounts`, `credit_entries`, `bills`,
   `usage_charges` and `metered_services`, and the grace reason `unfunded` of `storage_usage`
   (the table is built again).
+- Migration 50: `entitlement_grants.perpetual`, `entitlements.perpetual_tier`,
+  `perpetual_plan` and `services_at`, and the table `service_grants`.
 - **Auto-renewals in the admin UI and the CLI** (`docs/deployment.md`, "Auto-renewal"): an
   account's page lists its mandates (product and plan, channel, price and a higher one waiting
   for consent, state, next charge, history and the orders they paid), and an admin cancels a
@@ -383,9 +383,6 @@ compatible within a major version: released clients keep working with newer serv
 - A full refund of an order whose time a later paid upgrade took over is refused before
   anything is asked of a payment channel, not only when it is recorded.
 - A tier's `quota` is the storage quota of the accounts that run it, no longer only read.
-- The `services` of an account in the account API, the mini program, the CLI's lists and the
-  sign-in checks are the services it may use, its switches or what an entitlement grants; the
-  admin UI and `gono-cloud user services` change the switches alone.
 - The usage of the web file UI and of WebDAV and the Nextcloud apps is read from
   `storage_usage` instead of summing the account's files on every request.
 - `[billing] retention_years` also keeps the credits ledgers and bills of deleted accounts,
