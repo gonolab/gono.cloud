@@ -16,6 +16,7 @@ use gono_server_core::{
     devices,
     entitlements::{self, NewGrant, Source},
     events::{self, Event},
+    mandates,
     metering::{self, Count, Counters, Meter},
     orders::{self, Fulfilment, Kind, NewOrder, Order},
     products::Products,
@@ -313,7 +314,7 @@ async fn credits_are_bought_in_one_currency_and_spent_on_usage() {
     assert!(!account.postpaid);
     // No time was granted.
     assert!(
-        gono_server_core::entitlements::list(&pool, &PRODUCTS, alice, NOW)
+        entitlements::list(&pool, &PRODUCTS, alice, NOW)
             .await
             .unwrap()
             .iter()
@@ -360,6 +361,25 @@ async fn credits_are_bought_in_one_currency_and_spent_on_usage() {
     let hourly = metering::hourly(&pool, alice, hour, 10).await.unwrap();
     assert_eq!(hourly[0].amount, 3_500_000_000);
     assert_eq!(hourly[0].charged, 3_500_000_000);
+}
+
+#[tokio::test]
+async fn credits_plans_never_renew_automatically() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    // Credits are bought once (D15): no auto-renewal charges a top-up.
+    assert_eq!(
+        mandates::renewal_price(&pool, &PRODUCTS, alice, PRODUCT, "credits-50", "CNY", NOW)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        mandates::renewal_price(&pool, &PRODUCTS, alice, PRODUCT, "month", "CNY", NOW)
+            .await
+            .unwrap(),
+        Some(1000)
+    );
 }
 
 #[tokio::test]

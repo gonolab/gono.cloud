@@ -544,9 +544,9 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   connections, with the relay at the limited rate, when the product's services include the
   relay or direct connections. The server reads the product's services when it starts.
 - **Prepaid credits.** A paid order of a plan with `credits = true` adds its list price to the
-  account's credits; such plans have no offer price and give no time. Usage spends the credits
-  hour by hour, and the ledger on the account page lists every top-up, charge, adjustment and
-  refund. When the credits fall below a fifth of the last top-up the account is told once (a
+  account's credits; such plans have no offer price, give no time and never renew
+  automatically. Usage spends the credits hour by hour, and the ledger on the account page lists
+  every top-up, charge, adjustment and refund. When the credits fall below a fifth of the last top-up the account is told once (a
   mail and the `credits-low` event). Once they are spent, its **metered services fall to their
   free tier**: the relay carries its devices at the limited rate, and the file services (web
   files, WebDAV, S3) are closed, with the grace period and notices of storage quotas for its

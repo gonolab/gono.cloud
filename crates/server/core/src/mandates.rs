@@ -1155,7 +1155,8 @@ pub async fn place_renewal(pool: &Pool, products: &Products, id: i64, now: i64) 
 /// without a coupon: the lowest of the list price, the offer price while it runs and the price
 /// it keeps ([`quotes`]). Each period of a perpetual plan renews its licence's updates: its
 /// renewal price (`sale.renewal_prices`), even before the first period made the account a
-/// holder. `None` when the plan is no longer sold in the currency.
+/// holder. `None` when the plan is no longer sold in the currency, and for a credits plan:
+/// credits are bought once (D15), never renewed.
 pub async fn renewal_price(
     pool: &Pool,
     products: &Products,
@@ -1165,6 +1166,12 @@ pub async fn renewal_price(
     currency: &str,
     now: i64,
 ) -> Result<Option<i64>> {
+    if products
+        .plan(product, plan)
+        .is_some_and(|(_, sold)| sold.credits)
+    {
+        return Ok(None);
+    }
     if let Some((found, sold)) = products.plan(product, plan)
         && sold.is_perpetual()
         && let Some(sale) = &found.sale
