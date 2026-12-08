@@ -289,11 +289,28 @@ allowed_endpoints = []
 # uses = 500                      # orders in all. Default: no limit
 # per_account = 1                 # orders per account. Default: no limit
 # ends = 2027-03-31T23:59:59+08:00
+#
+# [products.example-app.meters.relay_bytes]
+# Metered usage, charged hourly to prepaid credits or to a monthly bill (docs/deployment.md,
+# "Metered usage"). At most one product has meters, and it needs a sale: its currencies price
+# them. The meters: relay_bytes (full-rate relaying), download_bytes (S3, direct links, WebDAV
+# and the file UI), storage_gb_days (sampled hourly) and requests (S3 calls).
+# unit = "1 GB"                   # what a price is for; for requests a number like 10000
+# included = "10 GB"              # free each month with an active plan; storage: a size stored
+# prices.CNY = "0.80"
+#
+# [products.example-app.plans.credits-50]
+# credits = true                  # a top-up: its price is added to the account's credits
+# (with credits-50 = "50.00" in [products.example-app.sale.prices.CNY])
 
 # [billing]
 # How long the orders of deleted accounts, with their refunds and coupon uses, are kept without
-# the account, after their last change: 1 to 30 years. Default: 10
+# the account, after their last change: 1 to 30 years. Also their credits ledger and bills.
+# Default: 10
 # retention_years = 10
+# How many days an issued bill of metered usage may wait for its payment before the account
+# falls to its free tier: 1 to 90. Default: 7
+# due_days = 7
 
 [s3]
 # The S3-compatible API: S3 clients and applications upload files with an access key, and files

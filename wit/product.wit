@@ -287,6 +287,12 @@ interface events {
         account-deleting,
         /// The account is gone.
         account-deleted,
+        /// The account's prepaid credits ran low: below a fifth of its last top-up.
+        credits-low(credits-low),
+        /// A monthly bill of postpaid usage was issued.
+        bill-issued(bill-issued),
+        /// A bill was not paid by its due date: metered services fell to their free tier.
+        bill-overdue(bill-overdue),
     }
 
     record order-paid {
@@ -334,6 +340,21 @@ interface events {
 
     record device-event {
         device: s64,
+    }
+
+    record credits-low {
+        balance: money,
+    }
+
+    record bill-issued {
+        number: string,
+        amount: money,
+        due-at: timestamp,
+    }
+
+    record bill-overdue {
+        number: string,
+        amount: money,
     }
 }
 

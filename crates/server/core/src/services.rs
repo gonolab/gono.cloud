@@ -21,12 +21,14 @@
 //! `#[sqlx(flatten)]` from the columns of [`COLUMNS`] (or [`USER_COLUMNS`] for a query that
 //! joins `users` as `u`).
 //!
-//! **Effective services.** An account may use a service when its switch is on **or** an
-//! entitlement grants it (template T3: the services of the tier whose period runs,
-//! [`crate::service_grants`]). Every check reads that one SQL expression, [`effective!`] (and
-//! [`EFFECTIVE_USER_COLUMNS`], [`Service::effective_sql`]): the request paths, the relay's
-//! directory and the quota review. The admin UI and the CLI show and change the switches; they
-//! show the grants beside them.
+//! **Effective services.** An account may use a service when its switch is on **or** it is
+//! granted: an entitlement grants the services of the tier whose period runs (template T3,
+//! [`crate::service_grants`], [`entitlement_grant!`]), and metered usage grants the metered
+//! product's services while the account's credits or postpaid terms pay for them
+//! ([`metering_grant!`]); an overdue bill takes both grants away again ([`overdue_bill!`]).
+//! Every check reads that one SQL expression, [`effective!`] (and [`EFFECTIVE_USER_COLUMNS`],
+//! [`Service::effective_sql`]): the request paths, the relay's directory and the quota review.
+//! The admin UI and the CLI show and change the switches; they show the grants beside them.
 
 use std::{fmt, str::FromStr};
 
@@ -173,17 +175,78 @@ macro_rules! entitlement_grant {
 }
 pub(crate) use entitlement_grant;
 
+/// SQL, for a query that joins `users` as `u`: whether metered usage pays for account `u` now
+/// ([`crate::credits`]): it has a billing account that is not limited (its credits ran out, its
+/// cap is reached or a bill is overdue) and is postpaid or holds credits.
+macro_rules! metering_funded {
+    () => {
+        "EXISTS (SELECT 1 FROM billing_accounts mf WHERE mf.user_id = u.id \
+         AND mf.limited_since IS NULL AND (mf.postpaid = 1 OR mf.balance > 0))"
+    };
+}
+pub(crate) use metering_funded;
+
+/// SQL, for a query that joins `users` as `u`: whether metered usage grants account `u` the
+/// service `$service` (`"files"`, `"webdav"`, `"s3"`, `"direct"` or `"relay"`) now: the
+/// services of the metered product (`[products.<slug>] services`, kept in `metered_services` by
+/// [`crate::metering::keep_services`]) while [`metering_funded!`]. Direct connections, with the
+/// relay at the limited rate, are its free tier: unmetered, they stay with every account that
+/// has a billing account.
+macro_rules! metering_grant {
+    ("direct") => {
+        "EXISTS (SELECT 1 FROM billing_accounts mg JOIN metered_services ms \
+         ON ms.service = 'direct' WHERE mg.user_id = u.id)"
+    };
+    ($service:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM metered_services ms WHERE ms.service = '",
+            $service,
+            "') AND ",
+            crate::services::metering_funded!(),
+            ")"
+        )
+    };
+}
+pub(crate) use metering_grant;
+
+/// SQL, for a query that joins `users` as `u`: whether account `u` has an overdue bill (D15),
+/// which takes its metered services down to their free tier, whatever grants them; only an
+/// admin's switch keeps them.
+macro_rules! overdue_bill {
+    () => {
+        "EXISTS (SELECT 1 FROM billing_accounts ob WHERE ob.user_id = u.id \
+         AND ob.limited_reason = 'overdue')"
+    };
+}
+pub(crate) use overdue_bill;
+
 /// SQL, for a query that joins `users` as `u`: whether account `u` may use the service
 /// `$service` now. This is the one place every service check reads: the account's own switch
-/// (an admin's), or what it was granted ([`entitlement_grant!`]).
+/// (an admin's, which nothing overrides), or what it is granted, by an entitlement
+/// ([`entitlement_grant!`]) or by metered usage ([`metering_grant!`]), unless a bill is overdue
+/// ([`overdue_bill!`]). Direct connections, with the relay at the limited rate, are the free
+/// tier an overdue bill falls back to (D15): it leaves them.
 macro_rules! effective {
+    ("direct") => {
+        concat!(
+            "(u.service_direct = 1 OR ",
+            crate::services::entitlement_grant!("direct"),
+            " OR ",
+            crate::services::metering_grant!("direct"),
+            ")"
+        )
+    };
     ($service:literal) => {
         concat!(
             "(u.service_",
             $service,
-            " = 1 OR ",
+            " = 1 OR ((",
             crate::services::entitlement_grant!($service),
-            ")"
+            " OR ",
+            crate::services::metering_grant!($service),
+            ") AND NOT ",
+            crate::services::overdue_bill!(),
+            "))"
         )
     };
 }

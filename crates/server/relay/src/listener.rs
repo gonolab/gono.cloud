@@ -536,8 +536,9 @@ async fn accept(
         .await
         .map_err(Failure::Handshake)?;
 
+    let meter = state.access.meter(&request.endpoint_id(), tier);
     let stream = RelayedStream::new(
-        Throttled::new(frames, bucket, Arc::clone(&state.metrics)),
+        Throttled::new(frames, bucket, Arc::clone(&state.metrics), meter),
         state.key_cache.clone(),
     );
     let mut config = Config::new(guard, stream, version);

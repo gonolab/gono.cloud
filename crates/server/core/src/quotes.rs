@@ -139,6 +139,9 @@ pub enum Refusal {
     Perpetual,
     /// The coupon does not apply.
     Coupon(coupons::Refusal),
+    /// Credits are bought by an account in its own currency (D32): the account's credits are
+    /// in another one.
+    Currency,
 }
 
 impl Refusal {
@@ -153,6 +156,7 @@ impl Refusal {
             Self::NoSeats => "no_seats",
             Self::Perpetual => "perpetual",
             Self::Coupon(refusal) => refusal.as_str(),
+            Self::Currency => "other_currency",
         }
     }
 }
@@ -411,6 +415,20 @@ pub(crate) async fn quote_in(
     if ask.kind == Kind::Upgrade && plan.is_perpetual() {
         return Ok(Err(Refusal::Perpetual));
     }
+    if plan.credits {
+        // Credits are bought one at a time by an account, in its currency, at no kept price.
+        let Some(user_id) = user_id else {
+            return Ok(Err(Refusal::SignIn));
+        };
+        if ask.kind != Kind::Plan {
+            return Ok(Err(Refusal::NotSold));
+        }
+        if let Some(account) = crate::credits::get_in(conn, user_id).await?
+            && account.currency != ask.currency
+        {
+            return Ok(Err(Refusal::Currency));
+        }
+    }
     let renewal = match (ask.kind, user_id) {
         (Kind::Plan, Some(user_id)) if plan.is_perpetual() => {
             holds_licence_in(conn, user_id, &product.slug, &plan.tier).await?
@@ -423,9 +441,9 @@ pub(crate) async fn quote_in(
     };
     let offer = sale
         .offer_price(&plan.id, ask.currency, now)
-        .filter(|_| !renewal);
+        .filter(|_| !renewal && !plan.credits);
     let kept = match (ask.kind, user_id) {
-        _ if renewal => None,
+        _ if renewal || plan.credits => None,
         (Kind::Plan | Kind::Upgrade, Some(user_id)) => {
             sqlx::query_scalar(
                 "SELECT amount FROM price_locks \

@@ -180,6 +180,30 @@ pub fn event_json(event: &Event) -> serde_json::Value {
         ),
         EventKind::AccountDeleting => ("account.deleting", serde_json::json!({})),
         EventKind::AccountDeleted => ("account.deleted", serde_json::json!({})),
+        EventKind::CreditsLow(low) => (
+            "credits.low",
+            serde_json::json!({
+                "balance": low.balance.amount,
+                "currency": low.balance.currency,
+            }),
+        ),
+        EventKind::BillIssued(bill) => (
+            "bill.issued",
+            serde_json::json!({
+                "number": bill.number,
+                "amount": bill.amount.amount,
+                "currency": bill.amount.currency,
+                "due_at": bill.due_at,
+            }),
+        ),
+        EventKind::BillOverdue(bill) => (
+            "bill.overdue",
+            serde_json::json!({
+                "number": bill.number,
+                "amount": bill.amount.amount,
+                "currency": bill.amount.currency,
+            }),
+        ),
     };
     body["kind"] = kind.into();
     body["facts"] = facts;

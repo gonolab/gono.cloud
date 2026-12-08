@@ -53,9 +53,11 @@
 
 pub mod app_passwords;
 pub mod audit;
+pub mod bills;
 pub mod codes;
 pub mod config;
 pub mod coupons;
+pub mod credits;
 pub mod db;
 pub mod deletion;
 pub mod devices;
@@ -72,6 +74,7 @@ pub mod locks;
 pub mod login_flows;
 pub mod mandates;
 pub mod meta;
+pub mod metering;
 pub mod orders;
 pub mod password;
 pub mod path;

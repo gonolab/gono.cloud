@@ -318,10 +318,13 @@ admin's own included. A running server applies a change to the next request; ope
 channels and relay connections follow at once after a change in the admin UI, and within 30
 seconds after one made with the command line.
 
-An entitlement can open services too, while its time runs ([Service grants](#service-grants)):
-a service is open when an admin switched it on or an entitlement grants it. The switches stay
-the admin's: `user services` and the admin UI show and change them, and show beside each
-service what grants it.
+An account may also use a service it is **granted**. An entitlement grants services while its
+time runs ([Service grants](#service-grants)), and metered usage grants the services of the
+metered product while the account's credits or postpaid terms pay for them ("Metered usage");
+an overdue bill takes both grants down to the free tier. An admin's switch always holds,
+whatever the account owes. The switches stay the admin's and never record a grant:
+`user services` and the admin UI show and change them, and show beside each service which
+entitlement grants it.
 
 Run as root (`sudo gono-cloud ...`), the commands refuse to touch an installation that belongs to
 the service user: files they would create, such as the database's write-ahead log or a new
@@ -363,6 +366,7 @@ administrator would. What goes and what stays:
 | Its files | Moved to `data/deleted/<id>-<username>-<time>/` with the account, erased after `storage.deleted_retention_days` (7 by default, at most 3650; 0 erases them at the next cleanup pass, within 10 minutes). |
 | Its audit records | 180 days after each was written, as for any account: network logs must be kept for six months (Cybersecurity Law of the PRC, art. 21). `account.deleted` records the username they belonged to and how the account was made. |
 | Its orders, their refunds and coupon uses | Kept without the account, under a random negative ID, for `[billing] retention_years` after their last change (10 by default, 1 to 30): transaction records must be kept at least three years (E-Commerce Law of the PRC, art. 31), and the books longer. |
+| Its credits ledger, usage charges and bills ("Metered usage") | The same: kept without the account for `[billing] retention_years`. The credits left are forfeited with an entry of the ledger, and the open bill of the month is void. |
 | Its username | Never given to another account if it registered devices for remote access, free otherwise. Revoked device keys stay revoked. |
 
 ```toml
@@ -379,8 +383,10 @@ retention_years = 10
 Before the account asks for its deletion, the account page (and the mini program) lists what
 the deletion ends: the time paid and not used, without a refund; the offer prices it keeps;
 codes it bought to give that nobody redeemed, which stay valid; its auto-renewals, which the
-deletion cancels at their channels too; and its orders, kept for the books. The admin UI's
-deletion page lists the same.
+deletion cancels at their channels too; its prepaid credits, forfeited; usage of the month not
+billed yet, which is not charged; and its orders, kept for the books. A bill of metered usage
+that is to be paid stops the deletion until it is paid. The admin UI's deletion page lists the
+same, the unpaid bills included, but does not stop at them.
 
 Backups made before keep what they held until they expire themselves, and the journal and the
 reverse proxy keep their logs for as long as they are set to ("Logs").
@@ -458,11 +464,12 @@ quota = "200 GB"   # while a plan of this tier runs
   [wechat-miniprogram.md](wechat-miniprogram.md)).
 - **Grace periods.** Every ten minutes the server looks at what accounts store. An account over
   its quota starts a grace period of `grace_days`; so does one that stores files while the file
-  services a plan gave it lapsed and no admin switched one on. It is told by mail (`[smtp]`)
+  services a plan gave it lapsed, or those its metered usage gave it while paid for ("Metered
+  usage"), and no admin switched one on. It is told by mail (`[smtp]`)
   when the grace period starts, after 30 and 90 days, then every 30 days, and 30, 7 and 1 days
   before it ends; a notice missed while mail was off is not sent late, only the latest due one.
   The account page and the mini program show the grace period without mail. It ends when the
-  account fits again, by a renewal, a larger plan or deleting files.
+  account fits again, by a renewal, a larger plan, a top-up or deleting files.
 - **Nothing is deleted on its own.** After a grace period ended, `gono quota cleanup` lists, for
   every such account, what is beyond its quota: its unfinished uploads, then its files, least
   recently modified first, until it fits (all of them when its file services lapsed). Only
@@ -486,6 +493,79 @@ What an account stores is kept with its files' metadata, in the same transaction
 and delete, and `rescan` sets it from the disk. `gono quota recount` rebuilds it from the
 metadata and re-reads the chunks of unfinished Nextcloud uploads; run it after restoring the
 database from a backup. Both may run while the server runs.
+
+## Metered usage
+
+A server may sell usage by the meter: one product (the metered product) prices four meters,
+which every instance counts per account and writes to the database every minute:
+
+| Meter | What it counts | For whom |
+|---|---|---|
+| `relay_bytes` | bytes relayed between devices at the full rate (the limited rate is free) | the devices' account |
+| `download_bytes` | bytes of downloads over WebDAV, the web file UI and direct links, and of S3 `GetObject` | the account that downloads; for S3 the bucket's owner, anonymous downloads included |
+| `storage_gb_days` | what the account stores ("Quotas"), sampled every hour | the account |
+| `requests` | S3 requests that were let in | the bucket's owner, or the access key's account |
+
+```toml
+[products.my-cloud]
+services = ["files", "webdav", "s3", "relay"]   # what funded usage grants
+
+[products.my-cloud.meters.relay_bytes]
+unit = "1 GB"            # what a price is for: a size, or for requests a number like 10000
+included = "20 GB"       # free each month while a plan of the product runs; storage: a size stored
+prices.CNY = "0.80"      # a unit in each currency of the product's sale
+
+[products.my-cloud.plans.credits-50]
+credits = true           # a top-up, priced in [products.my-cloud.sale.prices.CNY]
+
+[billing]
+due_days = 7             # how long an issued bill waits for its payment, 1 to 90
+```
+
+- **Charging.** Every hour the server charges the hours that ended (two minutes after, so that
+  every instance wrote its counts) at the meters' prices, in the account's currency. Fractions
+  of a minor unit carry over to the next hour. Storage is priced per size stored for a day, and
+  charged by the hour. The allowance (`included`) holds each month, in the sale's `utc_offset`,
+  for the hours a plan of the product ran.
+- **Billing accounts.** An account is charged once it has a billing account, which a first
+  top-up or an admin (setting its currency) opens; until then its usage is counted and shown but
+  not charged. Each billing account has one currency, which stays while it holds credits or owes
+  a bill.
+- **Services.** While its usage is paid for (credits above zero, or postpaid within its cap and
+  with no bill overdue) an account may use the metered product's `services` without an admin
+  switching them on. Every account with a billing account keeps the **free tier**: direct
+  connections, with the relay at the limited rate, when the product's services include the
+  relay or direct connections. The server reads the product's services when it starts.
+- **Prepaid credits.** A paid order of a plan with `credits = true` adds its list price to the
+  account's credits; such plans have no offer price and give no time. Usage spends the credits
+  hour by hour, and the ledger on the account page lists every top-up, charge, adjustment and
+  refund. When the credits fall below a fifth of the last top-up the account is told once (a
+  mail and the `credits-low` event). Once they are spent, its **metered services fall to their
+  free tier**: the relay carries its devices at the limited rate, and the file services (web
+  files, WebDAV, S3) are closed, with the grace period and notices of storage quotas for its
+  files (reason "not paid for"). A top-up, or an admin's adjustment, lifts it at once. Services
+  an admin switched on stay on. Refunding a top-up takes its
+  credits back, even below zero.
+- **Postpaid bills.** On an account's page in the admin UI, an admin lets it pay afterwards,
+  with an optional cap a month. Its usage then goes on the bill of the month. When the month
+  ends the bill is issued (a mail, `bill-issued`), due `due_days` later, with a reminder a day
+  before. A bill not paid by its due date is overdue (a mail, `bill-overdue`) and the account
+  falls to its free tier until it pays, whatever else grants it services; only an admin's
+  switches hold. Usage beyond the cap is not billed, and the account is
+  at its free tier for the rest of the month. A bill is paid as an order through the payment
+  channels (`/account/billing`, the mini program); a full refund of that order reopens it.
+- **Deleting an account.** Its own deletion (the account page, the mini program) is refused
+  while a bill is to be paid; an admin's goes ahead, and its deletion page lists the bill,
+  which stays unpaid in the books. Its credits are forfeited.
+- **Several instances** count on their own and write their counts under their name; the
+  charges take the lease `metering`. Counts of an instance that stops are written on its way
+  out.
+
+The account page has a **Billing** tab (credits or postpaid terms, this month's usage and the
+prices, the bills and the ledger), the admin UI shows the same on the account's page with
+forms for its currency, its credits (audited `credits.adjusted`, with a note the account sees)
+and its postpaid terms, and `gono-cloud config check` lists the meters. Counters are kept for
+400 days. [templates/metered-usage](../templates/metered-usage/) is a metered product to copy.
 
 ## Service management
 
@@ -534,8 +614,8 @@ not go unnoticed.
 
 When several instances of the server run against one MySQL database, each periodic job runs
 on one of them at a time: the cleanup pass, renewal reminders, the ends of entitlements, the
-delivery of plugin events, the payment checks and the service grants (`service-grants`) each
-take a lease in the database for their interval, and an instance
+delivery of plugin events, the payment checks, the service grants (`service-grants`) and the
+charges of metered usage each take a lease in the database for their interval, and an instance
 that stops loses its leases when they run out (within about ten minutes). The admin UI's
 **Plugins** page shows which instance holds each job; an instance's name is random and new at
 each start.
@@ -1280,6 +1360,9 @@ name = "Example Remote"
   needs a signed auto-renewal of that plan ("Auto-renewal" under "Payments"): it is offered
   where a channel of the sale signs mandates, and `config check` warns about one without
   `converts_to`.
+- **Credits and meters.** `credits = true` makes a plan a top-up of prepaid credits instead of
+  time, and `[products.<slug>.meters.<meter>]` prices metered usage; one product may have
+  meters ([Metered usage](#metered-usage)).
 - **Plugins.** `plugin` names the product's plugin, a component file whose SHA-256
   `plugin_sha256` gives; `allow_grant` lets it grant its own product, `http_hosts` are the
   hosts it may reach, `keys` its key files by name and `settings` a table it reads

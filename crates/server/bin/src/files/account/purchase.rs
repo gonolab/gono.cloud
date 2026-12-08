@@ -1088,14 +1088,22 @@ fn plan_row(
 ) -> Option<PlanRow> {
     let plan = product.plan(&quote.plan)?;
     let lower = quote.price < quote.list;
-    let (until, until_iso) = when(lang, now, plan.length().end(starts));
-    let (name, months) = match quote.renewal {
+    // Credits run until they are spent: the row says how much they come to instead.
+    let (until, until_iso) = match plan.credits {
+        true => (String::new(), String::new()),
+        false => when(lang, now, plan.length().end(starts)),
+    };
+    let (name, months) = match (plan.credits, quote.renewal) {
+        (true, _) => (
+            products::plan_name(t, lang, plan),
+            fill(t.buy_credits_amount, &[&money(quote.list, &quote.currency)]),
+        ),
         // A renewal of a perpetual licence the account holds buys more update time.
-        true => (
+        (false, true) => (
             fill(t.buy_renew_updates, &[&products::plan_name(t, lang, plan)]),
             products::plan_length(t, plan.length()),
         ),
-        false => (
+        (false, false) => (
             products::plan_name(t, lang, plan),
             products::plan_term(t, plan),
         ),

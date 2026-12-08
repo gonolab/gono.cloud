@@ -112,6 +112,12 @@ pub fn ending_json(ending: &Ending) -> Value {
         Ending::AutoRenewal { product, channel } => {
             json!({ "product": product, "channel": channel })
         }
+        Ending::Credits { balance, currency } => {
+            json!({ "amount": balance, "currency": currency })
+        }
+        Ending::UnbilledUsage { amount, currency } => {
+            json!({ "amount": amount, "currency": currency })
+        }
         _ => json!({}),
     };
     value["kind"] = ending.as_str().into();
@@ -693,9 +699,11 @@ pub async fn cancel_order(
     }
 }
 
-/// `GET /gono/v1/wechat/account/deletion`: `{blockers: [...], endings: [...]}`, what deleting
-/// the account would end (each with its `kind`: `subscription`, `kept_prices`,
-/// `unredeemed_codes`, `records`) and what stops it.
+/// `GET /gono/v1/wechat/account/deletion`: `{blockers: [...], blocking: [...], endings:
+/// [...]}`, what deleting the account would end (each with its `kind`: `subscription`,
+/// `kept_prices`, `unredeemed_codes`, `records`, `credits`, `unbilled_usage`) and what stops
+/// it: `blockers` the codes, `blocking` each with its details (`unpaid_bill`: `number`,
+/// `amount`, `currency`).
 pub async fn deletion_review(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -723,6 +731,7 @@ pub async fn deletion_review(
             StatusCode::OK,
             &json!({
                 "blockers": review.blockers.iter().map(|blocker| blocker.as_str()).collect::<Vec<_>>(),
+                "blocking": review.blockers.iter().map(super::billing::blocker_json).collect::<Vec<_>>(),
                 "endings": review.endings.iter().map(ending_json).collect::<Vec<_>>(),
             }),
         ),

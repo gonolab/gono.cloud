@@ -119,6 +119,7 @@ fn view(
         let template = match grace.reason {
             Reason::Quota => t.a_grace_quota,
             Reason::Service => t.a_grace_service,
+            Reason::Unfunded => t.a_grace_unfunded,
         };
         notes.push(fill(
             template,

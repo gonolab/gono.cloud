@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use gono_server_core::{
     Permission, RelPath, db,
+    metering::Meter,
     s3::{self, Anonymous, Bucket, SigningKey},
 };
 use gono_server_dav::{Identity, Mount};
@@ -334,6 +335,18 @@ impl S3Access for Access {
             class,
             self.state.settings().allow_anonymous,
         )?;
+        // A request admitted is metered usage of the bucket's owner, or of the caller's account
+        // without a bucket.
+        let payer = bucket
+            .as_ref()
+            .map(|bucket| bucket.owner_id)
+            .or(match &caller {
+                Caller::Key(key) => Some(key.user_id),
+                Caller::Anonymous => None,
+            });
+        if let Some(payer) = payer {
+            self.state.count(payer, Meter::Requests, 1);
+        }
         cx.extensions_mut().insert(Authorized {
             caller,
             bucket,

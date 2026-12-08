@@ -73,6 +73,7 @@ fn reason(grace: &Grace) -> &'static str {
     match grace.reason {
         Reason::Quota => "over its quota",
         Reason::Service => "its file services ended",
+        Reason::Unfunded => "its metered usage is not paid for",
     }
 }
 

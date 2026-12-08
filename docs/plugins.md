@@ -564,6 +564,9 @@ without such a plugin gets none, and none are kept for it):
 | `mandate-created` | an auto-renewal of the product was signed |
 | `mandate-cancelled` | a signed auto-renewal ended (cancelled by the account, at the channel, by the deletion of the account, or by the server) |
 | `mandate-charge-failed` | a renewal charge failed, with the channel's reason |
+| `credits-low` | the account's prepaid credits run low (below a fifth of its last top-up), once until the next top-up; to the metered product (`balance`) |
+| `bill-issued` | a monthly bill of metered usage was issued (`number`, `amount`, `due-at`); to the metered product |
+| `bill-overdue` | it was not paid by its due date, and the account fell to its free tier (`number`, `amount`) |
 
 The server delivers each event at least once, in
 the order they happened for each account of a product: an event waits while an earlier one of

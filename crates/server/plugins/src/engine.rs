@@ -326,6 +326,32 @@ pub fn event_of(queued: &outbox::Queued) -> Option<events::Event> {
         }
         outbox::Event::AccountDeleting => EventKind::AccountDeleting,
         outbox::Event::AccountDeleted => EventKind::AccountDeleted,
+        outbox::Event::CreditsLow { balance, currency } => {
+            EventKind::CreditsLow(events::CreditsLow {
+                balance: Money {
+                    amount: balance,
+                    currency,
+                },
+            })
+        }
+        outbox::Event::BillIssued {
+            number,
+            amount,
+            currency,
+            due_at,
+        } => EventKind::BillIssued(events::BillIssued {
+            number,
+            amount: Money { amount, currency },
+            due_at,
+        }),
+        outbox::Event::BillOverdue {
+            number,
+            amount,
+            currency,
+        } => EventKind::BillOverdue(events::BillOverdue {
+            number,
+            amount: Money { amount, currency },
+        }),
     };
     Some(events::Event {
         id: queued.id,

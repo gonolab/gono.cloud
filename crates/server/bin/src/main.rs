@@ -18,6 +18,7 @@ mod janitor;
 mod logging;
 mod login_flow;
 mod mail;
+mod metered;
 mod nextcloud;
 mod notify_push;
 mod oauth;

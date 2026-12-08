@@ -23,7 +23,8 @@
 //!   `[quota] grace_days` from then, with notices when it starts, after 30 and 90 days, then
 //!   monthly, and 30, 7 and 1 days before it ends ([`notice_days`]). So does an account that
 //!   stores files while the file services a tier gave it lapsed (D18; `over_reason` =
-//!   `service`): its whole store is then over. Getting back under the quota (renewing,
+//!   `service`), or those metered usage gave it (its credits ran out, its cap is reached or a
+//!   bill is overdue; `unfunded`, [`crate::credits`]): its whole store is then over. Getting back under the quota (renewing,
 //!   upgrading, deleting files) ends the grace period.
 //! - **Cleanup** ([`plan_cleanup`]): after the grace period, `gono-cloud quota cleanup` lists
 //!   and, when told to, deletes unfinished uploads and then the least recently modified files
@@ -157,6 +158,9 @@ pub enum Reason {
     Quota,
     /// It stores files while the file services a tier gave it lapsed (D18).
     Service,
+    /// It stores files while the file services metered usage gave it lapsed: its credits ran
+    /// out, its cap is reached or a bill is overdue ([`crate::credits`]).
+    Unfunded,
 }
 
 impl Reason {
@@ -165,6 +169,7 @@ impl Reason {
         match self {
             Self::Quota => "quota",
             Self::Service => "service",
+            Self::Unfunded => "unfunded",
         }
     }
 
@@ -172,6 +177,7 @@ impl Reason {
         match text {
             "quota" => Some(Self::Quota),
             "service" => Some(Self::Service),
+            "unfunded" => Some(Self::Unfunded),
             _ => None,
         }
     }
@@ -738,13 +744,24 @@ pub async fn review(quotas: &Quotas, now: i64, max: usize) -> Result<Reviewed> {
         let mut uploads = upload_bytes_of(pool, &ids).await?;
         let mut tiers = running_tiers(pool, &ids, now).await?;
         let closed = closed_services(quotas, &ids, &tiers, now).await?;
+        let unfunded: HashSet<i64> = crate::credits::unfunded_among(pool, &ids)
+            .await?
+            .into_iter()
+            .collect();
         for row in rows {
             let facts = Facts {
                 uploads: uploads.remove(&row.user_id).unwrap_or(0),
                 tiers: tiers.remove(&row.user_id).unwrap_or_default(),
                 row,
             };
-            let closed = closed.contains(&facts.row.user_id);
+            // Paying again opens the services again: that is the reason to tell first.
+            let closed = if unfunded.contains(&facts.row.user_id) {
+                Some(Reason::Unfunded)
+            } else if closed.contains(&facts.row.user_id) {
+                Some(Reason::Service)
+            } else {
+                None
+            };
             review_one(quotas, &facts, closed, now, &days, &mut reviewed).await?;
         }
         if !full {
@@ -771,7 +788,7 @@ pub async fn review(quotas: &Quotas, now: i64, max: usize) -> Result<Reviewed> {
 async fn review_one(
     quotas: &Quotas,
     facts: &Facts,
-    closed: bool,
+    closed: Option<Reason>,
     now: i64,
     days: &[u32],
     reviewed: &mut Reviewed,
@@ -783,8 +800,10 @@ async fn review_one(
         used: row.files().saturating_add(facts.uploads),
         limit: limit.bytes,
     };
-    let reason = if closed && room.used > 0 {
-        Some(Reason::Service)
+    let reason = if let Some(closed) = closed
+        && room.used > 0
+    {
+        Some(closed)
     } else if room.over() {
         Some(Reason::Quota)
     } else {
@@ -891,7 +910,7 @@ async fn closed_services(
     for chunk in candidates.chunks(PAGE) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
         // No file service now, by the expression every check reads: neither a switch nor a
-        // grant (`service_grants`) opens one.
+        // grant (`service_grants`, funded metered usage) opens one.
         let sql = format!(
             "SELECT DISTINCT p.user_id, p.product, p.tier FROM entitlement_periods p \
              JOIN users u ON u.id = p.user_id WHERE p.user_id IN ({placeholders}) \
@@ -1070,7 +1089,7 @@ pub async fn plan_cleanup(quotas: &Quotas, user: i64, now: i64) -> Result<Option
     };
     let limit = quotas.limit_of(user, row.own_quota(), now).await?;
     let target = match grace.reason {
-        Reason::Service => 0,
+        Reason::Service | Reason::Unfunded => 0,
         Reason::Quota => limit.bytes.unwrap_or(u64::MAX),
     };
     let mut uploads = Vec::new();

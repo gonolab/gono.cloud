@@ -140,6 +140,11 @@ pub async fn run(config_path: &Path) -> anyhow::Result<()> {
         "sign_in.email_signup",
         config.sign_in.email_signup.to_string(),
     ));
+    settings.push((
+        "billing.retention_years",
+        config.billing.retention_years.to_string(),
+    ));
+    settings.push(("billing.due_days", config.billing.due_days.to_string()));
     for (key, value) in settings {
         println!("  {key:<31} {value}");
     }
@@ -154,6 +159,13 @@ pub async fn run(config_path: &Path) -> anyhow::Result<()> {
                 "  {:<31} {}",
                 format!("products.{}.sale", product.slug),
                 sale_summary(sale)
+            );
+        }
+        if !product.meters.is_empty() {
+            println!(
+                "  {:<31} {}",
+                format!("products.{}.meters", product.slug),
+                meters_summary(product)
             );
         }
     }
@@ -259,6 +271,9 @@ fn product_summary(product: &gono_server_core::products::Product) -> String {
                 String::new()
             };
             let trial = if plan.trial { ", trial" } else { "" };
+            if plan.credits {
+                return format!("{} (credits)", plan.id);
+            }
             format!("{} ({length}{tier}{trial})", plan.id)
         })
         .collect();
@@ -279,6 +294,34 @@ fn product_summary(product: &gono_server_core::products::Product) -> String {
         }
     }
     summary
+}
+
+/// What the meters of a product charge: `relay_bytes CNY 0.80 per 1 GB, 10 GB a month
+/// included; requests CNY 0.01 per 10000`.
+fn meters_summary(product: &gono_server_core::products::Product) -> String {
+    use gono_server_core::sales::decimal;
+    product
+        .meters
+        .iter()
+        .map(|meter| {
+            let prices: Vec<String> = meter
+                .prices
+                .iter()
+                .map(|(currency, price)| format!("{currency} {}", decimal(*price)))
+                .collect();
+            let mut text = format!("{} {} per {}", meter.id, prices.join(" / "), meter.unit);
+            if let Some(included) = &meter.included {
+                let per = if meter.id == "storage_gb_days" {
+                    "stored"
+                } else {
+                    "a month"
+                };
+                text.push_str(&format!(", {included} {per} included"));
+            }
+            text
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// What a `[products.<slug>.sale]` table sells: `CNY: month 28.80, year 198.80; USD: year

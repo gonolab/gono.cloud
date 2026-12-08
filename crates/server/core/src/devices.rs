@@ -1449,16 +1449,16 @@ pub async fn enabled_account_access(
 /// revoked nor signed out) of remote-access products, of enabled accounts with the direct
 /// connection service, and with two-step verification if `require_two_factor`. Each comes with
 /// whether its account also has the relay service, which admits it at the full rate rather than
-/// the limited one.
+/// the limited one, and with its account, whose metered usage the full-rate relaying is.
 pub async fn admissible(
     pool: &Pool,
     products: &Products,
     require_two_factor: bool,
-) -> Result<Vec<(EndpointId, bool)>> {
-    let rows: Vec<(Vec<u8>, Text, Flag)> = sqlx::query_as(concat!(
+) -> Result<Vec<(EndpointId, bool, i64)>> {
+    let rows: Vec<(Vec<u8>, Text, Flag, i64)> = sqlx::query_as(concat!(
         "SELECT d.endpoint_id, d.product, ",
         crate::services::effective!("relay"),
-        " FROM devices d \
+        ", u.id FROM devices d \
          JOIN users u ON u.id = d.user_id LEFT JOIN two_factor t ON t.user_id = u.id \
          WHERE d.app_password_id IS NOT NULL AND u.enabled = 1 AND ",
         crate::services::effective!("direct"),
@@ -1469,8 +1469,10 @@ pub async fn admissible(
     .await?;
     Ok(rows
         .iter()
-        .filter(|(_, product, _)| products.is_remote(&product.0))
-        .filter_map(|(key, _, Flag(relay))| Some((EndpointId::from_slice(key)?, *relay)))
+        .filter(|(_, product, _, _)| products.is_remote(&product.0))
+        .filter_map(|(key, _, Flag(relay), user_id)| {
+            Some((EndpointId::from_slice(key)?, *relay, *user_id))
+        })
         .collect())
 }
 

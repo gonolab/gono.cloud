@@ -148,8 +148,9 @@ pub struct User {
     pub created_via: CreatedVia,
     /// When the server deletes it, if it asked for its deletion; it is disabled until then.
     pub deleting_at: Option<i64>,
-    /// The services it may use now: its switches ([`switches`]) and what its entitlements
-    /// grant ([`crate::service_grants`]).
+    /// The services it may use now: its switches ([`switches`]) and what it is granted, by its
+    /// entitlements ([`crate::service_grants`]) or funded metered usage
+    /// ([`crate::services::effective!`]).
     #[sqlx(flatten)]
     pub services: Services,
 }
@@ -188,7 +189,7 @@ pub struct NewUser<'a> {
 }
 
 /// The columns of [`User`] from `users` as `u`; the last ones are the services the account may
-/// use now ([`crate::services::EFFECTIVE_USER_COLUMNS`]): its switches or an entitlement's.
+/// use now ([`crate::services::EFFECTIVE_USER_COLUMNS`]): its switches or what it is granted.
 pub(crate) const USER_COLUMNS: &str = concat!(
     "u.id, u.username, u.display_name, u.enabled, u.is_admin, u.created_at, u.updated_at, \
      (u.password_hash IS NOT NULL) AS has_password, u.created_via, u.deleting_at, ",
@@ -398,7 +399,8 @@ async fn keep_an_admin(tx: &mut db::Tx, username: &Username) -> Result<()> {
 /// devices is retired: it is never given to another account (protocol 9.1). Its audit records
 /// stay until their retention ends ([`audit::RETENTION_SECS`]); `account.deleted`, by `actor`,
 /// records the username they belonged to. Its orders, refunds and coupon uses stay for the
-/// books, anonymized ([`crate::orders::anonymize_in`]): a random number replaces the account in
+/// books, anonymized ([`crate::orders::anonymize_in`]), with its credit ledger, usage charges
+/// and bills; credits left are forfeited: a random number replaces the account in
 /// them. The last enabled admin cannot be deleted.
 pub async fn delete(
     pool: &Pool,
@@ -435,6 +437,9 @@ pub async fn delete(
         .execute(&mut *tx)
         .await?;
     crate::mandates::end_all_in(&mut tx, user.id, db::unix_now()).await?;
+    // Credits left are forfeited (D19), and the usage of open bills is not billed.
+    crate::credits::forfeit_in(&mut tx, user.id, db::unix_now()).await?;
+    crate::bills::void_open_in(&mut tx, user.id, db::unix_now()).await?;
     crate::orders::anonymize_in(&mut tx, user.id).await?;
     events::queue_all_in(&mut tx, user.id, &Event::AccountDeleted, db::unix_now()).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")
@@ -557,6 +562,16 @@ pub async fn set_enabled(pool: &Pool, username: &Username, enabled: bool) -> Res
     Ok(())
 }
 
+/// The username and email address of account `user_id`, for a message to it.
+pub async fn addressee(pool: &Pool, user_id: i64) -> Result<Option<(String, Option<String>)>> {
+    let row: Option<(Text, Option<Text>)> =
+        sqlx::query_as("SELECT username, email FROM users WHERE id = ?")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(username, email)| (username.0, email.map(|email| email.0))))
+}
+
 /// Whether the account `user_id` has an email address.
 pub async fn has_email(pool: &Pool, user_id: i64) -> Result<bool> {
     let email: Option<Option<Text>> = sqlx::query_scalar("SELECT email FROM users WHERE id = ?")
@@ -575,8 +590,9 @@ pub async fn by_id(pool: &Pool, user_id: i64) -> Result<Option<User>> {
         .await?)
 }
 
-/// The switches of account `user_id`: the services an admin turned on, without what its
-/// entitlements grant ([`crate::service_grants`]), which [`User::services`] includes.
+/// The switches of account `user_id`: the services an admin turned on, without what it is
+/// granted (by its entitlements, [`crate::service_grants`], or funded metered usage), which
+/// [`User::services`] includes.
 pub async fn switches(pool: &Pool, user_id: i64) -> Result<Option<Services>> {
     let sql = format!(
         "SELECT {} FROM users WHERE id = ?",

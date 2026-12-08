@@ -9,6 +9,7 @@
 //! | `GET /account/direct` | Direct connections: the devices registered for remote access. |
 //! | `GET /account/relay` | Relay: its address, the rate it reads the account's devices at, those connected to it now and the sessions they reported (see [`relay`]). |
 //! | `GET /account/products` | Products: the licence-only products, with the account's entitlement, seats and devices of each (see [`products`]). |
+//! | `GET /account/billing` | Billing, while the server meters usage: credits or postpaid terms, this month's usage, bills and the ledger (see [`billing`]). |
 //! | `POST /account/display-name` | Change the display name. |
 //! | `POST /account/password` | Change the web login password (needs the current one). The other browser sessions end; this one stays. |
 //! | `POST /account/username` | Change the username of an account made by a sign-up, until a device or app signed in to it (once a day). |
@@ -49,7 +50,8 @@
 //! tab belongs to direct connections, which admit the account's devices to the relay already,
 //! at the limited rate; the tab says whether the relay service raises that to the full rate.
 //! The products tab is the exception: it belongs to no service, and is listed only while this
-//! server issues licences ([`products::offered`]).
+//! server issues licences ([`products::offered`]); so is the billing tab, listed only while the
+//! server meters usage ([`billing::offered`]).
 //!
 //! The forms of a tab need its service as well: without it they answer the tab's notice with
 //! `403`, and so does the confirmation page of a device's revocation. While the server does
@@ -70,6 +72,7 @@
 //! the form, or a confirmation of the same browser session in the last
 //! [`web::CONFIRM_TTL_SECS`].
 
+pub(crate) mod billing;
 pub(crate) mod checkout;
 pub(crate) mod email;
 pub(crate) mod methods;
@@ -141,17 +144,20 @@ pub enum Tab {
     Relay,
     /// The licence-only products: entitlements, seats and devices.
     Products,
+    /// Metered usage: credits or postpaid terms, usage, bills and the ledger.
+    Billing,
 }
 
 impl Tab {
     /// Every tab, in the order of the tab bar.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Overview,
         Self::Webdav,
         Self::S3,
         Self::Direct,
         Self::Relay,
         Self::Products,
+        Self::Billing,
     ];
 
     /// Where the tab lives: [`OVERVIEW`], `/account/webdav`, ...
@@ -163,6 +169,7 @@ impl Tab {
             Self::Direct => format!("{ACCOUNT}/direct"),
             Self::Relay => format!("{ACCOUNT}/relay"),
             Self::Products => format!("{ACCOUNT}/products"),
+            Self::Billing => format!("{ACCOUNT}/billing"),
         }
     }
 
@@ -181,7 +188,7 @@ impl Tab {
     /// limited rate, and the tab says whether the relay service raises it.
     fn service(self) -> Option<Service> {
         match self {
-            Self::Overview | Self::Products => None,
+            Self::Overview | Self::Products | Self::Billing => None,
             Self::Webdav => Some(Service::Webdav),
             Self::S3 => Some(Service::S3),
             Self::Direct | Self::Relay => Some(Service::Direct),
@@ -197,6 +204,7 @@ impl Tab {
             Self::Direct => t.svc_direct,
             Self::Relay => t.svc_relay,
             Self::Products => t.account_products,
+            Self::Billing => t.account_billing,
         }
     }
 
@@ -364,7 +372,11 @@ impl AccountFrame {
         Self {
             tabs: Tab::ALL
                 .into_iter()
-                .filter(|each| *each != Tab::Products || products::offered(state))
+                .filter(|each| match each {
+                    Tab::Products => products::offered(state),
+                    Tab::Billing => billing::offered(state),
+                    _ => true,
+                })
                 .map(|each| TabLink {
                     href: each.path(),
                     label: each.label(t),
@@ -774,7 +786,11 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
                     .iter()
                     .map(|ending| orders::ending_line(state, t, visitor.lang(), ending))
                     .collect(),
-                blockers: review.blockers.iter().map(orders::blocker_line).collect(),
+                blockers: review
+                    .blockers
+                    .iter()
+                    .map(|blocker| orders::blocker_line(t, blocker))
+                    .collect(),
                 chrome,
                 frame,
                 services: service_lines(state, visitor, &grants, now),
@@ -851,6 +867,8 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
             Ok(None) => off_page(visitor, frame, not_offered, StatusCode::OK),
             Err(err) => internal(visitor, "products", &err),
         },
+        // A page of its own ([`billing::page`]), whose forms show their errors there.
+        Tab::Billing => Tab::Billing.back(),
     }
 }
 

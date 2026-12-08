@@ -153,6 +153,9 @@ pub struct AppState {
     /// How many years the anonymized orders of deleted accounts are kept
     /// (`[billing] retention_years`), which the deletion review tells.
     pub billing_retention_years: u32,
+    /// Where metered usage is counted, when a product prices it
+    /// ([`gono_server_core::metering`], [`crate::metered`]).
+    pub metering: Option<gono_server_core::metering::Counters>,
 }
 
 impl AppState {
@@ -598,7 +601,11 @@ async fn serve_dav(state: &AppState, identity: Arc<Identity>, request: Request) 
             .await
             .map(Body::new);
     }
-    state.dav.handle(identity, request).await.map(Body::new)
+    let user_id = identity.user_id;
+    let method = request.method().clone();
+    let response = state.dav.handle(identity, request).await.map(Body::new);
+    crate::metered::count_response(state, user_id, &method, &response);
+    response
 }
 
 /// `/remote.php/dav/uploads/<user>/...`: chunked upload v2 ([`ChunkedUploads`]) in the
@@ -756,6 +763,7 @@ mod tests {
             products: Arc::new(gono_server_core::products::testing()),
             pages: None,
             billing_retention_years: 10,
+            metering: None,
             licences: None,
         };
         Fixture {

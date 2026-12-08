@@ -392,6 +392,8 @@ pub struct UserPage {
     pub products: Option<Vec<super::entitlements::ProductPanel>>,
     /// What it stores and its quota.
     pub quota: super::quota::QuotaPanel,
+    /// Its metered usage, credits and bills; `None` while the server meters nothing.
+    pub billing: Option<super::billing::BillingPanel>,
 }
 
 /// One device registered for remote access.

@@ -205,7 +205,7 @@ async fn grants_open_services_wherever_they_are_checked_and_close_on_a_lapse() {
     let key = register(&pool, alice, 2).await.unwrap();
     assert_eq!(
         devices::admissible(&pool, &REGISTRY, false).await.unwrap(),
-        [(key, true)]
+        [(key, true, alice)]
     );
 
     // Nothing changes before the plus month ends.

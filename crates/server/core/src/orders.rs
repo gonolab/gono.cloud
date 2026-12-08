@@ -33,8 +33,9 @@ use sqlx::FromRow;
 
 use crate::{
     audit::Actor,
+    bills,
     codes::{self, Gift},
-    coupons,
+    coupons, credits,
     db::{self, Pool, Tx},
     entitlements::{self, Entitlement, NewGrant, Source},
     error::{Error, Result},
@@ -479,6 +480,50 @@ pub(crate) async fn insert_in(
     Ok(order)
 }
 
+/// Input of [`insert_plain_in`]: an order at a set amount, of no plan's quote.
+pub(crate) struct Plain<'a> {
+    pub user_id: i64,
+    pub product: &'a str,
+    /// What it pays for: a bill's number ([`crate::bills`]).
+    pub plan: &'a str,
+    pub amount: i64,
+    pub currency: &'a str,
+    pub channel: &'a str,
+}
+
+/// Inserts a pending order of `plain` inside `tx`: one at its amount, no coupon, no offer.
+pub(crate) async fn insert_plain_in(tx: &mut Tx, plain: &Plain<'_>, now: i64) -> Result<Order> {
+    if !is_channel(plain.channel) {
+        return Err(Error::InvalidOrder(
+            "the channel must be 1 to 32 lower-case letters, digits, '-' and '_'",
+        ));
+    }
+    let quote = Quote {
+        kind: Kind::Plan,
+        product: plain.product.to_owned(),
+        plan: plain.plan.to_owned(),
+        tier: String::new(),
+        currency: plain.currency.to_owned(),
+        quantity: 1,
+        list: plain.amount,
+        offer: None,
+        kept: None,
+        coupon_price: None,
+        coupon: None,
+        basis: quotes::Basis::List,
+        price: plain.amount,
+        subtotal: plain.amount,
+        credit: 0,
+        amount: plain.amount,
+        secs: None,
+        until: None,
+        replaces: None,
+        renewal: false,
+        perpetual: false,
+    };
+    insert_in(tx, plain.user_id, &quote, plain.channel, now).await
+}
+
 /// Closes pending order `id` unpaid (cancelled, or its payment expired) and releases its
 /// coupon. Returns `false` if it does not exist or is not pending.
 pub async fn close(pool: &Pool, id: i64, now: i64) -> Result<bool> {
@@ -556,7 +601,8 @@ pub async fn fulfil(
         ));
     };
     let plan = product.plan(&order.plan);
-    if plan.is_none() && order.kind != Kind::Seats {
+    let pays_bill = bills::pays_bill(&order);
+    if plan.is_none() && order.kind != Kind::Seats && !pays_bill {
         return Err(Error::InvalidOrder(
             "the order's plan is not in the configuration",
         ));
@@ -617,6 +663,41 @@ pub async fn fulfil(
         ..NewGrant::of(product, plan, Source::Order, Actor::Server)
     };
     let entitlement = match (order.kind, plan) {
+        _ if pays_bill => {
+            bills::paid_in(&mut tx, &order, now).await?;
+            entitlements::get_in(&mut tx, Some(product), order.user_id, &product.slug, now).await?
+        }
+        (Kind::Plan, Some(plan)) if plan.credits => {
+            // The list price buys as many credits; the quote refused another currency than
+            // the account's, so a top-up in one is kept off the balance for an admin to see.
+            let top_up = credits::top_up_in(
+                &mut tx,
+                order.user_id,
+                &order.currency,
+                order.list_amount,
+                order.id,
+                now,
+            )
+            .await?;
+            if let credits::TopUp::OtherCurrency(currency) = top_up {
+                crate::audit::record_in(
+                    &mut tx,
+                    &crate::audit::Record::new(
+                        order.user_id,
+                        "credits.other_currency",
+                        Actor::Server,
+                    )
+                    .details(serde_json::json!({
+                        "order": order.id,
+                        "currency": order.currency,
+                        "credits": currency,
+                    })),
+                    now,
+                )
+                .await?;
+            }
+            entitlements::get_in(&mut tx, Some(product), order.user_id, &product.slug, now).await?
+        }
         (Kind::Plan, Some(plan)) => Some(
             entitlements::grant_in(&mut tx, order.user_id, &grant(plan, None), now)
                 .await?
@@ -734,7 +815,10 @@ async fn adjust_for(
     if order.status != Status::Pending || !matches!(order.kind, Kind::Plan | Kind::Upgrade) {
         return Ok(None);
     }
-    let Some((product, plan)) = products.plan(&order.product, &order.plan) else {
+    let Some((product, plan)) = products
+        .plan(&order.product, &order.plan)
+        .filter(|(_, plan)| !plan.credits)
+    else {
         return Ok(None);
     };
     let new = NewGrant {
@@ -964,6 +1048,7 @@ pub async fn latest(
 /// the account. Amounts, times and the channels' transaction ids stay.
 pub(crate) async fn anonymize_in(tx: &mut Tx, user_id: i64) -> Result<()> {
     let anonymous = -rand::rng().random_range(1..i64::MAX);
+    credits::anonymize_in(tx, user_id, anonymous).await?;
     for table in [
         "orders",
         "refunds",

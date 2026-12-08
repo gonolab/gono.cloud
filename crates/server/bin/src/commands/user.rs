@@ -441,7 +441,7 @@ async fn services(
     disable: Option<ServiceList>,
 ) -> anyhow::Result<()> {
     let user = users::get(pool, username).await?;
-    // The switches, not what entitlements grant beside them.
+    // The switches, not what entitlements or metered usage grant beside them.
     let switches = users::switches(pool, user.id)
         .await?
         .unwrap_or(user.services);

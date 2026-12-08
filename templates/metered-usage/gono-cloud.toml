@@ -1,0 +1,85 @@
+# Template T5, metered usage: the tables to add to /etc/gono-cloud/gono-cloud.toml for a product
+# "my-cloud" (rename it: [a-z0-9-]{1,32}). The rest of the file (server, database, [smtp],
+# [payments.*]) is the server's own: config.example.toml. `gono-cloud config check` shows what the
+# server makes of it, the meters included.
+
+# How long an issued bill may wait for its payment before the account falls to its free tier, and
+# how long the books of deleted accounts (orders, credits ledger, bills) are kept.
+[billing]
+due_days = 7
+retention_years = 10
+
+[products.my-cloud]
+name = "My Cloud"
+name_zh = "我的云"
+site_name = "My Cloud"
+class = "licence-only"            # sold on the account pages; no devices of its own
+# The services an account may use while its usage is paid for (credits left, or postpaid within
+# its cap), without an admin switching them on. Spent credits, the cap or an overdue bill take
+# it down to the free tier: direct connections with the relay at the limited rate.
+services = ["files", "webdav", "s3", "relay"]
+
+# A monthly plan for those who use the cloud every month: it includes an allowance of each meter
+# (`included` below) while it runs; usage beyond it is charged like everyone else's.
+[products.my-cloud.plans.month]
+months = 1
+name = "Monthly allowance"
+name_zh = "月度套餐"
+
+# Top-ups of prepaid credits: a paid order adds its list price to the account's credits, in the
+# currency it was paid in. An account keeps one currency (the first top-up or an admin sets it).
+[products.my-cloud.plans.credits-50]
+credits = true
+name = "¥50 of credits"
+name_zh = "充值 ¥50"
+
+[products.my-cloud.plans.credits-100]
+credits = true
+name = "¥100 of credits"
+name_zh = "充值 ¥100"
+
+[products.my-cloud.plans.credits-200]
+credits = true
+name = "¥200 of credits"
+name_zh = "充值 ¥200"
+
+[products.my-cloud.sale]
+terms_url = "https://example.com/my-cloud/terms"
+utc_offset = "+08:00"             # the months of the allowance and of the bills
+
+[products.my-cloud.sale.prices.CNY]
+month = "20.00"
+credits-50 = "50.00"
+credits-100 = "100.00"
+credits-200 = "200.00"
+
+# The meters, each priced per unit in every currency of the sale. Counted per account, written
+# every minute and charged by the hour.
+
+# Bytes relayed at the full rate between the account's devices (the limited rate is free).
+[products.my-cloud.meters.relay_bytes]
+unit = "1 GB"
+included = "20 GB"                # a month, with the monthly plan
+prices.CNY = "0.80"
+
+# Bytes downloaded: WebDAV, the web file UI, direct links, and S3 objects (for the bucket's owner).
+[products.my-cloud.meters.download_bytes]
+unit = "1 GB"
+included = "50 GB"
+prices.CNY = "0.50"
+
+# Storage, sampled hourly: a price per size stored for a day.
+[products.my-cloud.meters.storage_gb_days]
+unit = "1 GB"
+included = "10 GB"                # stored, with the monthly plan
+prices.CNY = "0.01"
+
+# S3 requests.
+[products.my-cloud.meters.requests]
+unit = 10000
+included = "100000"
+prices.CNY = "0.05"
+
+# The pages of ./pages: /products/my-cloud, its purchase page's text and its footer.
+[pages]
+dir = "pages"

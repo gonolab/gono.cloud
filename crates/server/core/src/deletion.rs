@@ -2,24 +2,39 @@
 //! the account deletes itself, the admin UI before an admin deletes it.
 //!
 //! - **Blockers** ([`Blocker`]) refuse an account's own deletion until it deals with them; an
-//!   admin sees them and may still delete. None exist yet: later features add theirs here (a
-//!   payment under way).
+//!   admin sees them and may still delete: a bill of metered usage to be paid.
 //! - **Endings** ([`Ending`]) are what goes with the account, for it to know: the time it paid
 //!   for, the offer prices it kept, codes it bought that nobody redeemed (they stay valid), its
-//!   auto-renewals (cancelled, at their channels too, [`crate::mandates`]), and the records of
-//!   its sales, which stay anonymized for the books.
+//!   auto-renewals (cancelled, at their channels too, [`crate::mandates`]), prepaid credits left
+//!   (forfeited, D19), metered usage not billed yet, and the records of its sales, which stay
+//!   anonymized for the books.
 
-use crate::{codes, db::Pool, entitlements, error::Result, mandates::State, products::Products};
+use crate::{
+    bills, codes, credits, db::Pool, entitlements, error::Result, mandates::State,
+    products::Products,
+};
 
 /// What refuses an account's own deletion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Blocker {}
+pub enum Blocker {
+    /// A bill of metered usage is to be paid ([`crate::bills`]).
+    UnpaidBill {
+        /// Its number.
+        number: String,
+        /// What it comes to, in minor units.
+        amount: i64,
+        /// Its currency.
+        currency: String,
+    },
+}
 
 impl Blocker {
     /// The code APIs answer with.
     pub fn as_str(&self) -> &'static str {
-        match *self {}
+        match self {
+            Self::UnpaidBill { .. } => "unpaid_bill",
+        }
     }
 }
 
@@ -56,6 +71,20 @@ pub enum Ending {
         /// The payment channel.
         channel: String,
     },
+    /// Prepaid credits left: forfeited (D19), not refunded.
+    Credits {
+        /// How much, in minor units.
+        balance: i64,
+        /// Its currency.
+        currency: String,
+    },
+    /// Metered usage of this month on a postpaid account: not billed.
+    UnbilledUsage {
+        /// What it came to, in minor units.
+        amount: i64,
+        /// Its currency.
+        currency: String,
+    },
     /// Its orders: kept for the books without the account for this many years, then deleted.
     Records {
         /// How many.
@@ -73,6 +102,8 @@ impl Ending {
             Self::KeptPrices { .. } => "kept_prices",
             Self::UnredeemedCodes { .. } => "unredeemed_codes",
             Self::AutoRenewal { .. } => "auto_renewal",
+            Self::Credits { .. } => "credits",
+            Self::UnbilledUsage { .. } => "unbilled_usage",
             Self::Records { .. } => "records",
         }
     }
@@ -132,6 +163,24 @@ pub async fn review(
                 channel: mandate.channel,
             }),
     );
+    if let Some((balance, currency)) = credits::forfeitable(pool, user_id).await? {
+        endings.push(Ending::Credits { balance, currency });
+    }
+    for bill in bills::unbilled(pool, user_id).await? {
+        endings.push(Ending::UnbilledUsage {
+            amount: bill.amount,
+            currency: bill.currency,
+        });
+    }
+    let blockers = bills::unpaid(pool, user_id)
+        .await?
+        .into_iter()
+        .map(|bill| Blocker::UnpaidBill {
+            number: bill.number,
+            amount: bill.amount,
+            currency: bill.currency,
+        })
+        .collect();
     let orders: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE user_id = ? AND status <> 'pending'")
             .bind(user_id)
@@ -143,8 +192,5 @@ pub async fn review(
             years: retention_years,
         });
     }
-    Ok(Review {
-        blockers: Vec::new(),
-        endings,
-    })
+    Ok(Review { blockers, endings })
 }

@@ -109,6 +109,7 @@ async fn fixture_with(files: bool) -> Fixture {
         products: Arc::new(gono_server_core::products::testing()),
         pages: None,
         billing_retention_years: 10,
+        metering: None,
         licences: None,
     };
     Fixture {
@@ -3978,6 +3979,7 @@ async fn a_device_that_needs_two_step_verification_is_sent_to_the_overview_and_b
     );
 }
 
+mod billing;
 mod code_sign_in;
 mod commerce;
 mod email;

@@ -1,0 +1,42 @@
+{%- extends "account/frame.html" -%}
+{%- block title %}{{ title }}{% endblock -%}
+{%- block content %}
+<div class="stack">
+  <section class="panel" aria-labelledby="bill-title">
+    <div class="panel-head"><div><h2 id="bill-title">{{ title }}</h2></div><a class="btn sm ghost" href="/account/billing">{{ chrome.t.account_billing }}</a></div>
+    <div class="panel-body">
+      {%- if let Some(error) = error %}
+      <div class="flash bad" role="alert">{{ error }}</div>
+      {%- endif %}
+      <dl class="facts">
+      {%- for (label, value) in facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+      {%- if let Some(closed) = closed %}
+      <div class="flash warn" role="status">{{ closed }}</div>
+      {%- endif %}
+    </div>
+    {%- if !lines.is_empty() %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.billing_meter }}</th><th>{{ chrome.t.billing_used }}</th><th>{{ chrome.t.billing_included }}</th><th>{{ chrome.t.order_amount }}</th></tr></thead>
+      <tbody>
+      {%- for line in lines %}
+        <tr><td>{{ line.meter }}</td><td class="num">{{ line.used }}</td><td class="num">{{ line.included }}</td><td class="num">{{ line.charged }}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    {%- endif %}
+    {%- if let Some(action) = pay %}
+    <form class="panel-body sep" method="post" action="{{ action }}">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <fieldset>
+        <legend>{{ chrome.t.pay_method }}</legend>
+        {%- for choice in choices %}
+        <label class="check"><input type="radio" name="pay" value="{{ choice.value }}"{% if choice.checked %} checked{% endif %} required><span>{{ choice.label }}</span></label>
+        {%- endfor %}
+      </fieldset>
+      <p class="actions"><button class="btn primary" type="submit">{{ pay_label }}</button></p>
+    </form>
+    {%- endif %}
+  </section>
+</div>
+{%- endblock %}

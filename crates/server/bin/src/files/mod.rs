@@ -167,6 +167,15 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{ACCOUNT}/direct"), get(account::direct_tab))
         .route(&format!("{ACCOUNT}/relay"), get(account::relay_tab))
         .route(&format!("{ACCOUNT}/products"), get(account::products_tab))
+        .route(&format!("{ACCOUNT}/billing"), get(account::billing::page))
+        .route(
+            &format!("{ACCOUNT}/billing/bills/{{number}}"),
+            get(account::billing::bill_page),
+        )
+        .route(
+            &format!("{ACCOUNT}/billing/bills/{{number}}/pay"),
+            post(account::billing::pay),
+        )
         .route(
             &format!("{ACCOUNT}/purchase/{{product}}"),
             get(account::purchase::page),
@@ -1412,6 +1421,7 @@ async fn download(
     )
     .await;
     let mut response = response.map(Body::new);
+    crate::metered::count_response(state, visitor.identity.user_id, method, &response);
     if let Some(kind) = inline_type {
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
@@ -1477,9 +1487,12 @@ async fn zip_download(
             let _ = sender.send(Err(err)).await;
         }
     });
-    let body = Body::from_stream(futures_util::stream::unfold(
-        receiver,
-        |mut receiver| async move { receiver.recv().await.map(|item| (item, receiver)) },
+    let body = Body::from_stream(crate::metered::counting(
+        state.metering.clone(),
+        visitor.identity.user_id,
+        futures_util::stream::unfold(receiver, |mut receiver| async move {
+            receiver.recv().await.map(|item| (item, receiver))
+        }),
     ));
     let mut response = body.into_response();
     let headers = response.headers_mut();

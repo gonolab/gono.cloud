@@ -58,6 +58,12 @@ pub enum EventKind {
     AccountDeleting,
     #[cfg_attr(feature = "runtime", component(name = "account-deleted"))]
     AccountDeleted,
+    #[cfg_attr(feature = "runtime", component(name = "credits-low"))]
+    CreditsLow(CreditsLow),
+    #[cfg_attr(feature = "runtime", component(name = "bill-issued"))]
+    BillIssued(BillIssued),
+    #[cfg_attr(feature = "runtime", component(name = "bill-overdue"))]
+    BillOverdue(BillOverdue),
 }
 
 /// `order.paid`.
@@ -156,4 +162,42 @@ pub struct MandateChargeFailed {
 )]
 pub struct DeviceEvent {
     pub device: i64,
+}
+
+/// `credits.low`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct CreditsLow {
+    pub balance: Money,
+}
+
+/// `bill.issued`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct BillIssued {
+    pub number: String,
+    pub amount: Money,
+    #[cfg_attr(feature = "runtime", component(name = "due-at"))]
+    pub due_at: Timestamp,
+}
+
+/// `bill.overdue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct BillOverdue {
+    pub number: String,
+    pub amount: Money,
 }
