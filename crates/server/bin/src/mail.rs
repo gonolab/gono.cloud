@@ -304,8 +304,8 @@ impl Ending {
 /// ([`gono_server_core::sales::REMIND_SECS`] before it), with the link to its purchase page;
 /// a free trial's end and the end of a perpetual licence's updates (`ending`) are told as
 /// such. The server keeps no language per account, so the message is in Chinese and in
-/// English; the end is given in `utc_offset` (seconds east of UTC, `[sales.<product>]
-/// utc_offset`).
+/// English; the end is given in `utc_offset` (seconds east of UTC,
+/// `[products.<slug>.sale] utc_offset`).
 pub fn subscription_ending(
     base_url: &Url,
     username: &str,
