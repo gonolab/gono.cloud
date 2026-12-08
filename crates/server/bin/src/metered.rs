@@ -106,7 +106,8 @@ const PER_PASS: i64 = 100;
 /// The task of metered usage: every [`INTERVAL`] each instance adds what it counted to the
 /// database under its own name ([`metering::flush`]); the instance that holds the lease
 /// `metering` then samples storage once an hour, charges the hours that ended, issues bills
-/// and marks them overdue, and mails the notices due.
+/// (collecting those a mandate pays, and again those whose collection never started) and marks
+/// them overdue, and mails the notices due.
 #[derive(Debug, Clone)]
 pub struct Metering {
     /// The database.
@@ -177,6 +178,15 @@ impl Metering {
                 }
             }
             Err(err) => tracing::warn!(error = %err, "cannot issue bills"),
+        }
+        // Bills whose collection never started, as a failure above leaves them.
+        match bills::uncollected(&self.db, PER_PASS).await {
+            Ok(uncollected) => {
+                for bill in &uncollected {
+                    self.collect(bill, now).await;
+                }
+            }
+            Err(err) => tracing::warn!(error = %err, "cannot read the bills to collect"),
         }
         match bills::mark_overdue(&self.db, &self.products, now, PER_PASS).await {
             Ok(overdue) if !overdue.is_empty() => {

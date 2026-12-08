@@ -438,7 +438,8 @@ compatible within a major version: released clients keep working with newer serv
   lower), through a channel of the product's sale that charges varying amounts; channels that
   cannot are not offered. A bill of the product issued while it is active and not above the
   cap is charged by the renewal job: the mail of the issued bill says so, and
-  its page and the mini program take no payment meanwhile (`409 collecting`). A refused or
+  its page and the mini program take no payment meanwhile (`409 collecting`); a bill whose
+  collection did not start (an error) is taken up by the metering job's next pass. A refused or
   failed charge is not tried again: the bill is left to its page and the overdue rules, with a
   mail; two bills in a row that could not be charged end it, with a mail. Cancelling, ends at
   the channel, the deletion page (`automatic_bills`, with its `product`), the admin UI and

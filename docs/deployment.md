@@ -2000,7 +2000,9 @@ signing, charging, failing or cancelling one leaves the others alone.
   and is paid on its page), the bill's page says "Being charged automatically" and takes no
   payment meanwhile, and the renewal job (lease `mandates`) places the bill's order, tells
   the buyer through the channel where it asks for that and charges it. A paid charge pays the
-  bill like a payment on its page ("Paid automatically").
+  bill like a payment on its page ("Paid automatically"). A bill whose collection did not
+  start when it was issued (an error, or a server that stopped) is taken up by the metering
+  job's next pass.
 - **Failures.** A refused or failed charge is not tried again: the bill goes back to its page
   ("The automatic charge failed: pay it here"), the account is mailed with its due date, and
   the overdue rules apply as to any bill. Two bills in a row that could not be charged end

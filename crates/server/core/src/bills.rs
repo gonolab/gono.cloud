@@ -172,6 +172,26 @@ async fn select_in<'q>(
     Ok(rows.into_iter().filter_map(bill_of).collect())
 }
 
+/// Bills to be paid (issued or overdue) that no mandate collects though one would: their
+/// account has an active mandate of their product's bills in their currency, signed before they
+/// were issued, and no mandate ever marked them ([`crate::mandates::collect_bill`] failed for
+/// them, or the instance stopped before it ran). The oldest first, at most `limit`, for the metered
+/// job to collect again.
+pub async fn uncollected(pool: &Pool, limit: i64) -> Result<Vec<Bill>> {
+    let mut conn = pool.acquire().await?;
+    select_in(
+        &mut conn,
+        "state IN ('issued', 'overdue') AND collection IS NULL AND mandate_id IS NULL \
+         AND issued_at IS NOT NULL \
+         AND EXISTS (SELECT 1 FROM payment_mandates m WHERE m.user_id = bills.user_id \
+         AND m.product = bills.product AND m.kind = 'bills' AND m.state = 'active' \
+         AND m.currency = bills.currency AND m.signed_at <= bills.issued_at) \
+         ORDER BY id LIMIT ?",
+        |query| query.bind(limit),
+    )
+    .await
+}
+
 /// Bill `id`.
 pub async fn get(pool: &Pool, id: i64) -> Result<Option<Bill>> {
     let mut conn = pool.acquire().await?;

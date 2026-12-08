@@ -1,8 +1,9 @@
 //! Automatic payment of postpaid bills (D42) and organizations' auto-renewal (D43) through the
 //! router and the renewal job, with the fake channel of [`super::renewals`] that signs mandates
 //! of bills: signing on the billing tab with its consent and cap, a bill collected and paid,
-//! refused charges mailed and ending it, cancelling, the payer signing for its organization,
-//! and the payer before told when it hands the organization over.
+//! refused charges mailed and ending it, cancelling, the mail of an issued bill saying how it is
+//! paid, the payer signing for its organization, and the payer before told when it hands the
+//! organization over.
 
 use std::sync::Arc;
 
@@ -24,7 +25,7 @@ use super::{
     Browser, Fixture, billing, fixture, offer_products,
     renewals::{CHANNEL, Charge, Signer, mails},
 };
-use crate::{mail::MemoryMailer, payments::Engine, renewals::Renewer};
+use crate::{mail::MemoryMailer, metered::Metering, payments::Engine, renewals::Renewer};
 
 const DAY: i64 = 86_400;
 
@@ -333,6 +334,70 @@ async fn bills_are_paid_automatically_once_signed_on_the_billing_tab() {
         .unwrap();
     assert_eq!(ended.state, State::Cancelled);
     assert_eq!(signer.cancelled(), vec![mandate.number.clone()]);
+}
+
+#[tokio::test]
+async fn the_mail_of_an_issued_bill_says_how_it_is_paid() {
+    let (f, _signer, mailer, alice) = autopaying().await;
+    let mandate = signed_bills(&f.state.db, alice, 20_000).await;
+    // Issued, but their collection never started (it failed, or the server stopped).
+    let small = insert_bill(&f.state.db, alice, 12_000, db::unix_now() - 62 * DAY).await;
+    let large = insert_bill(&f.state.db, alice, 30_000, db::unix_now() - 31 * DAY).await;
+    let metering = Metering {
+        db: f.state.db.clone(),
+        products: Arc::clone(&f.state.products),
+        counters: metering::Counters::new(&f.state.products),
+        due_days: 14,
+        mailer: f.state.mailer.clone(),
+        base_url: (*f.state.base_url).clone(),
+    };
+    metering.run_once().await;
+
+    assert_eq!(
+        mandates::collection_of(&f.state.db, small.id)
+            .await
+            .unwrap(),
+        Some((mandates::Collection::Collecting, 20_000, "CNY".to_owned()))
+    );
+    assert_eq!(
+        mandates::collection_of(&f.state.db, large.id)
+            .await
+            .unwrap()
+            .map(|(collection, ..)| collection),
+        Some(mandates::Collection::OverCap)
+    );
+    assert_eq!(
+        mandates::get(&f.state.db, mandate.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        State::Active
+    );
+    let sent = mails(&mailer, 2).await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let text_of = |bill: &Bill| {
+        sent.iter()
+            .find(|mail| mail.subject.contains(&bill.number))
+            .unwrap_or_else(|| panic!("no mail of {}: {sent:?}", bill.number))
+            .text
+            .clone()
+    };
+    let collected = text_of(&small);
+    for said in [
+        "It is charged through the automatic payment you turned on",
+        "这张账单将通过你开通的自动扣款支付",
+    ] {
+        assert!(collected.contains(said), "{said} in {collected}");
+    }
+    let over_cap = text_of(&large);
+    for said in [
+        "It is above the cap of your automatic payment, ¥200.00",
+        "金额超出自动扣款的上限（¥200.00）",
+    ] {
+        assert!(over_cap.contains(said), "{said} in {over_cap}");
+    }
+    assert!(!over_cap.contains("you\nneed not pay it yourself"));
 }
 
 #[tokio::test]

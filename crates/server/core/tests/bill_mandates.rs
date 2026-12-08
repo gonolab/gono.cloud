@@ -1,7 +1,8 @@
 //! Mandates of postpaid bills (D42) and organizations' auto-renewal and trials (D43) against a
 //! real database (SQLite, or MySQL with `GONO_TEST_MYSQL_URL`): a bill issued after the
 //! mandate was signed is collected through it up to its cap, paid by the order the mandate
-//! charges, or left to its page when the charge fails or the mandate ends; two failures in a
+//! charges, or left to its page when the charge fails or the mandate ends; a bill whose
+//! collection never started is found again; two failures in a
 //! row are counted for the mandate's end; each metered product's bills have a mandate of their
 //! own (D45); an organization's renewal renews its add-on seats at a price that
 //! includes them, and a refund of the renewal gives the seats their end back; handing an
@@ -416,6 +417,47 @@ async fn bills_are_collected_through_a_mandate_of_bills_up_to_its_cap() {
         "{:?}",
         review.endings
     );
+}
+
+#[tokio::test]
+async fn bills_whose_collection_never_started_are_found_again() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    postpaid(&pool, alice, Some(50_000)).await;
+    postpaid(&pool, bob, Some(50_000)).await;
+    let before = bill(&pool, alice, 1_000, NOW - 40 * DAY, NOW - DAY).await;
+    signed(
+        &pool,
+        alice,
+        Pays::Bills,
+        "metered",
+        mandates::BILLS_PLAN,
+        20_000,
+        NOW,
+    )
+    .await;
+    // Bob renews a plan automatically, not his bills.
+    signed(&pool, bob, Pays::Plan, "metered", "month", 1_000, NOW).await;
+    let issued_at = NOW + 2 * DAY;
+    let missed = bill(&pool, alice, 12_000, NOW - 10 * DAY, issued_at).await;
+    bill(&pool, bob, 12_000, NOW - 10 * DAY, issued_at).await;
+
+    // Only the bill a mandate signed before it would collect.
+    let found = bills::uncollected(&pool, 10).await.unwrap();
+    assert_eq!(
+        found.iter().map(|bill| bill.id).collect::<Vec<_>>(),
+        [missed.id]
+    );
+    mandates::collect_bill(&pool, &found[0], issued_at + 60)
+        .await
+        .unwrap();
+    assert_eq!(
+        collection(&pool, &missed).await,
+        Some(Collection::Collecting)
+    );
+    assert!(bills::uncollected(&pool, 10).await.unwrap().is_empty());
+    assert_eq!(collection(&pool, &before).await, None);
 }
 
 #[tokio::test]
