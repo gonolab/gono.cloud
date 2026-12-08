@@ -20,10 +20,9 @@
 //! A refund is at most what the order's payment has left after its refunds; refunds stay with
 //! their order, anonymized with it when the account is deleted. The audit log records each
 //! (`order.refunded`, with the admin's name when an admin made it), a refund of an anonymized
-//! order as a record of no account. An order whose time a later
-//! paid upgrade took over as credit is refunded, with any effect, only after that upgrade
-//! ([`Refusal::UpgradeFirst`]): the upgrade's refund gives the time back, and the credit would
-//! otherwise be paid out twice.
+//! order as a record of no account. An order whose time a later paid upgrade took over as
+//! credit is refunded, with any effect, only after that upgrade ([`Refusal::UpgradeFirst`]):
+//! the upgrade's refund gives the time back, and the credit would otherwise be paid out twice.
 
 use std::net::IpAddr;
 
