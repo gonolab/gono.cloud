@@ -516,6 +516,7 @@ same `server.bind` as everything else. These paths have to reach it:
 | Path | What it is |
 |---|---|
 | `/gono/v1/wechat/` and below | The mini program's API, on the host it sends its requests to (a request domain of its console). |
+| `/gono/v1/payments/<channel>/receipts` | The receipts of the mini program's store channels (virtual payment, a channel with `wechat = true`), on the same host, with bodies up to 64 KiB. |
 | `/q/` and below | The QR links of `wechat.qr_url_prefix`: a browser that opens one gets a page that says to scan the code with WeChat. |
 | `/<file name>` of `wechat.verify_file` | WeChat's verification file of the QR link rule, at the root of `qr_url_prefix`'s host. |
 | `/apps/assets/` and below | The stylesheet, script and icon of that page, which every page of the server loads. |
@@ -544,9 +545,10 @@ server {
 
     add_header Strict-Transport-Security "max-age=31536000" always;
 
-    # The mini program's API, the page of its QR links with its assets, and the verification
-    # file (its name as WeChat gave it, the file name of wechat.verify_file).
-    location ~ ^/(gono/v1/wechat/|q/|apps/assets/|AbCdEf1234\.txt$) {
+    # The mini program's API and its store receipts, the page of its QR links with its assets,
+    # and the verification file (its name as WeChat gave it, the file name of
+    # wechat.verify_file).
+    location ~ ^/(gono/v1/wechat/|gono/v1/payments/[a-z0-9-]+/receipts$|q/|apps/assets/|AbCdEf1234\.txt$) {
         proxy_pass http://gono_cloud;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -560,8 +562,9 @@ server {
 }
 ```
 
-The requests carry at most 4 KiB, so this block needs none of the main block's settings for
-large bodies and long transfers. The `gono_cloud` upstream is the main configuration's.
+The requests carry at most 64 KiB (a store receipt; 4 KiB otherwise), within nginx's default
+`client_max_body_size`, so this block needs none of the main block's settings for large bodies
+and long transfers. The `gono_cloud` upstream is the main configuration's.
 
 ### Caddy
 
@@ -569,7 +572,7 @@ large bodies and long transfers. The `gono_cloud` upstream is the main configura
 mp.example.cn {
 	header Strict-Transport-Security "max-age=31536000"
 
-	@wechat path /gono/v1/wechat/* /q/* /apps/assets/* /AbCdEf1234.txt
+	@wechat path /gono/v1/wechat/* /gono/v1/payments/*/receipts /q/* /apps/assets/* /AbCdEf1234.txt
 	handle @wechat {
 		reverse_proxy 127.0.0.1:16102
 	}

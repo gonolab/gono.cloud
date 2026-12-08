@@ -61,10 +61,12 @@ The page that made the QR code shows "Bound since ..." once the user reloads it.
 
 - **Base URL.** The endpoints are below `/gono/v1/wechat/` on the host the mini program is
   configured for: `server.base_url`'s host, or another host name that the operator forwards to
-  the server ([Deployment](#deployment)). HTTPS only.
+  the server ([Deployment](#deployment)); so are the receipts of store channels,
+  `/gono/v1/payments/<channel>/receipts` ([Store receipts](#store-receipts)). HTTPS only.
 - **Methods** are GET and POST only: `wx.request` has no PATCH.
 - **Requests** with a body send JSON (`Content-Type: application/json`, what `wx.request`
-  sends by default) of at most 4096 bytes. Unknown fields are ignored. A body that is not JSON,
+  sends by default) of at most 4096 bytes (a store receipt: what its channel expects, up to
+  64 KiB). Unknown fields are ignored. A body that is not JSON,
   lacks a field, has a field of the wrong type or is larger answers `bad_request`.
 - **Answers** are JSON (`application/json; charset=utf-8`, `Cache-Control: no-store`), except
   the `204` of `logout`. An error is `{"error": "<code>"}` with the status of
