@@ -27,7 +27,8 @@
 //! organization's ([`seat_grant!`], [`crate::organizations`]), and metered usage grants the
 //! metered product's services while the account's credits or postpaid terms pay for them, or
 //! its postpaid organization's ([`metering_grant!`], [`billed_to!`]); an overdue bill of the
-//! account or of its organization takes both grants away again ([`overdue_bill!`]).
+//! account or of its organization takes the metered grant away again ([`overdue_bill!`]), never
+//! what an entitlement grants (D15).
 //! Every check reads that one SQL expression, [`effective!`] (and [`EFFECTIVE_USER_COLUMNS`],
 //! [`Service::effective_sql`]): the request paths, the relay's directory and the quota review.
 //! The admin UI and the CLI show and change the switches; they show the grants beside them.
@@ -253,8 +254,9 @@ macro_rules! metering_grant {
 pub(crate) use metering_grant;
 
 /// SQL, for a query that joins `users` as `u`: whether account `u`, or the organization it
-/// belongs to, has an overdue bill (D15), which takes its metered services down to their free
-/// tier, whatever grants them; only an admin's switch keeps them.
+/// belongs to, has an overdue bill (D15), which takes what metered usage grants down to its
+/// free tier. What an entitlement grants and an admin's switch stay (design 6.2: files already
+/// stored and licences are untouched).
 macro_rules! overdue_bill {
     () => {
         "EXISTS (SELECT 1 FROM billing_accounts ob WHERE ob.limited_reason = 'overdue' \
@@ -267,10 +269,11 @@ pub(crate) use overdue_bill;
 
 /// SQL, for a query that joins `users` as `u`: whether account `u` may use the service
 /// `$service` now. This is the one place every service check reads: the account's own switch
-/// (an admin's, which nothing overrides), or what it is granted, by an entitlement
-/// ([`entitlement_grant!`]) or by metered usage ([`metering_grant!`]), unless a bill is overdue
-/// ([`overdue_bill!`]). Direct connections, with the relay at the limited rate, are the free
-/// tier an overdue bill falls back to (D15): it leaves them.
+/// (an admin's, which nothing overrides), what an entitlement grants ([`entitlement_grant!`]),
+/// or what metered usage grants ([`metering_grant!`]) unless a bill is overdue
+/// ([`overdue_bill!`]). An overdue bill downgrades the metered services only (D15, design 6.2):
+/// direct connections, with the relay at the limited rate, are the free tier it falls back to,
+/// and entitlements keep what they grant.
 macro_rules! effective {
     ("direct") => {
         concat!(
@@ -285,11 +288,11 @@ macro_rules! effective {
         concat!(
             "(u.service_",
             $service,
-            " = 1 OR ((",
+            " = 1 OR ",
             crate::services::entitlement_grant!($service),
-            " OR ",
+            " OR (",
             crate::services::metering_grant!($service),
-            ") AND NOT ",
+            " AND NOT ",
             crate::services::overdue_bill!(),
             "))"
         )

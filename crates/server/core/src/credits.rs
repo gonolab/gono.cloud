@@ -17,9 +17,9 @@
 //!   postpaid one over its cap, and any account with an overdue bill are **limited**
 //!   ([`refresh_in`]) and lose what metering grants: the relay serves its devices at the
 //!   limited rate, and its file services (the web files, WebDAV, S3) are closed with the grace
-//!   period of D18 ([`crate::quota::Reason::Unfunded`]). An overdue bill also takes away what
-//!   other grants give ([`crate::services::overdue_bill!`]); an admin's switches stay. A top-up,
-//!   a payment or an admin lifts it at once.
+//!   period of D18 ([`crate::quota::Reason::Unfunded`]). What entitlements grant and an
+//!   admin's switches stay (D15: an overdue bill downgrades the metered services only,
+//!   [`crate::services::overdue_bill!`]). A top-up, a payment or an admin lifts it at once.
 //! - **Low credits.** A balance below a fifth of the last top-up is low: the account is told
 //!   once (event `credits.low`, a mail) until the next top-up.
 
@@ -214,30 +214,25 @@ pub async fn limited(pool: &Pool, limit: i64) -> Result<Vec<Account>> {
 
 /// Of `users`, those whose file services lapsed for want of payment: the account's billing
 /// account is limited (its credits ran out, its cap is reached or a bill is overdue), metering
-/// grants a file service (the web files, WebDAV or S3) or, with a bill overdue, an entitlement
-/// does ([`crate::service_grants`]; D15 takes those down too), and no file service is open to
-/// it now, by the expression every check reads ([`crate::services::effective!`]): an admin's
-/// switch keeps them.
+/// grants a file service (the web files, WebDAV or S3), and no file service is open to it now,
+/// by the expression every check reads ([`crate::services::effective!`]): an admin's switch or
+/// an entitlement's grant keeps them (D15).
 pub async fn unfunded_among(pool: &Pool, users: &[i64]) -> Result<Vec<i64>> {
     let mut unfunded = Vec::new();
     for chunk in users.chunks(db::MAX_LIST) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
         // The billing account that pays for it (its own, or its postpaid organization's) is
-        // limited and metering gave file services, or a bill of its own or of its organization
-        // is overdue and an entitlement (its own or a seat) gave them.
+        // limited, or a bill of its own or of its organization is overdue, and metering gave
+        // file services.
         let sql = format!(
             "SELECT u.id FROM users u WHERE u.id IN ({placeholders}) \
-             AND ((EXISTS (SELECT 1 FROM billing_accounts b WHERE b.user_id = {} \
-                           AND b.limited_since IS NOT NULL) \
-                   AND EXISTS (SELECT 1 FROM metered_services ms \
-                               WHERE ms.service IN ('files', 'webdav', 's3'))) \
-                  OR ({} AND ({} OR {} OR {}))) \
+             AND (EXISTS (SELECT 1 FROM billing_accounts b WHERE b.user_id = {} \
+                          AND b.limited_since IS NOT NULL) OR {}) \
+             AND EXISTS (SELECT 1 FROM metered_services ms \
+                         WHERE ms.service IN ('files', 'webdav', 's3')) \
              AND NOT {} AND NOT {} AND NOT {}",
             crate::services::billed_to!(),
             crate::services::overdue_bill!(),
-            crate::services::entitlement_grant!("files"),
-            crate::services::entitlement_grant!("webdav"),
-            crate::services::entitlement_grant!("s3"),
             crate::services::effective!("files"),
             crate::services::effective!("webdav"),
             crate::services::effective!("s3"),

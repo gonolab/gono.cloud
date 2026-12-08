@@ -39,7 +39,11 @@ const NOW: i64 = 1_799_539_200;
 static TEAM: LazyLock<Products> = LazyLock::new(|| team(3));
 
 fn team(seats: i64) -> Products {
-    Products::from_toml(&format!(
+    Products::from_toml(&team_toml(seats)).unwrap()
+}
+
+fn team_toml(seats: i64) -> String {
+    format!(
         r#"
 [products.team]
 name = "Team"
@@ -83,8 +87,7 @@ months = 1
 [products.solo.sale.prices.CNY]
 month = "10"
 "#
-    ))
-    .unwrap()
+    )
 }
 
 /// A metered product whose funded usage opens the server's services.
@@ -861,6 +864,98 @@ async fn an_organizations_bill_carries_its_members_usage() {
     let paid = bills::get(&pool, bill.id).await.unwrap().unwrap();
     assert_eq!(paid.state, State::Paid);
     assert!(paid.user_id < 0);
+}
+
+/// An organization's overdue bill takes its members' metered services to their free tier only
+/// (D15, design 6.2): a seat keeps what the organization's entitlement grants.
+#[tokio::test]
+async fn an_overdue_organization_bill_leaves_its_seats() {
+    let (_dir, pool) = fixture().await;
+    let products = Products::from_toml(&format!(
+        "{}\n[products.metered]\nname = \"Metered\"\nclass = \"licence-only\"\n\
+         services = [\"s3\", \"relay\"]\n[products.metered.plans.credits-50]\n\
+         credits = true\n[products.metered.sale]\nutc_offset = \"+08:00\"\n\
+         [products.metered.sale.prices.CNY]\ncredits-50 = \"50\"\n\
+         [products.metered.meters.relay_bytes]\nunit = \"1 GB\"\nprices.CNY = \"0.80\"\n",
+        team_toml(3)
+    ))
+    .unwrap();
+    metering::keep_services(&pool, &products).await.unwrap();
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let acme = organizations::create(&pool, "Acme", alice, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    join(&pool, acme.id, bob, NOW).await;
+    let (product, plan) = products.plan("team", "team-month").unwrap();
+    entitlements::grant(
+        &pool,
+        &products,
+        acme.holder_id,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        NOW,
+    )
+    .await
+    .unwrap();
+    organizations::assign(&pool, &products, acme.id, "team", bob, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    let seat = of(&[Service::Files, Service::Webdav]);
+    assert_eq!(services(&pool, bob).await, seat);
+    credits::set_currency(&pool, acme.holder_id, "CNY", Actor::Admin.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    credits::set_postpaid(&pool, acme.holder_id, true, None, Actor::Admin.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(services(&pool, bob).await, Services::ALL);
+    let hour = metering::hour_of(NOW);
+    metering::flush(
+        &pool,
+        "a",
+        hour,
+        &[Count {
+            user_id: bob,
+            meter: Meter::RelayBytes,
+            amount: 10 * GB,
+        }],
+    )
+    .await
+    .unwrap();
+    metering::charge(&pool, &products, hour + HOUR + metering::SETTLE_SECS, 100)
+        .await
+        .unwrap();
+    // The seat's month runs past the bill's due date.
+    let (_, end) = metering::month_of(NOW, 8 * HOUR);
+    let issued_at = end + bills::ISSUE_AFTER_SECS;
+    bills::issue_due(&pool, &products, 7, issued_at, 10)
+        .await
+        .unwrap();
+    let overdue_at = issued_at + DAY;
+    sqlx::query("UPDATE bills SET due_at = ? WHERE user_id = ?")
+        .bind(overdue_at)
+        .bind(acme.holder_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        bills::mark_overdue(&pool, &products, overdue_at, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(services(&pool, bob).await, seat.with(Service::Direct, true));
+    assert!(
+        credits::unfunded_among(&pool, &[bob])
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

@@ -321,8 +321,8 @@ seconds after one made with the command line.
 An account may also use a service it is **granted**. An entitlement grants services while its
 time runs ([Service grants](#service-grants)), and metered usage grants the services of the
 metered product while the account's credits or postpaid terms pay for them ("Metered usage");
-an overdue bill takes both grants down to the free tier. An admin's switch always holds,
-whatever the account owes. The switches stay the admin's and never record a grant:
+an overdue bill takes the metered grant down to the free tier and leaves what entitlements
+grant. An admin's switch always holds, whatever the account owes. The switches stay the admin's and never record a grant:
 `user services` and the admin UI show and change them, and show beside each service which
 entitlement grants it.
 
@@ -551,9 +551,10 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
 - **Postpaid bills.** On an account's page in the admin UI, an admin lets it pay afterwards,
   with an optional cap a month. Its usage then goes on the bill of the month. When the month
   ends the bill is issued (a mail, `bill-issued`), due `due_days` later, with a reminder a day
-  before. A bill not paid by its due date is overdue (a mail, `bill-overdue`) and the account
-  falls to its free tier until it pays, whatever else grants it services; only an admin's
-  switches hold. Usage beyond the cap is not billed, and the account is
+  before. A bill not paid by its due date is overdue (a mail, `bill-overdue`) and the account's
+  metered services fall to their free tier until it pays; what its entitlements grant (their
+  services, licences, its files) and an admin's switches hold. Usage beyond the cap is not
+  billed, and the account is
   at its free tier for the rest of the month. A bill is paid as an order through the payment
   channels (`/account/billing`, the mini program); a full refund of that order reopens it.
 - **Deleting an account.** Its own deletion (the account page, the mini program) is refused

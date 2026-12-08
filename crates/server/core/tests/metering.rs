@@ -14,6 +14,7 @@ use gono_server_core::{
     db::{self, Pool},
     deletion::{self, Blocker, Ending},
     devices,
+    entitlements::{self, NewGrant, Source},
     events::{self, Event},
     metering::{self, Count, Counters, Meter},
     orders::{self, Fulfilment, Kind, NewOrder, Order},
@@ -31,9 +32,25 @@ const HOUR: i64 = 3600;
 const NOW: i64 = 1_799_539_200;
 const PRODUCT: &str = "metered";
 
-static PRODUCTS: LazyLock<Products> = LazyLock::new(|| {
-    Products::from_toml(
-        r#"
+static PRODUCTS: LazyLock<Products> = LazyLock::new(|| Products::from_toml(METERED).unwrap());
+
+/// The metered product and a membership (template T3) whose entitlement opens the web files.
+static WITH_MEMBERSHIP: LazyLock<Products> = LazyLock::new(|| {
+    Products::from_toml(&format!(
+        r#"{METERED}
+[products.membership]
+name = "Membership"
+class = "licence-only"
+services = ["files"]
+
+[products.membership.plans.year]
+months = 12
+"#
+    ))
+    .unwrap()
+});
+
+const METERED: &str = r#"
 [products.metered]
 name = "Metered"
 class = "licence-only"
@@ -76,10 +93,7 @@ prices.CNY = "0.24"
 [products.metered.meters.requests]
 unit = 10000
 prices.CNY = "0.01"
-"#,
-    )
-    .unwrap()
-});
+"#;
 
 async fn fixture() -> (tempfile::TempDir, Pool) {
     let dir = tempfile::tempdir().unwrap();
@@ -763,6 +777,77 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
             .unwrap(),
         Err(credits::Refused::InUse)
     );
+}
+
+/// An overdue bill downgrades what metered usage grants only (D15, design 6.2): what an
+/// entitlement grants stays open, so the account keeps its files and no grace period starts.
+#[tokio::test]
+async fn overdue_bills_leave_what_entitlements_grant() {
+    let (_dir, pool) = fixture().await;
+    let products = &*WITH_MEMBERSHIP;
+    let frank = user_with(&pool, "frank", Services::NONE).await;
+    let (product, plan) = products.plan("membership", "year").unwrap();
+    entitlements::grant(
+        &pool,
+        products,
+        frank,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        NOW,
+    )
+    .await
+    .unwrap();
+    let membership = Services::NONE.with(Service::Files, true);
+    assert_eq!(services(&pool, frank).await, membership);
+    credits::set_currency(&pool, frank, "CNY", Actor::Admin.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    credits::set_postpaid(&pool, frank, true, None, Actor::Admin.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(services(&pool, frank).await, Services::ALL);
+    let hour = metering::hour_of(NOW);
+    count(&pool, "a", hour, frank, Meter::RelayBytes, 10 * GB).await;
+    charge(&pool, after(hour)).await;
+    let (_, end) = metering::month_of(NOW, 8 * HOUR);
+    let issued_at = end + bills::ISSUE_AFTER_SECS;
+    bills::issue_due(&pool, products, 7, issued_at, 10)
+        .await
+        .unwrap();
+    let overdue_at = issued_at + 7 * 86_400;
+    let overdue = bills::mark_overdue(&pool, products, overdue_at, 10)
+        .await
+        .unwrap();
+    assert_eq!(overdue.len(), 1);
+    assert_eq!(limit(&pool, frank).await, Some(Limit::Overdue));
+    // The metered services fall to their free tier; the membership's files stay.
+    assert_eq!(
+        services(&pool, frank).await,
+        membership.with(Service::Direct, true)
+    );
+    assert!(
+        credits::unfunded_among(&pool, &[frank])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query("INSERT INTO storage_usage (user_id, file_bytes) VALUES (?, ?)")
+        .bind(frank)
+        .bind(GB as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let quotas = Quotas::new(
+        pool.clone(),
+        Arc::new(products.clone()),
+        QuotaConfig {
+            default: None,
+            grace_days: 30,
+        },
+    );
+    let reviewed = quota::review(&quotas, overdue_at + HOUR, 10).await.unwrap();
+    assert_eq!(reviewed.started, 0, "{reviewed:?}");
 }
 
 #[tokio::test]
