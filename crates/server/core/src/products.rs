@@ -727,8 +727,8 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
             "{table}: plugin_sha256 is for plugin files; a built-in plugin is the binary's"
         )),
         (Some(PluginRef::File(_)), None) => fail(format!(
-            "{table}: plugin_sha256 is required for a plugin file (`gono-cloud config check` \
-             prints it)"
+            "{table}: plugin_sha256 is required for a plugin file (`gono-cloud plugin check \
+             <file>` prints it)"
         )),
         _ => {}
     }
@@ -1154,7 +1154,8 @@ mod tests {
         };
         refused(
             "[products.b]\nname = \"B\"\nplugin = \"plugins/b.wasm\"\n",
-            "plugin_sha256 is required",
+            "plugin_sha256 is required for a plugin file (`gono-cloud plugin check <file>` \
+             prints it)",
         );
         refused(
             "[products.b]\nname = \"B\"\nplugin_sha256 = \"00\"\n",
