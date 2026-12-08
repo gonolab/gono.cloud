@@ -185,6 +185,44 @@ product (`redeem`).
 
 After `200`, a device without a token asks for one (2.2).
 
+### 2.6 `POST /gono/v1/payments/<channel>/receipts`
+
+Sends a receipt of an app store to the server, for the device's account: what a product sold
+through a store channel does after the store took the payment (`docs/deployment.md`, "Store
+channels"; `docs/plugins.md`, "Store channels"). The body is the store's receipt as the
+channel's plugin expects it (its `Content-Type` is passed on), at most 64 KiB. The mini program
+sends receipts of its virtual payment to the same path with its session
+(`Authorization: Bearer`, `docs/wechat-miniprogram.md`).
+
+The plugin verifies the receipt with the store; each purchase it proves is taken once, by the
+store's transaction ID. A new one is an order of the channel at the store's amount, paid at
+once, which grants the plan that `[payments.<channel>.skus]` maps the store's product ID to.
+
+| Status | Body | Meaning |
+|---|---|---|
+| `200` | `{"purchases": [{"channel_ref", "sku", "outcome", "order"}]}` | Each purchase of the receipt: the store's transaction ID and product ID, what happened, and the server's order (`null` if none) |
+| `422` | `{"error": "refused", "reason", "message"}` | The plugin or the store refused the receipt: `reason` for programs, `message` to show |
+| `401`, `403` | | Not a registered device's app password, or not a mini program session |
+| `404` | | No such channel, or one that takes no receipts |
+| `413` | | Over 64 KiB |
+| `503` | | The plugin or the store did not answer: send it again later |
+
+`outcome` is `granted` (a new purchase: its time is granted), `known` (sent before: nothing
+changed), `revoked` (the store refunded or revoked it: what it gave was taken back),
+`unknown_sku` (the server does not sell the store's product ID), `taken` (another account sent
+it first) or `invalid` (the store's data is malformed). Sending a receipt again is safe, and is
+how a device that lost an answer finds out.
+
+```
+200 OK
+{
+  "purchases": [
+    { "channel_ref": "1000000912345678", "sku": "com.example.app.pro.year",
+      "outcome": "granted", "order": 42 }
+  ]
+}
+```
+
 ---
 
 ## 3. Entitlements and seats
@@ -485,7 +523,16 @@ purchase page shows the first currency of the configuration.
   do not matter.
 - **Free trials.** A plan with `trial = true` is free, once per account and product: the
   purchase page and the mini program start it (`source` `trial`), and reminders name its end
-  as a trial's. Trials that need automatic renewal come with a later release.
+  as a trial's. A trial with `trial_mandate = true` needs auto-renewal of the plan it
+  `converts_to`: it starts when the buyer signed at the channel, auto-renewal charges the
+  plan when the trial ends, and cancelling during the trial ends it at once.
+- **Auto-renewal.** Where a channel of the sale signs mandates (WeChat Pay's 委托代扣), a plan
+  can be bought with auto-renewal: the first period is paid now (a coupon counts for it only),
+  and the channel charges each later period at what the account pays then, never more than it
+  agreed to without its consent: a higher price waits until the account accepts it, or the
+  subscription ends with the time paid. The account cancels on the purchase page or in the
+  mini program at any time, and the time paid stays. One auto-renewal per account and
+  product (`docs/deployment.md`, "Auto-renewal").
 - **The product's plugin** (`docs/plugins.md`) may refuse a purchase or a trial with a reason
   the buyer reads (`may-buy`), and change the time and seats of every grant (`adjust-grant`).
 - **Refunds.** An admin refunds a paid order, in the admin UI or with the command line. An
@@ -512,20 +559,22 @@ purchase page shows the first currency of the configuration.
   Each order has a number (`G`, its ID and eight letters and digits) that names it at the
   channel, and waits 30 minutes for its payment; then it is closed, at the channel too. The
   channel charges the order's amount as it was placed (`docs/deployment.md`, "Payments"); an
-  order that costs nothing is paid at once, without a channel. Every payment is a single one:
-  nothing renews by itself.
+  order that costs nothing is paid at once, without a channel. A payment is a single one
+  unless the buyer chose auto-renewal.
 - **Reminders.** Within five days of the end of a subscription to a product on sale, the
   products tab and the purchase page say that it ends soon, and the server mails the account's
   address once per end (`entitlements.reminded_until` records the end it told of), with the
-  link to the purchase page. A grant moves the end; the new end is told in its turn.
+  link to the purchase page. A grant moves the end; the new end is told in its turn. For a
+  subscription that renews automatically, the mail says when and how much is charged, through
+  which channel, and where to cancel.
 
 The products open these pages in the browser. Each signs the visitor in first if need be and
 comes back to the page, except the purchase page, which shows its prices to anyone:
 
 | Page | What it is |
 |---|---|
-| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, a coupon field (`?coupon=`, which says whether it applies and why not), and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer, the account's own price or the coupon's) and until when the subscription is paid if the plan is bought now; the upgrades to plans of a higher tier with their credit; the free trial, once (`POST /account/purchase/<product>/trial`); the price of an add-on seat. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. With payment channels, it says how to pay ("One-time payment through WeChat Pay or Alipay."), offers the currencies they charge (`?currency=`), and links each plan, upgrade, add-on seats and codes to give to the checkout page. |
-| `/account/purchase/<product>/checkout` | `?kind=plan\|upgrade\|seats\|codes&plan=&quantity=&currency=&coupon=`: what one purchase costs and does, above the pay button: the price, until when it runs if paid now, the 30 minutes the order waits for its payment, where the refund rules are, and a box to agree to the terms of sale when the sale has `terms_url`, unticked. Then the methods of the sale's channels that fit the browser (QR codes on a computer, the channels' pages on a phone, none in WeChat's own browser), or "Place the order" when nothing is to be paid. `POST` it (`pay` = `<channel>:<method>` or `free`, `agree`) to place the order: a QR method leads to the order's page, a channel's page is opened from a page of the server's. |
+| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, a coupon field (`?coupon=`, which says whether it applies and why not), and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer, the account's own price or the coupon's) and until when the subscription is paid if the plan is bought now; the upgrades to plans of a higher tier with their credit; the free trial, once (`POST /account/purchase/<product>/trial`); the price of an add-on seat. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. With payment channels, it says how to pay ("One-time payment through WeChat Pay or Alipay. Auto-renewal through WeChat Pay."), offers the currencies they charge (`?currency=`), and links each plan, upgrade, add-on seats and codes to give to the checkout page. With auto-renewal on, it says through which channel, at what price and around when the next charge is, with "Cancel auto-renewal" and, while a higher price waits, "Accept the new price" (`POST /account/purchase/<product>/renewal`, `action` `cancel` or `accept`, `mandate`); `?renewal=<id>`, where signing sends the buyer back, asks the channel whether it is signed. The trial that needs auto-renewal links to its checkout. |
+| `/account/purchase/<product>/checkout` | `?kind=plan\|upgrade\|seats\|codes&plan=&quantity=&currency=&coupon=`: what one purchase costs and does, above the pay button: the price, until when it runs if paid now, the 30 minutes the order waits for its payment, where the refund rules are, and a box to agree to the terms of sale when the sale has `terms_url`, unticked. Then the methods of the sale's channels that fit the browser (QR codes on a computer, the channels' pages on a phone, none in WeChat's own browser), or "Place the order" when nothing is to be paid. `POST` it (`pay` = `<channel>:<method>` or `free`, `agree`) to place the order: a QR method leads to the order's page, a channel's page is opened from a page of the server's. For a plan, while a channel signs mandates and the account renews the product by no other, a second form offers auto-renewal: the first charge, the price of each later period, the next charge's date and the channel, the consent a higher price needs, how to cancel and the refund rules, with an unticked box to agree to it (`renew` = `<channel>`, `renew_agree`). `&trial=<plan>` is the checkout of a trial that needs auto-renewal: nothing charged now, its end, then the plan's price; signing shows the channel's QR code with "I have signed". |
 | `/account/redeem` | The redeem form (4), the first panel of `/account/products`. |
 | `/account/orders/<id>` | One order of the account: its number, what it bought, the prices, its refunds, and the codes it bought to give with whether each was redeemed. While it waits for its payment: the QR code to scan, "I have paid" (`POST .../check`, which asks the channel at once), "Continue to pay" (`POST .../pay`, for a channel's page) and "Cancel the order" (`POST .../cancel`, which closes it at the channel too); the page reloads itself when `GET .../status` (`{"status": "pending"}`) changes. `?check=1`, where a channel's page sends the buyer back, asks the channel first. The products tab lists the account's orders. `404` for an order of another account. |
 | `continue` on the consent page | `/login/v2/flow/<login token>?continue=<path>`, the page a device's sign-in opens (`docs/connect-protocol.md` 4.2): once the user grants the device, the browser goes on to `<path>` instead of the page that says access was granted, so that 升级到 Pro on a device that is not signed in signs it in and opens the purchase page in one trip. Only a local path is taken: one leading `/`, not `//`, no `\`, no control characters, at most 1024 bytes, checked after decoding; anything else is ignored. The sign-in form, third-party sign-in, two-step verification and its enrolment come back to the page with it; `deny` and refusals show the usual pages. The device polls for its token as usual. |

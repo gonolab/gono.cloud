@@ -601,8 +601,8 @@ account redeemed itself does not count. Other errors as in `account`; a body tha
 
 What the mini program shows of buying a product on sale ([account-api.md](account-api.md) 8),
 and paying for it through the sale's payment channels that pay with `wx.requestPayment`
-(WeChat Pay's JSAPI, [plugins.md](plugins.md#official-channels)). Every payment is a single
-one: nothing renews by itself, and the mini program must not say otherwise. Each call takes
+(WeChat Pay's JSAPI, [plugins.md](plugins.md#official-channels)). A payment is a single one
+unless the buyer chooses auto-renewal (`renewal` below). Each call takes
 `Authorization: Bearer <session>`; a product that is not on sale (not licence-only, no
 `[products.<slug>.sale]`, or a server without licences) answers `404 not_found`. Amounts are in
 the currency's minor unit (fen), times in UNIX seconds.
@@ -721,6 +721,82 @@ a pending order closes, `pay_method` the channel's method it is paid with.
 `redeemed_at`) and `codes_disabled` (a refund disabled the unredeemed ones). Another account's
 order is `404 not_found`.
 
+### Auto-renewal: `renewal`, `renewal/check`, `renewal/cancel`, `renewal/accept`
+
+Where a channel of the sale signs mandates (WeChat Pay's 委托代扣,
+[plugins.md](plugins.md#auto-renewal-委托代扣)), a plan can be bought with auto-renewal: the
+first period is paid now, and the channel charges each later period
+([deployment.md](deployment.md#auto-renewal)). Before the user starts it, the mini program
+must show what the checkout page of the web shows: the first charge (now, for which plan), the
+price of each later period and around when the next charge is, the channel, that a higher
+price is charged only after the user accepts it, that the user can cancel at any time in the
+mini program or on the account page with the time paid kept, and the refund rules, with a box
+to tick, unticked, to agree. Each call takes the session.
+
+**`GET /gono/v1/wechat/products/<product>/renewal?currency=`**:
+
+```json
+{
+  "renewal": null,
+  "channels": [{ "channel": "wechat-pay", "label": "微信支付" }],
+  "currency": "CNY",
+  "trial": { "plan": "try-pro", "converts_to": "pro-month", "days": 14, "price": 3000 }
+}
+```
+
+`channels`: the channels that sign mandates in `currency`; empty: auto-renewal is not
+offered. `trial`: the trial that needs auto-renewal, with the plan it converts to and that
+plan's price per period, `null` once the account had a trial. `renewal`: the account's live
+auto-renewal of the product, or `null`:
+
+```json
+{
+  "id": 7, "number": "M7ABCDEFGH", "product": "example-app", "plan": "month",
+  "channel": "wechat-pay", "state": "active", "price": 1000, "new_price": null,
+  "currency": "CNY", "trial": null, "paid_until": 1799107200, "created_at": 1796428800,
+  "signed_at": 1796428860, "ended_at": null, "end_reason": null
+}
+```
+
+`state` is `pending` (waiting for the user's signature), `active`, or `awaiting_consent` (the
+price went up to `new_price`: nothing is charged until the user accepts; without that the
+subscription ends at `paid_until`).
+
+**`POST /gono/v1/wechat/products/<product>/renewal`**
+`{"plan", "currency", "coupon", "channel", "trial"}`: starts auto-renewal of `plan` through
+`channel`. The first period is ordered at its quote (`coupon` counts for it only) and paid
+while signing; with `trial` (the trial's plan, `plan` the plan it converts to) nothing is paid
+and signing starts the trial. `201 {"renewal", "order", "call"}`: `order` the first period's
+(`null` for a trial), `call` what the channel asks the mini program to do, one key:
+`{"requestPayment": {...}}` (pass it to `wx.requestPayment`, which pays and signs at once) or
+`{"navigateToMiniProgram": {...}}` (pass it to `wx.navigateToMiniProgram`, WeChat's signing
+mini program). Then call `renewal/check` (and `orders/<id>/check` for the order) until it is
+`active`. `409` with `renewing` (on already), `free_first` (the first period costs nothing:
+buy it once instead), `trial_used`, `no_trial`, or a checkout's refusals; `403 refused` (the
+product's plugin), `503 channel_unavailable`.
+
+**`POST .../renewal/check`** `{"mandate"}`: asks the channel whether the user signed:
+`{"renewal"}` afterwards (`null` once it ended, unsigned within a day).
+**`POST .../renewal/cancel`** `{"mandate"}`: cancels at once, at the channel too: `{"renewal":
+null}`; the time paid stays, a trial it started ends.
+**`POST .../renewal/accept`** `{"mandate"}`: accepts `new_price`: `{"renewal"}`, active at that
+price; `409 not_awaiting` when it does not wait. Another account's mandate, or one that is
+over, is `404 not_found`.
+
+The server mails the account (with an address) before each renewal, when a charge fails, when
+the price goes up, and when auto-renewal ends; subscription messages are not sent for them.
+
+### Store receipts
+
+A store channel of the mini program's virtual payment (a plugin with `wechat = true`,
+[plugins.md](plugins.md#store-channels)) takes its receipts at
+`POST /gono/v1/payments/<channel>/receipts` with `Authorization: Bearer <session>`, as
+devices do with their app password ([account-api.md](account-api.md) 2.6): the body is what
+the channel's plugin expects, the answer `{"purchases": [{"channel_ref", "sku", "outcome",
+"order"}]}`. The plugin may sign its calls with the session key of the account's latest
+sign-in in the mini program (the `wechat` import), which the server keeps, sealed, only
+while such a channel is configured.
+
 **`GET /gono/v1/wechat/account/deletion`**: what deleting the account would end, for the
 confirmation screen before `account/delete`:
 
@@ -731,6 +807,7 @@ confirmation screen before `account/delete`:
     { "kind": "subscription", "product": "example-app", "paid_until": 1830297600 },
     { "kind": "kept_prices", "product": "example-app", "count": 1 },
     { "kind": "unredeemed_codes", "product": "example-app", "count": 2 },
+    { "kind": "auto_renewal", "product": "example-app", "channel": "wechat-pay" },
     { "kind": "records", "orders": 3, "years": 10 }
   ]
 }
@@ -738,7 +815,8 @@ confirmation screen before `account/delete`:
 
 `subscription`: time paid and not used, which ends without a refund; `kept_prices`: offer
 prices the account keeps, which are lost; `unredeemed_codes`: codes it bought to give, which
-stay valid; `records`: its orders, kept without the account for `years`. `blockers` lists what
+stay valid; `auto_renewal`: an auto-renewal, which the deletion cancels at its channel too;
+`records`: its orders, kept without the account for `years`. `blockers` lists what
 refuses the deletion until it is dealt with (later releases add theirs); while it is not empty,
 `account/delete` answers `409 deletion_blocked`.
 
