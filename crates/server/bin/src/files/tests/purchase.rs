@@ -381,6 +381,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
             base_url: super::ORIGIN.parse().unwrap(),
             products: f.state.products.clone(),
         }),
+        quota: None,
     };
     let reminded_until = || async {
         sqlx::query_scalar::<_, Option<i64>>(

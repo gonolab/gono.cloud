@@ -864,3 +864,84 @@ async fn respelling_an_empty_folder_excludes_writers_of_the_old_spelling() {
         }
     }
 }
+
+#[tokio::test]
+async fn objects_must_fit_the_quota() {
+    use gono_server_core::{audit::Actor, quota};
+
+    let h = Harness::new().await;
+    let full = h.full();
+    assert_eq!(
+        h.fs.object_allowance(full.clone(), &p("a.txt")).await,
+        Ok(None)
+    );
+    quota::set_own(&h.pool, h.owner, Some(10), Actor::Cli, None, None, 0)
+        .await
+        .unwrap();
+    h.put_object(
+        &full,
+        "a.txt",
+        "123456",
+        object("a"),
+        WriteCondition::Always,
+    )
+    .await
+    .unwrap();
+    // What an upload may hold: what is left, and what the object it replaces frees.
+    assert_eq!(
+        h.fs.object_allowance(full.clone(), &p("b.txt")).await,
+        Ok(Some(4))
+    );
+    assert_eq!(
+        h.fs.object_allowance(full.clone(), &p("a.txt")).await,
+        Ok(Some(10))
+    );
+    assert_eq!(
+        h.put_object(&full, "b.txt", "12345", object("b"), WriteCondition::Always)
+            .await,
+        Err(ObjectError::QuotaExceeded)
+    );
+    h.put_object(
+        &full,
+        "a.txt",
+        "1234567890",
+        object("c"),
+        WriteCondition::Always,
+    )
+    .await
+    .unwrap();
+
+    // Content the account's uploads count already (multipart parts) is installed anyway.
+    let temp = h.upload("12345");
+    h.fs.put_counted_object(
+        full.clone(),
+        &p("parts.txt"),
+        None,
+        temp,
+        object("d"),
+        WriteCondition::Always,
+        5,
+    )
+    .await
+    .unwrap();
+
+    // Over the quota now: no objects, no folders, until something is deleted.
+    assert_eq!(
+        h.fs.object_allowance(full.clone(), &p("b.txt")).await,
+        Err(ObjectError::QuotaExceeded)
+    );
+    assert_eq!(
+        h.fs.put_spelled_folder(full.clone(), &p("folder"), None)
+            .await
+            .map(|_| ()),
+        Err(ObjectError::QuotaExceeded)
+    );
+    assert!(
+        h.fs.delete_object(full.clone(), &p("parts.txt"))
+            .await
+            .unwrap()
+    );
+    h.fs.put_spelled_folder(full.clone(), &p("folder"), None)
+        .await
+        .unwrap();
+}

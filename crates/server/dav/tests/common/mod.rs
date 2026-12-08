@@ -179,11 +179,18 @@ impl Harness {
         .await
         .unwrap();
         let instance_id = settings::instance_id(&pool).await.unwrap();
+        // Quotas as the server enforces them: without one set, nobody is limited.
+        let quotas = gono_server_core::quota::Quotas::new(
+            pool.clone(),
+            Arc::new(gono_server_core::products::testing()),
+            gono_server_core::config::QuotaConfig::default(),
+        );
         let fs = ScopedFs::new(
             layout.clone(),
             MetaStore::new(pool.clone()),
             instance_id.clone(),
-        );
+        )
+        .with_quotas(quotas);
         let mut builder = DavHandler::builder().filesystem(Box::new(fs.clone()));
         if let Some(locks) = locks {
             builder = builder.locksystem(locks);
