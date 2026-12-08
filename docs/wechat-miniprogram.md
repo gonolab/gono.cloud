@@ -347,8 +347,9 @@ The session's account. `Authorization: Bearer <session>`.
   (one an admin gave the account), `tier` (the largest of the tiers it runs, with `product`
   and `tier`), `default` (the server's), `null` when unlimited. `read_only` is `true` while it
   is over its quota: it can still read, move and delete, but store nothing. `grace` is its
-  grace period, `null` without one: `reason` `quota` (over its quota) or `service` (its file
-  services lapsed while it stores files), `since` and `ends_at` (UNIX seconds), and `ended`,
+  grace period, `null` without one: `reason` `quota` (over its quota), `service` (its file
+  services lapsed while it stores files) or `unfunded` (its metered file services closed: its
+  credits are spent or a bill is overdue), `since` and `ends_at` (UNIX seconds), and `ended`,
   after which its files may be deleted. Show it as the account page does, for example
   "已用 5.1 GB，共 50 GB", and while `grace` is set, that the account should renew or delete
   files before `ends_at`. Like `products`, the answers that hand over a session leave it out.
@@ -1235,10 +1236,16 @@ are limited like `bind`.
 | `username_locked` | 409 | The username can no longer change: an app password or a device uses it. |
 | `not_pending` | 409 | `account/restore`: the account waits for no deletion; `orders/<id>/pay`: the order waits for no payment. |
 | `deletion_blocked` | 409 | `account/delete`: something refuses the deletion for now (`account/deletion` lists it). |
-| `trial_used` | 409 | `products/<product>/trial`: the account had its free trial of the product. |
-| `no_trial` | 404 | `products/<product>/trial`: the plan is not a free trial on offer. |
+| `trial_used` | 409 | `products/<product>/trial` and `renewal`: the account had its free trial of the product. |
+| `no_trial` | 404, 409 | `products/<product>/trial` (404) and `renewal` (409): the plan is not a free trial on offer (for `renewal`, one that needs auto-renewal). |
+| `renewing`, `free_first` | 409 | `products/<product>/renewal`: the account renews the product automatically already; the first period costs nothing (a coupon), so it is bought once instead. |
+| `not_awaiting` | 409 | `products/<product>/renewal/accept`: the auto-renewal waits for no consent to a price. |
 | `refused` | 403 | `products/<product>/trial` and `products/<product>/orders`: the product's plugin refused it (`reason`, `message`). |
-| `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)). |
+| `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*`, `not_for_organizations` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)); `not_for_organizations` for a purchase with `organization=true` of a product not sold to organizations, or of credits or codes. |
+| `not_payer` | 403 | `organization/...` and purchases with `organization=true`: the account is not the payer of an organization. |
+| `holder` | 403 | `organization/...`: the account is an organization's holder. |
+| `unknown_code` | 404 | `organization/join`: no such invitation code. |
+| `in_organization`, `not_member`, `payer`, `expired`, `used`, `too_many_invitations`, `not_for_organizations`, `not_held`, `no_seat`, `assigned`, `unpaid_bill`, `name` | 409 | `organization/...`: why the change cannot be made ([Organizations](#organizations-organization)). |
 | `bad_kind` | 400 | `products/<product>/quote` and `orders`: `kind` is none of `plan`, `upgrade`, `seats`, `codes`. |
 | `bad_pay` | 400 | `products/<product>/orders`: `pay` is neither `<channel>:<method>` nor `free`. |
 | `no_method`, `not_free` | 409 | `products/<product>/orders`: `pay` is no method of the mini program; `free` for an order that costs money. |
