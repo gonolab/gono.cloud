@@ -83,7 +83,7 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         45,
-        "38b609dafd7d2a0f48b89a8766606af0a84d8bcdf6f3df8d78e9d0468fe6da50f606bd9dd85ff2e8fc32dca3a1ee0faf",
+        "662a61922fa2325cc89f8f3bc0faca142245833f878ab7617a91c493dc9b30a951e414955a1514544aff35bd03367439",
     ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
@@ -148,7 +148,7 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         45,
-        "933a31d5fe0ffdbb413f4ae1cbc972a5ffe17fe28e7ae5228942d2b457bbce19ae974cc8fb9cb0a468b7e5afc8dfb603",
+        "0e8c453b89e8f0692c07b323d3e71a463067ed2d91af9694063c60549eb50f5ca370c5b565d0da1fca06481b7649eff5",
     ),
 ];
 
@@ -182,6 +182,7 @@ const TABLES: &[&str] = &[
     "licences",
     "locks",
     "login_flows",
+    "metered_services",
     "mp_messages",
     "mp_sessions",
     "mp_subscriptions",

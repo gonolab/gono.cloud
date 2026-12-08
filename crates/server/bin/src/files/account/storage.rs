@@ -101,6 +101,7 @@ pub(crate) fn view(state: &AppState, lang: Lang, status: &Status, now: i64) -> S
             match grace.reason {
                 Reason::Quota => t.grace_quota,
                 Reason::Service => t.grace_service,
+                Reason::Unfunded => t.grace_unfunded,
             },
             &[&zoned(lang, grace.ends_at, offset)],
         )),

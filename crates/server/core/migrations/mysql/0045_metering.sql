@@ -117,3 +117,32 @@ CREATE TABLE usage_charges (
     INDEX usage_charges_at (at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin ROW_FORMAT=DYNAMIC;
 INSERT INTO id_sequences (name, last_id) VALUES ('usage_charges', 0);
+
+CREATE TABLE metered_services (
+    service VARCHAR(16) NOT NULL PRIMARY KEY,
+    CHECK (service IN ('files', 'webdav', 's3', 'direct', 'relay'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin ROW_FORMAT=DYNAMIC;
+
+-- `storage_usage` (0035) built again with the reason 'unfunded': a CHECK without a name cannot
+-- be dropped on every MySQL version.
+CREATE TABLE storage_usage_next (
+    user_id     BIGINT      NOT NULL PRIMARY KEY,
+    file_bytes  BIGINT      NOT NULL DEFAULT 0,
+    own_quota   BIGINT      NULL,
+    over_since  BIGINT      NULL,
+    over_reason VARCHAR(16) NULL,
+    noticed_day INT         NULL,
+    CHECK (file_bytes >= 0),
+    CHECK (own_quota IS NULL OR own_quota >= 0),
+    CHECK (over_reason IS NULL OR over_reason IN ('quota', 'service', 'unfunded')),
+    CHECK (noticed_day IS NULL OR noticed_day >= 0),
+    CHECK ((over_since IS NULL) = (over_reason IS NULL)),
+    INDEX storage_usage_over (over_since),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin ROW_FORMAT=DYNAMIC;
+INSERT INTO storage_usage_next (user_id, file_bytes, own_quota, over_since, over_reason,
+                                noticed_day)
+    SELECT user_id, file_bytes, own_quota, over_since, over_reason, noticed_day
+    FROM storage_usage;
+DROP TABLE storage_usage;
+RENAME TABLE storage_usage_next TO storage_usage;

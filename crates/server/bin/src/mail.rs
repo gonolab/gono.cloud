@@ -333,7 +333,7 @@ fn bilingual(part: impl Fn(Lang) -> (String, String)) -> Composed {
 }
 
 /// The notice of a grace period ([`gono_server_core::quota::review`]): the account is over its
-/// quota, or its file services ended (D18), so it may only read and delete until it fits, and
+/// quota, or its file services ended (D18) or are no longer paid for (metered usage), so it may only read and delete until it fits, and
 /// what is beyond its quota may be deleted once the grace period ends. Every notice of the
 /// period says the same, with what the account stores now; the end is given in `utc_offset`.
 pub fn quota_notice(
@@ -362,6 +362,13 @@ pub fn quota_notice(
                 t.mail_service_subject.to_owned(),
                 fill(
                     t.mail_service_text,
+                    &[&notice.username, &origin, &used, &end, &link],
+                ),
+            ),
+            Reason::Unfunded => (
+                t.mail_unfunded_subject.to_owned(),
+                fill(
+                    t.mail_unfunded_text,
                     &[&notice.username, &origin, &used, &end, &link],
                 ),
             ),

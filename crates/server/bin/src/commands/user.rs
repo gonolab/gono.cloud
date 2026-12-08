@@ -427,15 +427,19 @@ async fn services(
     disable: Option<ServiceList>,
 ) -> anyhow::Result<()> {
     let user = users::get(pool, username).await?;
+    // The switches, not what metered usage grants beside them.
+    let switches = users::switches(pool, user.id)
+        .await?
+        .unwrap_or(user.services);
     let (enable, disable) = (
         enable.map(|list| list.0).unwrap_or_default(),
         disable.map(|list| list.0).unwrap_or_default(),
     );
     let services = if enable.is_empty() && disable.is_empty() {
-        user.services
+        switches
     } else {
         // --disable applies after --enable, so `--enable all --disable s3` means all but S3.
-        let mut services = user.services;
+        let mut services = switches;
         for service in enable {
             services = services.with(service, true);
         }

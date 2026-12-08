@@ -397,7 +397,7 @@ pub enum SignedIn {
 /// The account `user_id` inside `tx`.
 async fn user_in(tx: &mut Tx, user_id: i64) -> Result<Option<User>> {
     let sql = format!(
-        "SELECT {} FROM users WHERE id = ?",
+        "SELECT {} FROM users u WHERE id = ?",
         crate::users::USER_COLUMNS
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -574,7 +574,7 @@ pub async fn bind_by_email(
     let mut tx = db::begin_immediate(pool).await?;
     for email in addresses {
         let sql = format!(
-            "SELECT {} FROM users WHERE email = ?",
+            "SELECT {} FROM users u WHERE email = ?",
             crate::users::USER_COLUMNS
         );
         let user: Option<User> = sqlx::query_as(sqlx::AssertSqlSafe(sql))

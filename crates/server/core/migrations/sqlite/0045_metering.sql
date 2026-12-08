@@ -133,3 +133,32 @@ CREATE INDEX usage_charges_user ON usage_charges (user_id, meter, hour_from);
 CREATE INDEX usage_charges_bill ON usage_charges (bill_id);
 CREATE INDEX usage_charges_at ON usage_charges (at);
 INSERT INTO id_sequences (name, last_id) VALUES ('usage_charges', 0);
+
+-- The services metered usage grants a funded account (the metered product's own `services`,
+-- with direct connections when they include the relay), rewritten from the configuration when
+-- the server starts (`metering::keep_services`). Service checks read it (`services.rs`).
+CREATE TABLE metered_services (
+    service TEXT NOT NULL PRIMARY KEY COLLATE BINARY
+                 CHECK (service IN ('files', 'webdav', 's3', 'direct', 'relay'))
+) STRICT;
+
+-- A grace period also starts when an account stores files while the file services metered
+-- usage gave it lapsed (`over_reason` = 'unfunded'): SQLite cannot change a CHECK, so
+-- `storage_usage` (0035) is built again with the new reason.
+CREATE TABLE storage_usage_next (
+    user_id     INTEGER NOT NULL PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    file_bytes  INTEGER NOT NULL DEFAULT 0 CHECK (file_bytes >= 0),
+    own_quota   INTEGER CHECK (own_quota IS NULL OR own_quota >= 0),
+    over_since  INTEGER,
+    over_reason TEXT    COLLATE BINARY CHECK (over_reason IS NULL
+                                              OR over_reason IN ('quota', 'service', 'unfunded')),
+    noticed_day INTEGER CHECK (noticed_day IS NULL OR noticed_day >= 0),
+    CHECK ((over_since IS NULL) = (over_reason IS NULL))
+) STRICT;
+INSERT INTO storage_usage_next (user_id, file_bytes, own_quota, over_since, over_reason,
+                                noticed_day)
+    SELECT user_id, file_bytes, own_quota, over_since, over_reason, noticed_day
+    FROM storage_usage;
+DROP TABLE storage_usage;
+ALTER TABLE storage_usage_next RENAME TO storage_usage;
+CREATE INDEX storage_usage_over ON storage_usage (over_since);

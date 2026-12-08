@@ -110,6 +110,9 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     };
     let plugins_task =
         crate::plugins::start(&config, config_path.clone(), &pool, &plugins, &products).await?;
+    // The services metered usage grants, as the metered product names them now: a change of
+    // the configuration counts from this start on.
+    gono_server_core::metering::keep_services(&pool, &products).await?;
     let purged = LockStore::new(pool.clone())
         .purge_expired(db::unix_now())
         .await?;

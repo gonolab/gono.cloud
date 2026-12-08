@@ -1471,6 +1471,11 @@ async fn user_page_response(
         Ok(identities) => identities,
         Err(err) => return internal_error(&session.chrome, &err),
     };
+    // The switches, which the form changes, not what metered usage grants beside them.
+    let switches = match users::switches(&state.db, user.id).await {
+        Ok(switches) => switches.unwrap_or(user.services),
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
     let t = session.chrome.t;
     let now = pages::now();
     let chinese = session.chrome.lang == crate::i18n::Lang::Zh;
@@ -1566,7 +1571,7 @@ async fn user_page_response(
                     ),
                 })
                 .collect(),
-            services: service_view::rows(t, state, user.services),
+            services: service_view::rows(t, state, switches),
         },
         is_self: user.id == session.user.user_id,
         delete_label: fill(t.a_delete_named, &[user.username.as_str()]),

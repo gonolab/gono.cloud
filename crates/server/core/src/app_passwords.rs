@@ -368,7 +368,7 @@ pub async fn device(pool: &Pool, id: i64, now: i64) -> Result<Option<Device>> {
 const DEVICE_QUERY: &str = concat!(
     "SELECT a.id, a.user_id, a.expires_at, a.last_used_at, u.username, u.display_name, \
      u.enabled, ",
-    crate::services::open_user_columns!(),
+    crate::services::effective_user_columns!(),
     " FROM app_passwords a JOIN users u ON u.id = a.user_id"
 );
 
@@ -419,12 +419,12 @@ pub async fn is_active(pool: &Pool, id: i64, now: i64) -> Result<bool> {
 /// may use `service`: what a long-lived connection of that service checks again from time to
 /// time.
 pub async fn allows(pool: &Pool, id: i64, now: i64, service: Service) -> Result<bool> {
-    // The column name comes from a fixed list, never from input.
+    // The expression comes from a fixed list, never from input.
     let sql = format!(
         "SELECT 1 FROM app_passwords a JOIN users u ON u.id = a.user_id \
-         WHERE a.id = ? AND u.enabled = 1 AND u.{} = 1 \
+         WHERE a.id = ? AND u.enabled = 1 AND {} \
          AND (a.expires_at IS NULL OR a.expires_at > ?)",
-        service.column()
+        service.effective_sql()
     );
     let active: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(id)

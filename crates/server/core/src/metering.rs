@@ -21,6 +21,12 @@
 //!   next run, and charges the account: its credit balance, or the month's bill when an admin
 //!   let it pay afterwards. Accounts without credits or postpaid are not charged: their counts
 //!   are only kept, for the admin UI.
+//! - **Services** ([`keep_services`], [`crate::services::metering_grant!`]): while its credits
+//!   or postpaid terms pay for it, an account may use the metered product's services
+//!   (`[products.<slug>] services`) without an admin's switch. When they stop paying (no
+//!   credits left, the cap reached, a bill overdue) it falls to the free tier: direct
+//!   connections with the relay at the limited rate, and its file services closed with the
+//!   quota's grace period ([`crate::quota::Reason::Unfunded`]).
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -42,6 +48,7 @@ use crate::{
     events::{self, Event},
     products::{self, Product, Products},
     sales,
+    services::{Service, Services},
 };
 
 /// Seconds of an hour: counters and charges are per hour.
@@ -339,6 +346,34 @@ pub fn month_of(at: i64, offset: i64) -> (i64, i64) {
 /// The offset of the months of `product`'s meters: its sale's `utc_offset`.
 pub fn offset_of(product: &Product) -> i64 {
     product.sale.as_ref().map_or(0, |sale| sale.utc_offset)
+}
+
+/// Writes the services metered usage grants ([`crate::services::metering_grant!`]) to
+/// `metered_services`: the metered product's own `services`, with direct connections when they
+/// include the relay; none without a metered product. The server does it when it starts, after
+/// the migrations, so that every check reads the configuration it runs with.
+pub async fn keep_services(pool: &Pool, products: &Products) -> Result<()> {
+    let mut granted = Services::NONE;
+    for name in products
+        .metered()
+        .map_or(&[][..], |product| &product.services[..])
+    {
+        if let Ok(service) = name.parse::<Service>() {
+            granted = granted.with(service, true);
+        }
+    }
+    let mut tx = db::begin_immediate(pool).await?;
+    sqlx::query("DELETE FROM metered_services")
+        .execute(&mut *tx)
+        .await?;
+    for service in granted.enabled() {
+        sqlx::query("INSERT INTO metered_services (service) VALUES (?)")
+            .bind(service.as_str())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Adds `counts` to the counters of `instance` for the hour starting at `hour`. Counts of

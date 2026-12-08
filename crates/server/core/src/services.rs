@@ -20,6 +20,13 @@
 //! The switches are columns of `users` (`service_files`, ...). [`Services`] reads them with
 //! `#[sqlx(flatten)]` from the columns of [`COLUMNS`] (or [`USER_COLUMNS`] for a query that
 //! joins `users` as `u`).
+//!
+//! **Effective services.** An account may use a service when its switch is on **or** it is
+//! granted: metered usage grants the metered product's services while the account's credits or
+//! postpaid terms pay for them ([`metering_grant!`]), and an overdue bill takes the grants away
+//! again ([`overdue_bill!`]). Every check reads that one SQL expression, [`effective!`] (and
+//! [`EFFECTIVE_USER_COLUMNS`], [`Service::effective_sql`]): the request paths, the relay's
+//! directory and the quota review. The admin UI and the CLI show and change the switches.
 
 use std::{fmt, str::FromStr};
 
@@ -74,6 +81,18 @@ impl Service {
             Self::S3 => "service_s3",
             Self::Direct => "service_direct",
             Self::Relay => "service_relay",
+        }
+    }
+
+    /// SQL, for a query that joins `users` as `u`: whether the account may use the service
+    /// now ([`effective!`]).
+    pub const fn effective_sql(self) -> &'static str {
+        match self {
+            Self::Files => crate::services::effective!("files"),
+            Self::Webdav => crate::services::effective!("webdav"),
+            Self::S3 => crate::services::effective!("s3"),
+            Self::Direct => crate::services::effective!("direct"),
+            Self::Relay => crate::services::effective!("relay"),
         }
     }
 
@@ -140,53 +159,102 @@ pub const COLUMNS: &str =
 pub const USER_COLUMNS: &str =
     "u.service_files, u.service_webdav, u.service_s3, u.service_direct, u.service_relay";
 
-/// SQL, for a query that joins `users` as `u`: whether metered usage keeps the account at its
-/// free tier ([`crate::credits`]): its file services are closed and the relay serves its
-/// devices at the limited rate, whatever its switches say.
-macro_rules! metered_limited {
+/// SQL, for a query that joins `users` as `u`: whether metered usage pays for account `u` now
+/// ([`crate::credits`]): it has a billing account that is not limited (its credits ran out, its
+/// cap is reached or a bill is overdue) and is postpaid or holds credits.
+macro_rules! metering_funded {
     () => {
-        "EXISTS (SELECT 1 FROM billing_accounts lb WHERE lb.user_id = u.id \
-         AND lb.limited_since IS NOT NULL)"
+        "EXISTS (SELECT 1 FROM billing_accounts mf WHERE mf.user_id = u.id \
+         AND mf.limited_since IS NULL AND (mf.postpaid = 1 OR mf.balance > 0))"
     };
 }
-pub(crate) use metered_limited;
+pub(crate) use metering_funded;
 
-/// SQL, for a query that joins `users` as `u`: the services the account may use now, named as
-/// [`USER_COLUMNS`]: its switches, less the file services and the full-rate relay while metered
-/// usage keeps it at its free tier ([`metered_limited!`]). Requests check these; the admin UI
-/// shows and changes the switches themselves.
-macro_rules! open_user_columns {
-    () => {
-        concat!(
-            "(u.service_files = 1 AND NOT ",
-            crate::services::metered_limited!(),
-            ") AS service_files, (u.service_webdav = 1 AND NOT ",
-            crate::services::metered_limited!(),
-            ") AS service_webdav, (u.service_s3 = 1 AND NOT ",
-            crate::services::metered_limited!(),
-            ") AS service_s3, u.service_direct, (u.service_relay = 1 AND NOT ",
-            crate::services::metered_limited!(),
-            ") AS service_relay"
-        )
+/// SQL, for a query that joins `users` as `u`: whether metered usage grants account `u` the
+/// service `$service` (`"files"`, `"webdav"`, `"s3"`, `"direct"` or `"relay"`) now: the
+/// services of the metered product (`[products.<slug>] services`, kept in `metered_services` by
+/// [`crate::metering::keep_services`]) while [`metering_funded!`]. Direct connections, with the
+/// relay at the limited rate, are its free tier: unmetered, they stay with every account that
+/// has a billing account.
+macro_rules! metering_grant {
+    ("direct") => {
+        "EXISTS (SELECT 1 FROM billing_accounts mg JOIN metered_services ms \
+         ON ms.service = 'direct' WHERE mg.user_id = u.id)"
     };
-}
-pub(crate) use open_user_columns;
-
-/// [`open_user_columns!`] as a constant.
-pub const OPEN_USER_COLUMNS: &str = open_user_columns!();
-
-/// SQL, for a query that joins `users` as `u`: whether the account's devices relay at the full
-/// rate now: it has the relay service and metered usage does not keep it at its free tier.
-macro_rules! full_relay {
-    () => {
+    ($service:literal) => {
         concat!(
-            "(u.service_relay = 1 AND NOT ",
-            crate::services::metered_limited!(),
+            "(EXISTS (SELECT 1 FROM metered_services ms WHERE ms.service = '",
+            $service,
+            "') AND ",
+            crate::services::metering_funded!(),
             ")"
         )
     };
 }
-pub(crate) use full_relay;
+pub(crate) use metering_grant;
+
+/// SQL, for a query that joins `users` as `u`: whether account `u` has an overdue bill (D15),
+/// which takes its metered services down to their free tier, whatever grants them; only an
+/// admin's switch keeps them.
+macro_rules! overdue_bill {
+    () => {
+        "EXISTS (SELECT 1 FROM billing_accounts ob WHERE ob.user_id = u.id \
+         AND ob.limited_reason = 'overdue')"
+    };
+}
+pub(crate) use overdue_bill;
+
+/// SQL, for a query that joins `users` as `u`: whether account `u` may use the service
+/// `$service` now. This is the one place every service check reads: the account's own switch
+/// (an admin's, which nothing overrides), or what it is granted ([`metering_grant!`]) unless a
+/// bill is overdue ([`overdue_bill!`]). Direct connections are not metered: an overdue bill
+/// leaves them.
+macro_rules! effective {
+    ("direct") => {
+        concat!(
+            "(u.service_direct = 1 OR ",
+            crate::services::metering_grant!("direct"),
+            ")"
+        )
+    };
+    ($service:literal) => {
+        concat!(
+            "(u.service_",
+            $service,
+            " = 1 OR (",
+            crate::services::metering_grant!($service),
+            " AND NOT ",
+            crate::services::overdue_bill!(),
+            "))"
+        )
+    };
+}
+pub(crate) use effective;
+
+/// SQL, for a query that joins `users` as `u`: the services account `u` may use now
+/// ([`effective!`]), named as the columns of [`USER_COLUMNS`], so that [`Services`] reads them.
+/// Requests check these; the admin UI shows and changes the switches themselves
+/// ([`USER_COLUMNS`]).
+macro_rules! effective_user_columns {
+    () => {
+        concat!(
+            crate::services::effective!("files"),
+            " AS service_files, ",
+            crate::services::effective!("webdav"),
+            " AS service_webdav, ",
+            crate::services::effective!("s3"),
+            " AS service_s3, ",
+            crate::services::effective!("direct"),
+            " AS service_direct, ",
+            crate::services::effective!("relay"),
+            " AS service_relay"
+        )
+    };
+}
+pub(crate) use effective_user_columns;
+
+/// [`effective_user_columns!`] as a constant.
+pub const EFFECTIVE_USER_COLUMNS: &str = effective_user_columns!();
 
 impl Services {
     /// No service: the state of every new account.

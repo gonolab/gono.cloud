@@ -11,11 +11,15 @@
 //!   ([`charge_in`]); the balance may go below zero by the usage of one hour. Admins adjust it
 //!   (audited), a refund takes a top-up back, and deleting the account forfeits what is left
 //!   (D19). Every change is an entry of the append-only ledger `credit_entries`.
+//! - **Services.** A postpaid account, or a prepaid one holding credits, may use the metered
+//!   product's services without an admin's switch ([`crate::services::metering_grant!`]).
 //! - **The free tier.** A prepaid account whose usage took its balance to zero or below, a
 //!   postpaid one over its cap, and any account with an overdue bill are **limited**
-//!   ([`refresh_in`]): the relay serves its devices at the limited rate, and its file services
-//!   (the web files, WebDAV, S3) are closed with the grace period of D18 ([`crate::quota`]).
-//!   A top-up, a payment or an admin lifts it at once.
+//!   ([`refresh_in`]) and lose what metering grants: the relay serves its devices at the
+//!   limited rate, and its file services (the web files, WebDAV, S3) are closed with the grace
+//!   period of D18 ([`crate::quota::Reason::Unfunded`]). An overdue bill also takes away what
+//!   other grants give ([`crate::services::overdue_bill!`]); an admin's switches stay. A top-up,
+//!   a payment or an admin lifts it at once.
 //! - **Low credits.** A balance below a fifth of the last top-up is low: the account is told
 //!   once (event `credits.low`, a mail) until the next top-up.
 
@@ -208,22 +212,32 @@ pub async fn limited(pool: &Pool, limit: i64) -> Result<Vec<Account>> {
     Ok(rows.into_iter().map(Account::from).collect())
 }
 
-/// Of `users`, those that are limited.
-pub async fn limited_among(pool: &Pool, users: &[i64]) -> Result<Vec<i64>> {
-    let mut limited = Vec::new();
+/// Of `users`, those whose file services metered usage gave lapsed: metering grants a file
+/// service (the web files, WebDAV or S3), the account's billing account is limited (its credits
+/// ran out, its cap is reached or a bill is overdue), and no file service is open to it now,
+/// by the expression every check reads ([`crate::services::effective!`]): an admin's switch
+/// keeps them.
+pub async fn unfunded_among(pool: &Pool, users: &[i64]) -> Result<Vec<i64>> {
+    let mut unfunded = Vec::new();
     for chunk in users.chunks(db::MAX_LIST) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
         let sql = format!(
-            "SELECT user_id FROM billing_accounts WHERE limited_since IS NOT NULL \
-             AND user_id IN ({placeholders})"
+            "SELECT u.id FROM users u JOIN billing_accounts b ON b.user_id = u.id \
+             WHERE u.id IN ({placeholders}) AND b.limited_since IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM metered_services ms \
+                         WHERE ms.service IN ('files', 'webdav', 's3')) \
+             AND NOT {} AND NOT {} AND NOT {}",
+            crate::services::effective!("files"),
+            crate::services::effective!("webdav"),
+            crate::services::effective!("s3"),
         );
         let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
         for user in chunk {
             query = query.bind(user);
         }
-        limited.extend(query.fetch_all(pool).await?);
+        unfunded.extend(query.fetch_all(pool).await?);
     }
-    Ok(limited)
+    Ok(unfunded)
 }
 
 /// What an entry of the ledger records.

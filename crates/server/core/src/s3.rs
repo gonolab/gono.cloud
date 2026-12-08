@@ -208,8 +208,8 @@ impl TryFrom<BucketRow> for Bucket {
 
 const BUCKET_QUERY: &str = concat!(
     "SELECT b.id, b.name, b.owner_id, u.username AS owner_name, \
-     u.display_name AS owner_display_name, (u.enabled = 1 AND u.service_s3 = 1 AND NOT ",
-    crate::services::metered_limited!(),
+     u.display_name AS owner_display_name, (u.enabled = 1 AND ",
+    crate::services::effective!("s3"),
     ") AS owner_enabled, b.root_file_id, f.rel_path, \
      b.anonymous, b.anonymous_list, b.cors, b.tags, b.lifecycle, b.website, b.created_at \
      FROM s3_buckets b JOIN files f ON f.id = b.root_file_id JOIN users u ON u.id = b.owner_id"
@@ -461,8 +461,9 @@ fn check_json(what: &'static str, value: Option<&str>) -> Result<()> {
 /// The buckets with lifecycle rules, of enabled accounts.
 pub async fn buckets_with_lifecycle(pool: &Pool) -> Result<Vec<Bucket>> {
     let rows: Vec<BucketRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{BUCKET_QUERY} WHERE b.lifecycle IS NOT NULL AND u.enabled = 1 AND u.service_s3 = 1 \
-         ORDER BY b.id"
+        "{BUCKET_QUERY} WHERE b.lifecycle IS NOT NULL AND u.enabled = 1 AND {} \
+         ORDER BY b.id",
+        crate::services::effective!("s3")
     )))
     .fetch_all(pool)
     .await?;
@@ -760,9 +761,9 @@ pub async fn signing_key(
     }
     let row: Option<SigningRow> = sqlx::query_as(concat!(
         "SELECT a.id, a.user_id, a.secret_sealed, a.expires_at, a.last_used_at, u.username, \
-         u.display_name, u.enabled, (u.service_s3 = 1 AND NOT ",
-        crate::services::metered_limited!(),
-        ") AS service_s3 FROM app_passwords a \
+         u.display_name, u.enabled, ",
+        crate::services::effective!("s3"),
+        " AS service_s3 FROM app_passwords a \
          JOIN users u ON u.id = a.user_id WHERE a.kind = 's3' AND a.access_key_id = ?"
     ))
     .bind(access_key_id)

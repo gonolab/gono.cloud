@@ -1382,8 +1382,10 @@ pub async fn account_access(
     require_two_factor: bool,
 ) -> Result<AccountAccess> {
     let row: Option<(Flag, Flag, Flag, Flag)> = sqlx::query_as(concat!(
-        "SELECT u.enabled, u.service_direct, ",
-        crate::services::full_relay!(),
+        "SELECT u.enabled, ",
+        crate::services::effective!("direct"),
+        ", ",
+        crate::services::effective!("relay"),
         ", t.user_id IS NOT NULL \
          FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.id = ?"
     ))
@@ -1412,8 +1414,10 @@ pub async fn enabled_account_access(
     require_two_factor: bool,
 ) -> Result<Vec<(i64, AccountAccess)>> {
     let rows: Vec<(i64, Flag, Flag, Flag)> = sqlx::query_as(concat!(
-        "SELECT u.id, u.service_direct, ",
-        crate::services::full_relay!(),
+        "SELECT u.id, ",
+        crate::services::effective!("direct"),
+        ", ",
+        crate::services::effective!("relay"),
         ", t.user_id IS NOT NULL \
          FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.enabled = 1"
     ))
@@ -1445,8 +1449,7 @@ pub async fn enabled_account_access(
 /// revoked nor signed out) of remote-access products, of enabled accounts with the direct
 /// connection service, and with two-step verification if `require_two_factor`. Each comes with
 /// whether its account also has the relay service, which admits it at the full rate rather than
-/// the limited one (not while metered usage keeps the account at its free tier), and with its
-/// account, whose metered usage the full-rate relaying is.
+/// the limited one, and with its account, whose metered usage the full-rate relaying is.
 pub async fn admissible(
     pool: &Pool,
     products: &Products,
@@ -1454,11 +1457,12 @@ pub async fn admissible(
 ) -> Result<Vec<(EndpointId, bool, i64)>> {
     let rows: Vec<(Vec<u8>, Text, Flag, i64)> = sqlx::query_as(concat!(
         "SELECT d.endpoint_id, d.product, ",
-        crate::services::full_relay!(),
+        crate::services::effective!("relay"),
         ", u.id FROM devices d \
          JOIN users u ON u.id = d.user_id LEFT JOIN two_factor t ON t.user_id = u.id \
-         WHERE d.app_password_id IS NOT NULL AND u.enabled = 1 \
-         AND u.service_direct = 1 AND (? = 0 OR t.user_id IS NOT NULL)"
+         WHERE d.app_password_id IS NOT NULL AND u.enabled = 1 AND ",
+        crate::services::effective!("direct"),
+        " AND (? = 0 OR t.user_id IS NOT NULL)"
     ))
     .bind(require_two_factor)
     .fetch_all(pool)
@@ -1500,9 +1504,10 @@ pub async fn remote_access_accounts(
 ) -> Result<Vec<(i64, bool)>> {
     let rows: Vec<(i64, Flag)> = sqlx::query_as(concat!(
         "SELECT u.id, ",
-        crate::services::full_relay!(),
-        " FROM users u LEFT JOIN two_factor t ON t.user_id = u.id \
-         WHERE u.enabled = 1 AND u.service_direct = 1 AND (? = 0 OR t.user_id IS NOT NULL)"
+        crate::services::effective!("relay"),
+        " FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.enabled = 1 AND ",
+        crate::services::effective!("direct"),
+        " AND (? = 0 OR t.user_id IS NOT NULL)"
     ))
     .bind(require_two_factor)
     .fetch_all(pool)

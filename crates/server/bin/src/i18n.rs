@@ -456,6 +456,7 @@ texts! {
     quota_from_default: "the server's default", "服务器默认";
     grace_quota: "Your account stores more than its quota, so it is read-only: files can be read, downloaded, moved and deleted, but nothing new can be stored. If it still does not fit on {}, what is beyond the quota may be deleted: unfinished uploads first, then the oldest files.", "你的账号存储的内容超出了配额，因此处于只读状态：文件可以读取、下载、移动和删除，但不能存储新内容。如果到 {} 仍超出配额，超出的部分可能被删除：先删未完成的上传，再从最早的文件删起。";
     grace_service: "The file services of your account ended. Its files can be read, downloaded, moved and deleted, but nothing new can be stored. If they are still here on {}, they may be deleted, the oldest first.", "你的账号的文件服务已结束。文件可以读取、下载、移动和删除，但不能存储新内容。如果到 {} 这些文件仍在，它们可能被删除，从最早的删起。";
+    grace_unfunded: "The credits or bill that paid for the file services of your account ran out or are overdue, so the services are closed. Its files can be read, downloaded, moved and deleted, but nothing new can be stored. If they are still here on {}, they may be deleted, the oldest first.", "为你的账号的文件服务付费的额度已用完，或账单已逾期，因此文件服务已关闭。文件可以读取、下载、移动和删除，但不能存储新内容。如果到 {} 这些文件仍在，它们可能被删除，从最早的删起。";
     grace_ended: "The grace period of your account ended on {}: an administrator may delete what is beyond its quota at any time.", "你的账号的宽限期已于 {} 结束：管理员随时可能删除超出配额的部分。";
     account_not_enabled: "This service is not enabled for your account. Ask an administrator to turn it on.", "你的账号未开通此服务，请联系管理员开通。";
     account_not_offered: "This server does not offer this service.", "本服务器未提供此服务。";
@@ -1262,6 +1263,7 @@ texts! {
     a_read_only: "Read-only: it stores more than its quota.", "只读：存储的内容超出了配额。";
     a_grace_quota: "Over its quota since {}. Its grace period ends {}.", "自 {} 起超出配额，宽限期至 {}。";
     a_grace_service: "Its file services ended; it stores files since {}. Its grace period ends {}.", "它的文件服务已结束；自 {} 起仍存储着文件。宽限期至 {}。";
+    a_grace_unfunded: "Its metered usage is not paid for (credits used up, cap reached or a bill overdue); it stores files since {}. Its grace period ends {}.", "它的计量用量无人付费（额度用完、达到上限或账单逾期）；自 {} 起仍存储着文件。宽限期至 {}。";
     a_grace_cleanup: "The grace period ended: gono-cloud quota cleanup --account {} lists what may be deleted.", "宽限期已结束：gono-cloud quota cleanup --account {} 会列出可以删除的内容。";
     a_notice_quota: "The quota was saved.", "配额已保存。";
     a_notice_billing: "The billing account was changed.", "计费账户已修改。";
@@ -1514,6 +1516,8 @@ texts! {
     mail_quota_text: "The account {} at {}\nstores {}, more than its quota of {}.\n\nUntil it fits again, its files can be read, downloaded, moved and\ndeleted, but nothing new can be stored. If it still does not fit on\n{}, the administrator may delete what is beyond\nthe quota: unfinished uploads first, then the oldest files.\n\nTo make room or to raise the quota, go to\n{}\n", "账号 {}（{}）\n存储了 {}，超出了 {} 的配额。\n\n恢复到配额以内之前，文件可以读取、下载、移动和删除，但不能存储新内容。\n如果到 {} 仍超出配额，管理员可能删除超出的部分：\n先删未完成的上传，再从最早的文件删起。\n\n腾出空间或提高配额，请前往\n{}\n";
     mail_service_subject: "Gono Cloud: the file services of your account ended", "Gono Cloud：你的账号的文件服务已结束";
     mail_service_text: "The file services of the account {} at {}\nended, and it still stores {}.\n\nIts files can be read, downloaded, moved and deleted, but nothing\nnew can be stored. If they are still there on\n{}, the administrator may delete them, the oldest first.\n\nTo keep them, renew the plan or download them before then:\n{}\n", "账号 {}（{}）的文件服务已结束，\n它仍存储着 {}。\n\n文件可以读取、下载、移动和删除，但不能存储新内容。\n如果到 {} 这些文件仍在，管理员可能删除它们，从最早的删起。\n\n如需保留，请在此之前续订或下载它们：\n{}\n";
+    mail_unfunded_subject: "Gono Cloud: the file services of your account are closed", "Gono Cloud：你的账号的文件服务已关闭";
+    mail_unfunded_text: "The file services of the account {} at {}\nare closed: the credits that paid for them ran out, or a bill is\noverdue. It still stores {}.\n\nIts files can be read, downloaded, moved and deleted, but nothing\nnew can be stored. If they are still there on\n{}, the administrator may delete them, the oldest first.\n\nTo keep them, top up credits or pay the bill, or download them before\nthen:\n{}\n", "账号 {}（{}）的文件服务已关闭：\n为它们付费的额度已用完，或账单已逾期。它仍存储着 {}。\n\n文件可以读取、下载、移动和删除，但不能存储新内容。\n如果到 {} 这些文件仍在，管理员可能删除它们，从最早的删起。\n\n如需保留，请在此之前充值或支付账单，或下载它们：\n{}\n";
     mail_cleaned_subject: "Gono Cloud: files were deleted from your account", "Gono Cloud：你的账号中的文件已被删除";
     mail_cleaned_text: "The grace period of the account {} at {}\nended, and the administrator deleted {} files and {} unfinished\nuploads, {} in all, the oldest first, so that it fits again.\n\nIts other files are as they were. See the account page:\n{}\n", "账号 {}（{}）的宽限期已结束，\n管理员删除了 {} 个文件和 {} 个未完成的上传，共 {}，从最早的删起，\n使它重新回到配额以内。\n\n其他文件不受影响。详见账户页：\n{}\n";
     mail_removed_subject: "Gono Cloud: your email address was removed", "Gono Cloud：你的邮箱已删除";
