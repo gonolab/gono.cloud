@@ -38,7 +38,12 @@ pub(super) async fn sell_bills(f: &mut Fixture) -> Arc<Signer> {
             "name_zh = \"示例应用\"\n",
             "name_zh = \"示例应用\"\norganizations = true\n",
         );
-    f.state.products = Arc::new(Products::from_toml(&registry).unwrap());
+    sell_through_signer(f, &registry).await
+}
+
+/// The products of `registry`, sold through the signing channel only.
+async fn sell_through_signer(f: &mut Fixture, registry: &str) -> Arc<Signer> {
+    f.state.products = Arc::new(Products::from_toml(registry).unwrap());
     metering::keep_services(&f.state.db, &f.state.products)
         .await
         .unwrap();
@@ -501,5 +506,119 @@ async fn the_payer_signs_automatic_payment_and_auto_renewal_for_its_organization
     assert_eq!(
         cancelled.location(),
         "/account/organization?done=renew-cancelled"
+    );
+}
+
+/// D45: each product with meters has its own bills and its own automatic payment: the billing
+/// tab of each shows its panel, with its cap, and signing for one leaves the other's alone.
+#[tokio::test]
+async fn each_product_with_meters_has_its_own_automatic_payment() {
+    let mut f = fixture().await;
+    let mut registry = billing::TWO_METERED.to_owned();
+    for product in ["drive", "relay-pack"] {
+        let prices = format!("[products.{product}.sale.prices.CNY]");
+        registry = registry.replace(
+            &prices,
+            &format!("[products.{product}.sale]\nchannels = [\"{CHANNEL}\"]\n\n{prices}"),
+        );
+    }
+    let signer = sell_through_signer(&mut f, &registry).await;
+    let alice = super::commerce::alice_id(&f).await;
+    for (product, cap) in [("drive", 50_000), ("relay-pack", 20_000)] {
+        credits::set_currency(&f.state.db, alice, product, "CNY", Actor::Admin.into(), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        credits::set_postpaid(
+            &f.state.db,
+            alice,
+            product,
+            true,
+            Some(cap),
+            Actor::Admin.into(),
+            0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+
+    let drive = browser.get("/account/billing").await.text();
+    for shown in [
+        "id=\"autopay\"",
+        "Automatic payment of bills · Drive",
+        "name=\"product\" value=\"drive\"",
+        "value=\"500.00\"",
+    ] {
+        assert!(drive.contains(shown), "{shown} is missing: {drive}");
+    }
+    let relay = browser
+        .get("/account/billing?product=relay-pack")
+        .await
+        .text();
+    for shown in [
+        "id=\"autopay-relay-pack\"",
+        "Automatic payment of bills · Relay pack",
+        "name=\"product\" value=\"relay-pack\"",
+        "value=\"200.00\"",
+    ] {
+        assert!(relay.contains(shown), "{shown} is missing: {relay}");
+    }
+
+    // Signed for the relay pack, up to its postpaid cap.
+    let signing = browser
+        .post(
+            "/account/billing/autopay",
+            &[
+                ("csrf", &csrf),
+                ("product", "relay-pack"),
+                ("channel", CHANNEL),
+                ("cap", ""),
+                ("agree", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(signing.status, StatusCode::OK, "{}", signing.text());
+    let mandate = mandates::of_bills(&f.state.db, alice, "relay-pack")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (mandate.product.as_str(), mandate.price),
+        ("relay-pack", 20_000)
+    );
+    assert_eq!(
+        mandates::of_bills(&f.state.db, alice, "drive")
+            .await
+            .unwrap(),
+        None
+    );
+    signer.sign(&mandate.number);
+    let checked = browser
+        .get(&format!("/account/billing/autopay/{}", mandate.id))
+        .await;
+    assert_eq!(
+        checked.location(),
+        "/account/billing?product=relay-pack&done=autopay-signed#autopay-relay-pack"
+    );
+    let relay = browser
+        .get("/account/billing?product=relay-pack")
+        .await
+        .text();
+    assert!(
+        relay.contains("Bills are charged automatically through Sign Pay, up to ¥200.00 a bill."),
+        "{relay}"
+    );
+    // The drive's bills still offer their own.
+    let drive = browser.get("/account/billing?product=drive").await.text();
+    assert!(
+        drive.contains("name=\"product\" value=\"drive\""),
+        "{drive}"
+    );
+    assert!(
+        !drive.contains("Bills are charged automatically"),
+        "{drive}"
     );
 }

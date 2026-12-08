@@ -2,7 +2,8 @@
 //! real database (SQLite, or MySQL with `GONO_TEST_MYSQL_URL`): a bill issued after the
 //! mandate was signed is collected through it up to its cap, paid by the order the mandate
 //! charges, or left to its page when the charge fails or the mandate ends; two failures in a
-//! row are counted for the mandate's end; an organization's renewal renews its add-on seats at a price that
+//! row are counted for the mandate's end; each metered product's bills have a mandate of their
+//! own (D45); an organization's renewal renews its add-on seats at a price that
 //! includes them, and a refund of the renewal gives the seats their end back; handing an
 //! organization over ends its mandates; an organization tries a
 //! product sold to organizations once.
@@ -33,8 +34,8 @@ const NOW: i64 = 1_796_428_800;
 const DAY: i64 = 86_400;
 const CHANNEL: &str = "example-pay";
 
-/// A metered product, a team product sold to organizations with add-on seats and a trial, and
-/// a solo product with a trial that is not.
+/// Two metered products (D45), a team product sold to organizations with add-on seats and a
+/// trial, and a solo product with a trial that is not.
 fn registry() -> Products {
     Products::from_toml(
         r#"
@@ -55,6 +56,21 @@ month = "10"
 [products.metered.meters.relay_bytes]
 unit = "1 GB"
 prices.CNY = "0.80"
+
+[products.storage]
+name = "Storage"
+class = "licence-only"
+services = ["webdav"]
+
+[products.storage.plans.month]
+months = 1
+
+[products.storage.sale.prices.CNY]
+month = "5"
+
+[products.storage.meters.requests]
+unit = 10000
+prices.CNY = "0.01"
 
 [products.team]
 name = "Team"
@@ -687,4 +703,156 @@ async fn start(
     )
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn each_metered_product_has_its_own_mandate_of_bills() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let alice = user(&pool, "alice").await;
+    postpaid_for(&pool, alice, "metered", Some(50_000)).await;
+    postpaid_for(&pool, alice, "storage", Some(5_000)).await;
+    let metered = signed(
+        &pool,
+        alice,
+        Pays::Bills,
+        "metered",
+        mandates::BILLS_PLAN,
+        20_000,
+        NOW,
+    )
+    .await;
+    // The other product's bills take a mandate of their own; still one per product.
+    let storage = signed(
+        &pool,
+        alice,
+        Pays::Bills,
+        "storage",
+        mandates::BILLS_PLAN,
+        3_000,
+        NOW,
+    )
+    .await;
+    assert_ne!(metered.id, storage.id);
+    for (product, mandate) in [("metered", &metered), ("storage", &storage)] {
+        assert_eq!(
+            mandates::of_bills(&pool, alice, product)
+                .await
+                .unwrap()
+                .map(|found| found.id),
+            Some(mandate.id)
+        );
+    }
+    let again = mandates::create(
+        &pool,
+        &NewMandate {
+            user_id: alice,
+            product: "storage",
+            pays: Pays::Bills,
+            plan: mandates::BILLS_PLAN,
+            currency: "CNY",
+            price: 1_000,
+            channel: CHANNEL,
+            method: None,
+            trial: None,
+        },
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(again, Err(Refusal::Renewing));
+
+    // Each product's bill is collected through its own mandate, at its own cap.
+    let issued_at = NOW + 2 * DAY;
+    let relay = bill_of(&pool, alice, "metered", 12_000, NOW - 10 * DAY, issued_at).await;
+    let requests = bill_of(&pool, alice, "storage", 2_000, NOW - 10 * DAY, issued_at).await;
+    let storage_before = get(&pool, storage.id).await;
+    match mandates::collect_bill(&pool, &relay, issued_at)
+        .await
+        .unwrap()
+    {
+        Collected::Collecting(found) => assert_eq!(found.id, metered.id),
+        other => panic!("{other:?}"),
+    }
+    let PlacedBill::Order(order) = mandates::place_bill(&pool, &products, metered.id, issued_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!((order.product.as_str(), order.amount), ("metered", 12_000));
+    match orders::fulfil(&pool, &products, order.id, "T1", None, issued_at + 60)
+        .await
+        .unwrap()
+    {
+        Fulfilment::Paid { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        mandates::renewed(&pool, metered.id, order.id, issued_at + 60)
+            .await
+            .unwrap()
+    );
+    assert_eq!(collection(&pool, &relay).await, Some(Collection::Collected));
+
+    // The other product's mandate and bill were not touched.
+    assert_eq!(get(&pool, storage.id).await, storage_before);
+    assert_eq!(collection(&pool, &requests).await, None);
+    assert_eq!(
+        mandates::place_bill(&pool, &products, storage.id, issued_at + 60)
+            .await
+            .unwrap(),
+        PlacedBill::Nothing
+    );
+    let unpaid = bills::by_number(&pool, &requests.number)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unpaid.state, bills::State::Issued);
+
+    // Its own bill goes through its own mandate, and over its cap it is not charged.
+    match mandates::collect_bill(&pool, &requests, issued_at + 120)
+        .await
+        .unwrap()
+    {
+        Collected::Collecting(found) => assert_eq!(found.id, storage.id),
+        other => panic!("{other:?}"),
+    }
+    let PlacedBill::Order(order) =
+        mandates::place_bill(&pool, &products, storage.id, issued_at + 120)
+            .await
+            .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!((order.product.as_str(), order.amount), ("storage", 2_000));
+    assert_eq!(
+        mandates::place_bill(&pool, &products, metered.id, issued_at + 120)
+            .await
+            .unwrap(),
+        PlacedBill::Nothing
+    );
+    let big = bill_of(&pool, alice, "storage", 4_000, NOW + 20 * DAY, issued_at).await;
+    match mandates::collect_bill(&pool, &big, issued_at + 120)
+        .await
+        .unwrap()
+    {
+        Collected::OverCap(found) => assert_eq!(found.id, storage.id),
+        other => panic!("{other:?}"),
+    }
+
+    // Deleting the account names both.
+    let review = deletion::review(&pool, &products, alice, 10, NOW)
+        .await
+        .unwrap();
+    for product in ["metered", "storage"] {
+        assert!(
+            review.endings.contains(&Ending::AutomaticBills {
+                product: product.to_owned(),
+                channel: CHANNEL.to_owned()
+            }),
+            "{product}: {:?}",
+            review.endings
+        );
+    }
 }

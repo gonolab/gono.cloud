@@ -103,7 +103,7 @@ pub(super) async fn count(f: &Fixture, user: i64, meter: Meter, hour: i64, amoun
 
 /// Two products with meters: `drive` meters the requests and downloads of WebDAV, `relay-pack`
 /// the relay's traffic. Nothing meters the web file UI.
-const TWO_METERED: &str = r#"
+pub(super) const TWO_METERED: &str = r#"
 [products.drive]
 name = "Drive"
 class = "licence-only"
