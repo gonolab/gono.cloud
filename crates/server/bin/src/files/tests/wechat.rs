@@ -2635,6 +2635,52 @@ async fn the_mini_program_shows_what_entitlements_grant() {
 }
 
 #[tokio::test]
+async fn the_mini_program_quotes_when_the_updates_of_a_perpetual_licence_end() {
+    use gono_server_core::entitlements::{self, NewGrant, Source};
+
+    const PRICES: &str = "/gono/v1/wechat/products/tool/prices";
+    const QUOTE: &str = "/gono/v1/wechat/products/tool/quote?kind=plan&plan=licence";
+    const DAY: i64 = 86_400;
+    let (mut f, api, _) = with_wechat(None).await;
+    super::offer_products(&mut f).await;
+    f.state.products = Arc::new(super::grants::products());
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+
+    // Bought now: 12 months of updates from now.
+    let now = db::unix_now();
+    let prices = mini.with_bearer("GET", PRICES, &session).await.json();
+    let licence = &prices["plans"][0];
+    assert_eq!(licence["perpetual"], true, "{prices}");
+    assert_eq!(licence["renewal"], false, "{prices}");
+    let first = licence["updates_until"].as_i64().unwrap();
+    assert!(
+        (now + 360 * DAY..now + 370 * DAY).contains(&first),
+        "{prices}"
+    );
+
+    // Held: renewing adds 12 months to the updates left.
+    let (found, plan) = f.state.products.plan("tool", "licence").unwrap();
+    entitlements::grant(
+        &f.state.db,
+        &f.state.products,
+        alice(&f).await.id,
+        &NewGrant::of(found, plan, Source::Admin, audit::Actor::Cli),
+        now,
+    )
+    .await
+    .unwrap();
+    let prices = mini.with_bearer("GET", PRICES, &session).await.json();
+    let licence = &prices["plans"][0];
+    assert_eq!(licence["renewal"], true, "{prices}");
+    let renewed = licence["updates_until"].as_i64().unwrap();
+    assert!(renewed >= first + 360 * DAY, "{prices}");
+    let quote = mini.with_bearer("GET", QUOTE, &session).await.json();
+    assert_eq!(quote["updates_until"], renewed, "{quote}");
+    assert_eq!(quote["amount"], 6800, "{quote}");
+}
+
+#[tokio::test]
 async fn the_mini_program_shows_a_licence_only_product_and_removes_its_devices_with_a_fresh_code() {
     use gono_server_core::entitlements::{self, NewGrant, Source};
 
@@ -3168,6 +3214,7 @@ fn templates(added: &str, enabled: &str) -> gono_server_core::config::WeChatTemp
             enabled,
             &[("services", "thing1"), ("time", "time2")],
         )),
+        ..Default::default()
     }
 }
 

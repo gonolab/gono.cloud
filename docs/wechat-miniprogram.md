@@ -670,7 +670,10 @@ such currency (the sale's first without channels).
   paid; `secs` is the time it adds and `until` the end of the tier it buys if bought now.
   `perpetual` is `true` for a perpetual plan, a licence for good with months of updates (show
   "永久使用，含 12 个月更新"), and `renewal` is `true` when the account already holds that
-  licence: buying it renews the updates, at the sale's renewal price (show "续期更新").
+  licence: buying it renews the updates, at the sale's renewal price (show "续期更新"). A
+  perpetual plan's quote has `updates_until`: when its updates end if it is bought now (a
+  renewal adds to the update time left); show it as "更新期至 …", never as a date the licence
+  is valid until, since the licence does not end.
 - `upgrades`: a quote (`kind` `upgrade`) of each plan of a higher tier, while the account has
   time of a lower one. `seat`: one add-on seat (`kind` `seats`) until the current tier ends,
   `seat_month` its price per month, while the tier sells seats. `trial`: the free trial on
@@ -817,7 +820,10 @@ price; `409 not_awaiting` when it does not wait. Another account's mandate, or o
 over, is `404 not_found`.
 
 The server mails the account (with an address) before each renewal, when a charge fails, when
-the price goes up, and when auto-renewal ends; subscription messages are not sent for them.
+the price goes up, and when auto-renewal ends; with the renewal templates it also sends the
+WeChat that accepted them a subscription message of each
+([Subscription messages](#subscription-messages-get-and-post-subscriptions)): ask for them
+when the user turns auto-renewal on.
 
 ### Store receipts
 
@@ -974,6 +980,11 @@ With `[wechat.templates]` the server sends one-time subscription messages
 | `device_added` | A device of a remote-access product registers, or registers again after it signed out. | The device's name, its system, the time. | `pages/device/device?id=<endpoint_id>` |
 | `device_revoked` | Devices of remote-access products of the account are revoked: one message for those revoked together. | The device's name (`<name> 等 3 台` for several), who revoked (账户页, 小程序, 管理员, 命令行), the time. | The device's page, or `pages/devices/devices` for several |
 | `services_enabled` | An administrator turns services of the account on (admin UI or CLI). | The services turned on (网页文件、WebDAV, ...), the time. | `pages/home/home` |
+| `renewal_reminder` | Five days before the time paid of a subscription that renews automatically ends, once per end (the renewal reminder; `renewal_price` instead while a higher price waits). | The product, the amount charged, the payment channel (微信支付, ...), the end of the time paid, the time. | `pages/product/product?product=<product>` |
+| `renewal_charged` | An auto-renewal charge was paid: once per period. | The product, the amount, the new end of the time paid, the time. | The product's page |
+| `renewal_failed` | An auto-renewal charge failed and is tried again. | The product, the amount, why (the channel's words, such as 余额不足), the time. | The product's page |
+| `renewal_price` | The price of an auto-renewal went up and waits for the user's consent. | The product, the price, the new price, the end of the time paid (auto-renewal ends then without consent), the time. | The product's page |
+| `renewal_ended` | Auto-renewal ended without the user cancelling it: charges failed, a higher price was not accepted, the plan is no longer sold, it was cancelled in WeChat, or by the operator. | The product, why (多次扣款失败, 未接受新价格, 该时长已停售, 已被取消, 已被运营方取消), the end of the time paid, the time. | The product's page |
 
 Each acceptance of a template lets the server send one message of it, at any later time.
 WeChat does not tell the server how many the user has, so the mini program reports what the
@@ -1013,7 +1024,10 @@ natural tap keeps a small stock.
 - The counts belong to the WeChat: unbinding it forgets them.
 
 What the messages carry: the values above and nothing else, no address, no username, no ID but
-the device's in the page a message opens. Times are China Standard Time (UTC+8). Each value is
+the device's or the product's slug in the page a message opens. The renewal messages open the
+product's page, `pages/product/product?product=<product>` (`product` as in
+[Buying](#buying-prices-quote-trial-orders)), which the mini program shows the subscription and
+its auto-renewal on. Times are China Standard Time (UTC+8). Each value is
 cut to what its keyword type takes (`thing` 20 characters, `phrase` 5, `character_string` and
 `letter` 32). A message that cannot go out within an hour (WeChat out of reach) is dropped; when
 WeChat says the user has no send left (its 43101), the server drops the message and forgets the

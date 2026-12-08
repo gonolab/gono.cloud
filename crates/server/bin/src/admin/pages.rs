@@ -394,6 +394,8 @@ pub struct UserPage {
     pub quota: super::quota::QuotaPanel,
     /// Its metered usage, credits and bills; `None` while the server meters nothing.
     pub billing: Option<super::billing::BillingPanel>,
+    /// Its auto-renewal mandates, newest first.
+    pub mandates: Vec<super::mandates::MandateRow>,
 }
 
 /// One device registered for remote access.

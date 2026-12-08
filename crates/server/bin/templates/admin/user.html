@@ -133,6 +133,22 @@
     </div>
     {%- endfor %}
     {%- endif %}
+    {%- if !mandates.is_empty() %}
+    <div class="panel" id="mandates">
+      <div class="panel-head"><div><h2>{{ chrome.t.renew_title }}</h2><p class="muted small">{{ chrome.t.a_mandates_note }}</p></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.a_mandate }}</th><th>{{ chrome.t.a_mandate_price }}</th><th>{{ chrome.t.a_mandate_state }}</th><th class="end"></th></tr></thead>
+        <tbody>
+        {%- for mandate in mandates %}
+          <tr><td><b>{{ mandate.what }}</b><div class="muted small nowrap"><code>{{ mandate.number }}</code> · {{ mandate.channel }}</div>{% for line in mandate.history %}<div class="muted small">{{ line }}</div>{% endfor %}{% for order in mandate.orders %}<div class="small nowrap"><a href="{{ order.href }}">{{ order.number }}</a> · {{ order.when }} · {{ order.amount }} · {{ order.status }}</div>{% endfor %}</td>
+            <td class="num nowrap">{{ mandate.price }}</td>
+            <td>{% if mandate.live %}<span class="badge ok">{{ mandate.state }}</span>{% else %}{{ mandate.state }}{% endif %}{% if let Some(next) = mandate.next %}<div class="muted small">{{ next }}</div>{% endif %}</td>
+            <td class="end">{% if mandate.live %}<form method="post" action="{{ base }}/mandates/{{ mandate.id }}/cancel"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn danger sm" type="submit">{{ chrome.t.a_mandate_cancel }}</button></form>{% endif %}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
     <div class="panel">
       <div class="panel-head"><div><h2>{{ chrome.t.a_app_passwords }}</h2><p class="muted small">{{ chrome.t.a_devices_note }}</p></div></div>
       {%- if app_passwords.is_empty() %}

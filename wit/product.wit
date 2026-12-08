@@ -418,14 +418,34 @@ interface handle {
     handle: func(request: request) -> response;
 }
 
+/// Which hooks the plugin implements, for a component that exports more hooks than it
+/// implements (as plugins built with the SDK do: they export every hook). Called once when the
+/// plugin loads; the server then treats every hook left out as not exported: it never calls
+/// it, and without `on-event` it queues no events for the product. A hook listed must be
+/// exported. Without it: the hooks the component exports.
+interface hooks {
+    flags hook-set {
+        may-buy,
+        adjust-grant,
+        licence-claims,
+        redeem,
+        redeem-foreign,
+        on-event,
+        handle,
+    }
+
+    implemented: func() -> hook-set;
+}
+
 /// A product plugin: the hooks of a product (`[products.<slug>] plugin`). Every export is
-/// optional: a component exports the hooks it implements, and the server uses the default of
-/// each one it does not.
+/// optional: a component exports the hooks it implements (or lists them in `hooks`), and the
+/// server uses the default of each one it does not.
 world product {
     include base;
     import accounts;
     import commerce;
 
+    export hooks;
     export may-buy;
     export adjust-grant;
     export licence-claims;

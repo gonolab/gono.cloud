@@ -84,10 +84,13 @@ async fn perpetual_licences_are_bought_once_and_their_updates_renewed() {
         "<b>Perpetual licence</b>",
         "Yours for good, with 12 months of updates",
         "¥198.00",
+        // Its date is when the updates end, not when the licence does.
+        "<th>Updates until, if bought now</th>",
     ] {
         assert!(text.contains(shown), "{shown} is missing: {text}");
     }
     assert!(!text.contains("Renew updates"), "{text}");
+    assert!(!text.contains("Paid until, if bought now"), "{text}");
 
     grant(&f, alice, "tool", "licence").await;
     let text = browser.get("/account/purchase/tool").await.text();

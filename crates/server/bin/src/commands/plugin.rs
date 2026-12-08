@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use gono_server_core::plugin_store;
 use gono_server_plugins::fixture::{self, Fixture};
 use gono_server_plugins::services::{NoNetwork, Services, SystemClock};
-use gono_server_plugins::{Host, Inspection, Source, Spec};
+use gono_server_plugins::{Host, Inspection, Plugin, Source, Spec};
 
 use super::{load_config, open_database};
 use crate::cli::PluginCommand;
@@ -64,7 +64,11 @@ async fn check(text: &str) -> anyhow::Result<()> {
     // types of its exports.
     let mut spec = Spec::bare("check", inspection.world, source_ref.clone());
     spec.sha256 = Some(source.sha256.clone());
-    host.load(&spec).await?;
+    let loaded = host.load(&spec).await?;
+    if let Plugin::Product(plugin) = &loaded.plugin {
+        // What the server calls: the hooks exported, or those `hooks.implemented` lists.
+        println!("hooks:      {}", crate::plugins::exports(plugin.hooks()));
+    }
     println!();
     println!("Loads as a {} plugin.", inspection.world);
     if !source.builtin {

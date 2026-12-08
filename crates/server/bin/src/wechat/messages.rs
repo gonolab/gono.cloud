@@ -1,13 +1,16 @@
 //! The mini program's subscription messages (`[wechat.templates]`,
 //! `docs/wechat-miniprogram.md`, "Subscription messages"): a device added to an account, devices
-//! revoked, services turned on.
+//! revoked, services turned on, and the events of auto-renewal (`crate::renewals`): the
+//! reminder, a charge paid or failed, a higher price to accept, the end.
 //!
 //! - **Queue.** The changes queue the messages themselves, in their own transactions, for the
 //!   WeChat that accepted a send of the message's template, taking that send
-//!   (`gono_server_core::wechat::queue_in`), also when the `gono-cloud` CLI makes them. [`run`]
-//!   reads the queue every [`TICK`] and sends what it finds, oldest first, then removes it.
+//!   (`gono_server_core::wechat::queue_in`), also when the `gono-cloud` CLI makes them; the
+//!   renewal job and the reminders queue theirs once the change is made
+//!   (`gono_server_core::wechat::queue`). [`run`] reads the queue every [`TICK`] and sends what
+//!   it finds, oldest first, then removes it.
 //! - **What a message says** ([`compose`]): the values of the message (the device's name and
-//!   system, who revoked it, the services, the time) in the keywords
+//!   system, who revoked it, the services, the product, amounts, the time) in the keywords
 //!   `[wechat.templates.<message>]` names, each cut to what its keyword type takes. Times are
 //!   China Standard Time (UTC+8), as the mini program's users read them. Nothing else: no
 //!   address, no username, no ID but the device's in the page the message opens.
@@ -403,6 +406,22 @@ const DEVICES_PAGE: &str = "pages/devices/devices";
 /// The page of the account.
 const HOME_PAGE: &str = "pages/home/home";
 
+/// The page of product `product`, where its auto-renewal is shown.
+fn product_page(product: &str) -> String {
+    format!("pages/product/product?product={product}")
+}
+
+/// `amount` minor units of `currency` as a keyword of type `amount` takes it: a currency sign
+/// and the number (`¥10.00`), the number alone for a currency without a sign of its own.
+fn amount_text(amount: i64, currency: &str) -> String {
+    let number = gono_server_core::sales::decimal(amount);
+    match currency {
+        "CNY" => format!("¥{number}"),
+        "USD" => format!("${number}"),
+        _ => number,
+    }
+}
+
 /// Who revoked, as `device_revoked` names it.
 fn revoked_by(by: &str) -> &'static str {
     match by {
@@ -457,11 +476,11 @@ fn fit(kind: &str, text: &str) -> String {
     }
 }
 
-/// The values of a message as text, by the value names of [`Message::values`], with the time
-/// apart (`at`), and the page it opens.
+/// The values of a message as text, by the value names of [`Message::values`], with the times
+/// apart (`time`, the moment of the change, and `until`), and the page it opens.
 struct Said {
     values: Vec<(&'static str, String)>,
-    at: i64,
+    times: Vec<(&'static str, i64)>,
     page: String,
 }
 
@@ -492,6 +511,57 @@ struct ServicesEnabled {
     at: i64,
 }
 
+/// The body of the renewal messages (`crate::renewals`): the product and its name, amounts in
+/// minor units of `currency`, and the times.
+#[derive(Deserialize)]
+struct Renewal {
+    product: String,
+    name: String,
+    #[serde(default)]
+    currency: String,
+    #[serde(default)]
+    amount: Option<i64>,
+    #[serde(default)]
+    new_amount: Option<i64>,
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    until: Option<i64>,
+    at: i64,
+}
+
+/// What renewal message `message` with `body` says.
+fn said_renewal(message: Message, body: &str) -> Option<Said> {
+    let renewal: Renewal = serde_json::from_str(body).ok()?;
+    let amount = |minor: Option<i64>| minor.map(|minor| amount_text(minor, &renewal.currency));
+    let mut values = vec![("product", renewal.name.clone())];
+    match message {
+        Message::RenewalPrice => {
+            values.push(("price", amount(renewal.amount)?));
+            values.push(("new_price", amount(renewal.new_amount)?));
+        }
+        Message::RenewalEnded => values.push(("reason", renewal.reason.clone()?)),
+        _ => values.push(("amount", amount(renewal.amount)?)),
+    }
+    if message == Message::RenewalFailed {
+        values.push(("reason", renewal.reason.clone()?));
+    }
+    if let Some(channel) = &renewal.channel {
+        values.push(("channel", channel.clone()));
+    }
+    let mut times = vec![("time", renewal.at)];
+    if let Some(until) = renewal.until {
+        times.push(("until", until));
+    }
+    Some(Said {
+        values,
+        times,
+        page: product_page(&renewal.product),
+    })
+}
+
 /// What the queued `message` with `body` says, or `None` for a body that does not read.
 fn said(message: Message, body: &str) -> Option<Said> {
     match message {
@@ -502,7 +572,7 @@ fn said(message: Message, body: &str) -> Option<Said> {
                     ("device", added.name),
                     ("system", crate::login_flow::platform_name(&added.platform)),
                 ],
-                at: added.at,
+                times: vec![("time", added.at)],
                 page: device_page(&added.endpoint_id),
             })
         }
@@ -522,7 +592,7 @@ fn said(message: Message, body: &str) -> Option<Said> {
                     ("device", device),
                     ("by", revoked_by(&revoked.by).to_owned()),
                 ],
-                at: revoked.at,
+                times: vec![("time", revoked.at)],
                 page,
             })
         }
@@ -544,10 +614,15 @@ fn said(message: Message, body: &str) -> Option<Said> {
             }
             Some(Said {
                 values: vec![("services", names.join("、"))],
-                at: enabled.at,
+                times: vec![("time", enabled.at)],
                 page: HOME_PAGE.to_owned(),
             })
         }
+        Message::RenewalReminder
+        | Message::RenewalCharged
+        | Message::RenewalFailed
+        | Message::RenewalPrice
+        | Message::RenewalEnded => said_renewal(message, body),
     }
 }
 
@@ -562,8 +637,9 @@ pub fn compose(
     let mut data = serde_json::Map::new();
     for (value, keyword) in &template.keywords {
         let kind = store::keyword_type(keyword)?;
-        let text = if value == "time" {
-            china_time(said.at, kind == "date")?
+        let text = if Message::is_time(value) {
+            let (_, at) = said.times.iter().find(|(name, _)| name == value)?;
+            china_time(*at, kind == "date")?
         } else {
             let (_, text) = said.values.iter().find(|(name, _)| name == value)?;
             fit(kind, text)
@@ -744,6 +820,116 @@ mod tests {
         assert_eq!(fit("character_string", "我的 Mac-mini 2"), "Mac-mini2");
         assert_eq!(fit("letter", "HarmonyOS 5"), "HarmonyOS");
         assert_eq!(fit("character_string", &"x".repeat(40)).len(), 32);
+    }
+
+    #[test]
+    fn renewal_messages_fill_their_keywords() {
+        /// 2025-12-11 07:31 UTC.
+        const UNTIL: i64 = AT + 7 * 86_400;
+        let body = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({
+                "product": "example-app",
+                "name": "示例应用",
+                "currency": "CNY",
+                "at": AT,
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            body
+        };
+        let data = |message: Message, extra: serde_json::Value, keywords: &[(&str, &str)]| {
+            let outgoing = compose(
+                &queued(message, body(extra)),
+                &template("tpl", keywords),
+                MessageState::Formal,
+            )
+            .unwrap();
+            assert_eq!(outgoing.page, "pages/product/product?product=example-app");
+            outgoing.data
+        };
+
+        assert_eq!(
+            data(
+                Message::RenewalReminder,
+                serde_json::json!({ "amount": 1000, "channel": "微信支付", "until": UNTIL }),
+                &[
+                    ("product", "thing1"),
+                    ("amount", "amount2"),
+                    ("channel", "thing3"),
+                    ("until", "date4"),
+                ],
+            ),
+            serde_json::json!({
+                "thing1": { "value": "示例应用" },
+                "amount2": { "value": "¥10.00" },
+                "thing3": { "value": "微信支付" },
+                "date4": { "value": "2025年12月11日" },
+            })
+        );
+        assert_eq!(
+            data(
+                Message::RenewalCharged,
+                serde_json::json!({ "amount": 1000, "until": UNTIL }),
+                &[
+                    ("amount", "character_string1"),
+                    ("until", "time2"),
+                    ("time", "time3"),
+                ],
+            ),
+            serde_json::json!({
+                "character_string1": { "value": "10.00" },
+                "time2": { "value": "2025年12月11日 15:31" },
+                "time3": { "value": "2025年12月4日 15:31" },
+            })
+        );
+        assert_eq!(
+            data(
+                Message::RenewalFailed,
+                serde_json::json!({ "amount": 1250, "reason": "余额不足" }),
+                &[("amount", "amount1"), ("reason", "thing2")],
+            ),
+            serde_json::json!({
+                "amount1": { "value": "¥12.50" },
+                "thing2": { "value": "余额不足" },
+            })
+        );
+        assert_eq!(
+            data(
+                Message::RenewalPrice,
+                serde_json::json!({ "amount": 1000, "new_amount": 1200, "until": UNTIL }),
+                &[
+                    ("price", "amount1"),
+                    ("new_price", "amount2"),
+                    ("until", "date3"),
+                ],
+            ),
+            serde_json::json!({
+                "amount1": { "value": "¥10.00" },
+                "amount2": { "value": "¥12.00" },
+                "date3": { "value": "2025年12月11日" },
+            })
+        );
+        assert_eq!(
+            data(
+                Message::RenewalEnded,
+                serde_json::json!({ "reason": "多次扣款失败", "until": UNTIL }),
+                &[("product", "thing1"), ("reason", "thing2")],
+            ),
+            serde_json::json!({
+                "thing1": { "value": "示例应用" },
+                "thing2": { "value": "多次扣款失败" },
+            })
+        );
+        // A body without the value a message needs does not read.
+        assert!(
+            compose(
+                &queued(Message::RenewalCharged, body(serde_json::json!({}))),
+                &template("tpl", &[("product", "thing1")]),
+                MessageState::Formal,
+            )
+            .is_none()
+        );
     }
 
     #[test]

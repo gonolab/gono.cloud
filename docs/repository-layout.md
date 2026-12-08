@@ -28,8 +28,10 @@ other's way.
 │   │                       (crates/server/plugins/build.rs) and embeds as `builtin:<name>`
 │   │                       when their manifest says so: the official channels wechat-pay
 │   │                       (`builtin:wechat-pay`) and alipay (`builtin:alipay`), with their
-│   │                       fixtures; test-plugin (`builtin:test`, which the host's tests
-│   │                       drive); example-product (a file)
+│   │                       fixtures; test-plugin (`builtin:test`, embedded only with the
+│   │                       `builtin-test` feature of gono-server-plugins, which its tests
+│   │                       turn on) and test-product, which the host's tests drive;
+│   │                       example-product and example-store (files)
 │   ├── protocol/           gono-protocol: wire types shared by server and clients (today the
 │   │                       connect protocol of docs/connect-protocol.md). Its default feature
 │   │                       `iroh` checks device keys and signs and opens statements with

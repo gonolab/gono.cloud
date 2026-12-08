@@ -377,7 +377,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
         deleted_retention_secs: 7 * DAY,
         billing_retention_years: 10,
         reminders: Some(Reminders {
-            mailer: mailer.clone(),
+            mailer: Some(mailer.clone()),
             base_url: super::ORIGIN.parse().unwrap(),
             products: f.state.products.clone(),
             plugins: f.state.plugins.clone(),
@@ -445,7 +445,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
         .unwrap();
     let unsold = Janitor {
         reminders: Some(Reminders {
-            mailer: mailer.clone(),
+            mailer: Some(mailer.clone()),
             base_url: super::ORIGIN.parse().unwrap(),
             products: f.state.products.clone(),
             plugins: f.state.plugins.clone(),

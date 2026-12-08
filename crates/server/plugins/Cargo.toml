@@ -51,11 +51,18 @@ runtime = [
   "dep:webpki-roots",
   "dep:x509-parser",
 ]
+# Embeds the test plugin (crates/plugins/test-plugin) as `builtin:test`, with `runtime`. Only
+# this crate's tests turn it on (the dev-dependency on itself below); the server does not, so
+# its builds and releases have no `builtin:test`.
+builtin-test = []
 
 [build-dependencies]
 toml.workspace = true
 
 [dev-dependencies]
+# The crate itself with `builtin-test`, for the tests that load `builtin:test`. Without the
+# default features, so that a test build without `runtime` stays without it.
+gono-server-plugins = { path = ".", default-features = false, features = ["builtin-test"] }
 gono-server-core = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

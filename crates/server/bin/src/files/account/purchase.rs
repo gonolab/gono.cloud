@@ -94,9 +94,14 @@ pub struct PlanRow {
     /// An upgrade's credit: "¥6.45 credit".
     pub credit: Option<String>,
     /// Until when the subscription is paid if the plan is bought now, and as an ISO 8601
-    /// UTC time, which the page's script shows in the browser's time zone.
+    /// UTC time, which the page's script shows in the browser's time zone. For a perpetual
+    /// plan: when its updates end; the licence stays.
     pub until: String,
     pub until_iso: String,
+    /// A perpetual plan.
+    pub perpetual: bool,
+    /// Beside a perpetual plan's date in a column of other plans: that its updates end then.
+    pub until_note: Option<&'static str>,
     /// The checkout page of the plan, while it can be paid.
     pub buy: Option<String>,
 }
@@ -204,6 +209,9 @@ struct PurchaseBody {
     /// Otherwise the note on the prices the account keeps, if any.
     note: Option<String>,
     plans: Vec<PlanRow>,
+    /// The head of the plans' date column: "Paid until, if bought now", or "Updates until, if
+    /// bought now" when every plan is perpetual ([`until_head`]).
+    until_head: &'static str,
     /// The coupon field's value.
     coupon: String,
     /// What became of the coupon typed: applied, or why not.
@@ -648,20 +656,22 @@ pub async fn page(
             ],
         )
     });
+    let mut plans: Vec<PlanRow> = rows
+        .iter()
+        .filter_map(|(quote, starts)| {
+            let mut row = plan_row(t, lang, on_sale.product, quote, *starts, now)?;
+            row.buy = paying.open().then(|| buy_link(&product, quote));
+            Some(row)
+        })
+        .collect();
     let body = PurchaseBody {
         title: fill(t.buy_title, &[on_sale.product.name(lang == Lang::Zh)]),
         current: Some(current),
         ending,
         offer,
         note,
-        plans: rows
-            .iter()
-            .filter_map(|(quote, starts)| {
-                let mut row = plan_row(t, lang, on_sale.product, quote, *starts, now)?;
-                row.buy = paying.open().then(|| buy_link(&product, quote));
-                Some(row)
-            })
-            .collect(),
+        until_head: until_head(t, &mut plans),
+        plans,
         coupon: coupon.unwrap_or_default().to_owned(),
         coupon_note,
         upgrades: upgrades
@@ -950,20 +960,22 @@ async fn public_page(
     let forms = paying
         .open()
         .then(|| buy_forms(t, lang, on_sale, &quotes, None, coupon));
+    let mut plans: Vec<PlanRow> = quotes
+        .iter()
+        .filter_map(|quote| {
+            let mut row = plan_row(t, lang, on_sale.product, quote, now, now)?;
+            row.buy = paying.open().then(|| buy_link(product, quote));
+            Some(row)
+        })
+        .collect();
     let body = PurchaseBody {
         title: fill(t.buy_title, &[on_sale.product.name(lang == Lang::Zh)]),
         current: None,
         ending: None,
         offer: offer_note(t, lang, on_sale, now),
         note: None,
-        plans: quotes
-            .iter()
-            .filter_map(|quote| {
-                let mut row = plan_row(t, lang, on_sale.product, quote, now, now)?;
-                row.buy = paying.open().then(|| buy_link(product, quote));
-                Some(row)
-            })
-            .collect(),
+        until_head: until_head(t, &mut plans),
+        plans,
         coupon: coupon.unwrap_or_default().to_owned(),
         coupon_note: coupon_note(t, coupon, refused, quotes.iter()),
         upgrades: Vec::new(),
@@ -1064,6 +1076,8 @@ fn upgrade_row(
             .then(|| fill(t.buy_credit, &[&money(quote.credit, &quote.currency)])),
         until,
         until_iso,
+        perpetual: false,
+        until_note: None,
         buy: None,
     })
 }
@@ -1117,8 +1131,23 @@ fn plan_row(
         credit: None,
         until,
         until_iso,
+        perpetual: quote.perpetual,
+        until_note: None,
         buy: None,
     })
+}
+
+/// The head of the date column of `plans`: when every one is perpetual, the end of the
+/// updates; otherwise the end of the time paid, with a note beside the perpetual ones that their
+/// date is when their updates end.
+fn until_head(t: &Text, plans: &mut [PlanRow]) -> &'static str {
+    if !plans.is_empty() && plans.iter().all(|plan| plan.perpetual) {
+        return t.buy_updates_until;
+    }
+    for plan in plans.iter_mut().filter(|plan| plan.perpetual) {
+        plan.until_note = Some(t.buy_until_updates);
+    }
+    t.buy_until
 }
 
 /// How long a plan with an offer price runs, in the offer's note: "a quarter", "6 months".
@@ -1173,4 +1202,40 @@ fn offer_note(t: &Text, lang: Lang, on_sale: OnSale<'_>, now: i64) -> Option<Off
 /// `GET /account/redeem`: the redeem form.
 pub async fn redeem() -> Response {
     web::see_other(REDEEM_FORM, &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(perpetual: bool) -> PlanRow {
+        PlanRow {
+            name: String::new(),
+            months: String::new(),
+            price: String::new(),
+            list: None,
+            badge: None,
+            credit: None,
+            until: String::new(),
+            until_iso: String::new(),
+            perpetual,
+            until_note: None,
+            buy: None,
+        }
+    }
+
+    #[test]
+    fn the_date_of_a_perpetual_plan_is_when_its_updates_end() {
+        let t = Lang::En.t();
+        let mut perpetual = vec![row(true)];
+        assert_eq!(until_head(t, &mut perpetual), t.buy_updates_until);
+        assert_eq!(perpetual[0].until_note, None);
+
+        let mut mixed = vec![row(false), row(true)];
+        assert_eq!(until_head(t, &mut mixed), t.buy_until);
+        assert_eq!(mixed[0].until_note, None);
+        assert_eq!(mixed[1].until_note, Some(t.buy_until_updates));
+
+        assert_eq!(until_head(t, &mut []), t.buy_until);
+    }
 }

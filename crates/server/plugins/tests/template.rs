@@ -18,7 +18,7 @@ use gono_server_plugins::services::{
     HttpResponse, MemoryStore, Order, OrderStatus, Services, Transport,
 };
 use gono_server_plugins::types::{Client, Method, Money};
-use gono_server_plugins::{Host, Plugin, Product, Spec, World, sha256_hex};
+use gono_server_plugins::{Hooks, Host, Plugin, Product, Spec, World, sha256_hex};
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_800_000_000;
@@ -254,8 +254,19 @@ fn request(surface: Surface, path: &str, principal: Principal, language: &str) -
 async fn without_settings_the_template_changes_nothing() {
     let webhook = webhook(200);
     let plugin = template(json!({}), webhook.clone()).await;
-    let hooks = plugin.hooks();
-    assert!(hooks.may_buy && hooks.adjust_grant && hooks.licence_claims && hooks.handle);
+    // The hooks it lists; `redeem` and `redeem-foreign` are the engine's.
+    assert_eq!(
+        plugin.hooks(),
+        Hooks {
+            may_buy: true,
+            adjust_grant: true,
+            licence_claims: true,
+            redeem: false,
+            redeem_foreign: false,
+            on_event: true,
+            handle: true,
+        }
+    );
 
     assert_eq!(
         plugin.may_buy(&purchase(1, "basic-year")).await.unwrap(),

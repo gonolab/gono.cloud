@@ -394,16 +394,17 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         deleted_retention_secs: config.storage.deleted_retention_secs(),
         billing_retention_years: config.billing.retention_years,
         // The reminders link to the purchase page, which needs licences; they carry no code,
-        // so they do not wait for two_factor.key_file like the other mail.
-        reminders: mailer
-            .as_ref()
-            .filter(|_| licences.is_some() && products.iter().any(|product| product.sale.is_some()))
-            .map(|(_, mailer)| Reminders {
-                mailer: mailer.clone(),
-                base_url: config.server.base_url.clone(),
-                products: Arc::clone(&products),
-                plugins: Arc::clone(&plugins),
-            }),
+        // so they do not wait for two_factor.key_file like the other mail. The mini program's
+        // reminders of auto-renewal need no mail.
+        reminders: (licences.is_some()
+            && products.iter().any(|product| product.sale.is_some())
+            && (mailer.is_some() || reminds_mini_program(&config)))
+        .then(|| Reminders {
+            mailer: mailer.as_ref().map(|(_, mailer)| mailer.clone()),
+            base_url: config.server.base_url.clone(),
+            products: Arc::clone(&products),
+            plugins: Arc::clone(&plugins),
+        }),
         quota: Some(QuotaReview {
             quotas,
             mailer: mailer.as_ref().map(|(_, mailer)| mailer.clone()),
@@ -635,6 +636,14 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
 /// no account has two-step verification yet; without it, enrolled accounts could not sign in,
 /// so its absence stops the start then. When it cannot be created, two-step verification is
 /// unavailable and the start goes on.
+/// Whether the mini program sends reminders of auto-renewal: it is on, with a template of the
+/// reminder or of the price to accept.
+fn reminds_mini_program(config: &Config) -> bool {
+    let templates = &config.wechat.templates;
+    config.wechat.enabled
+        && (templates.renewal_reminder.is_some() || templates.renewal_price.is_some())
+}
+
 async fn two_factor_key(
     config: &Config,
     pool: &db::Pool,

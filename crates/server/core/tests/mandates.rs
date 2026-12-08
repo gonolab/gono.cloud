@@ -342,16 +342,26 @@ async fn renewals_are_noticed_charged_retried_and_renewed() {
         Fulfilment::Paid { .. } => {}
         other => panic!("{other:?}"),
     }
-    mandates::renewed(&pool, mandate.id, order.id + 1, NOW + 20)
-        .await
-        .unwrap();
+    assert!(
+        !mandates::renewed(&pool, mandate.id, order.id + 1, NOW + 20)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         get(&pool, mandate.id).await.renewal_order_id,
         Some(order.id)
     );
-    mandates::renewed(&pool, mandate.id, order.id, NOW + 20)
-        .await
-        .unwrap();
+    assert!(
+        mandates::renewed(&pool, mandate.id, order.id, NOW + 20)
+            .await
+            .unwrap()
+    );
+    // Once only: the next report of the same payment changes nothing.
+    assert!(
+        !mandates::renewed(&pool, mandate.id, order.id, NOW + 21)
+            .await
+            .unwrap()
+    );
     let renewed = get(&pool, mandate.id).await;
     assert_eq!(renewed.renewal_order_id, None);
     assert_eq!(renewed.failures, 0);

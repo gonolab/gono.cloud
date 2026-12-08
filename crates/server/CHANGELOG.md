@@ -316,6 +316,24 @@ compatible within a major version: released clients keep working with newer serv
 - Migration 45: `usage_counters`, `billing_accounts`, `credit_entries`, `bills`,
   `usage_charges` and `metered_services`, and the grace reason `unfunded` of `storage_usage`
   (the table is built again).
+- **Auto-renewals in the admin UI and the CLI** (`docs/deployment.md`, "Auto-renewal"): an
+  account's page lists its mandates (product and plan, channel, price and a higher one waiting
+  for consent, state, next charge, history and the orders they paid), and an admin cancels a
+  live one, at its channel too; `gono-cloud mandates list`, `show` and `cancel` do the same. The
+  end reason is `admin`, the account is told, and the audit log names the admin or the CLI.
+- **Mini program messages of auto-renewal** (`docs/wechat-miniprogram.md`, "Subscription
+  messages"): `renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price` and
+  `renewal_ended` templates in `[wechat.templates]`, sent beside the mails to a WeChat that
+  accepted them and opening the product's page. The renewal reminder runs without `[smtp]` when
+  those templates are set.
+- Perpetual plans have their own date: the purchase page's column says "Updates until, if
+  bought now" (or a note beside a perpetual plan among others), and the mini program's quotes
+  of a perpetual plan carry `updates_until`.
+- `export_product!(Plugin, hooks: [...])` of the plugin SDK, and the optional `hooks` export of
+  the `product` world: a plugin says which hooks it implements, and the server calls only
+  those and queues events only for one that implements `on-event`. `gono-cloud plugin check`
+  prints the hooks. Plugins without the export load as before.
+- Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
 
 ### Changed
 
@@ -334,10 +352,15 @@ compatible within a major version: released clients keep working with newer serv
   `storage_usage` instead of summing the account's files on every request.
 - `[billing] retention_years` also keeps the credits ledgers and bills of deleted accounts,
   without the account; `gono-cloud config check` shows `[billing]` and the meters.
-- The services an account may use are its switches **or** what it is granted (funded metered
-  usage), read by every check through one expression; an admin's switch always holds. The admin
-  UI and `gono-cloud user services` show and change the switches alone; the account page, the
-  account API and the mini program show the services the account may use now.
+- The services an account may use are its switches **or** what it is granted (an entitlement's
+  services or funded metered usage), read by every check through one expression; an admin's
+  switch always holds. The admin UI and `gono-cloud user services` show and change the switches
+  alone; the account page, the account API and the mini program show the services the account
+  may use now.
+- An auto-renewal that an admin cancels mails the account, like the other ends it did not
+  choose.
+- `builtin:test`, the test payment plugin, is no longer built into the server: only the
+  plugin host's tests embed it (the feature `builtin-test` of `gono-server-plugins`).
 
 ## [3.3.0] - 2026-12-07
 

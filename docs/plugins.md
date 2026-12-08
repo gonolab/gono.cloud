@@ -333,9 +333,19 @@ gono_plugin_sdk::export_payment!(MyChannel);
 ```
 
 A product plugin implements `gono_plugin_sdk::product::Product`, whose functions all have
-defaults, and exports it with `export_product!`. `crates/plugins/example-product` uses every
-hook: a lifetime plan bought once, a note on grants, licence fields by tier, codes that double
-the months, partner codes it verifies itself, events counted once, and a page with a form.
+defaults, and exports it with `export_product!`, listing the hooks it overrides:
+
+```rust
+gono_plugin_sdk::export_product!(MyProduct, hooks: [may_buy, on_event, handle]);
+```
+
+The server then calls those only, and queues the product's events only for a plugin that lists
+`on_event`. Without the list (`export_product!(MyProduct)`) it calls every hook, and the
+defaults answer where the plugin keeps them. A name that is no hook does not compile; a hook
+left out of the list is never called, even if the plugin overrides it.
+`crates/plugins/example-product` uses every hook: a lifetime plan bought once, a note on
+grants, licence fields by tier, codes that double the months, partner codes it verifies itself,
+events counted once, and a page with a form.
 
 Build, then check what came out:
 
@@ -345,10 +355,10 @@ gono-cloud plugin check target/wasm32-wasip2/release/my_channel.wasm
 ```
 
 `plugin check` prints the world, the WIT version, the SHA-256 to put in `plugin_sha256`, the
-size, the exports and the imports, and whether the component loads. Components in other
-languages work the same way, as long as their toolchain targets the component model and WASI
-0.2 (`wit-bindgen` for C, `componentize-py`, `jco`, TinyGo): they import only the interfaces
-below and export one of the worlds.
+size, the exports and the imports, a product plugin's hooks (those the server calls), and
+whether the component loads. Components in other languages work the same way, as long as their
+toolchain targets the component model and WASI 0.2 (`wit-bindgen` for C, `componentize-py`,
+`jco`, TinyGo): they import only the interfaces below and export one of the worlds.
 
 ## The WIT
 
@@ -429,6 +439,14 @@ What the engine expects of a channel:
 ### The product world
 
 Every export is optional; the server uses the default of each one a component leaves out.
+
+A component may also export `hooks`, whose `implemented` returns the hooks it implements. The
+server calls it once when it loads the plugin, and then treats each hook left out as not
+exported: it never calls it, answers its default, and without `on-event` queues no events for
+the product. A hook listed must be exported, and a trap of `implemented` fails the load. This
+is for components that export more hooks than they implement, as those built with the SDK do;
+a component without `hooks` implements the hooks it exports. Elsewhere in this guide, a plugin
+that "exports" a hook has it in this sense.
 
 | Export | Called | Default |
 | --- | --- | --- |
@@ -549,8 +567,9 @@ the web, an `https://` URL, and `404` to anything else.
 ### Events
 
 An event is queued in the same transaction as the change it tells of, for the product whose
-plugin exports `on-event` (the server notes which do when it loads its plugins; a product
-without such a plugin gets none, and none are kept for it):
+plugin exports `on-event` (and lists it, if it exports `hooks`: an SDK plugin whose
+`export_product!` list leaves out `on_event` takes no events). The server notes which do when
+it loads its plugins; a product without such a plugin gets none, and none are kept for it:
 
 | Kind | When |
 | --- | --- |
@@ -647,9 +666,11 @@ missing, for work done once.
 - `payment::Channel` and `export_payment!`, with defaults for `supports`, receipts and
   mandates;
 - `product::Product` and `export_product!`, with the defaults of the table above, and helpers
-  for answers: `page`, `json`, `markdown`, `notice`. The macro exports every hook, so the
-  server asks a plugin built with it each time and its defaults answer: every such plugin
-  takes events, which its default `on_event` accepts and drops;
+  for answers: `page`, `json`, `markdown`, `notice`. The macro exports every hook and the
+  `hooks` export: `export_product!(Plugin, hooks: [...])` says the plugin implements the hooks
+  listed (by the names of `Product`'s functions), so the server calls only those and sends
+  events only with `on_event`; `export_product!(Plugin)` says all seven, so the server asks
+  the plugin each time, its defaults answer, and it takes every event of the product;
 - `payment::{json_answer, notified, header}` for notifications;
 - `settings::<T>()` (the settings into a `serde` type), `now()`, and the log macros `debug!`,
   `info!`, `warn!`, `error!`;
@@ -701,13 +722,17 @@ store is in memory, and `accounts`, `commerce` and `wechat` are unavailable.
 - `calls` are made in order. `call` is an export's function in WIT spelling (`notification`,
   `mandate-charge`, `redeem-foreign`, `handle`, ...), and its arguments are fields of the same
   names as the WIT's parameters, in kebab-case. Bodies are text, or `{"base64": "..."}` for
-  bytes.
+  bytes. A hook the plugin does not export (or does not list in `hooks`) answers its default
+  without running the plugin, as on the server.
 - Outputs are JSON: a `result` as `{"ok": ...}` or `{"err": ...}`, a failed call (a trap, a
   timeout) as `{"call-error": "..."}`. `expect` matches when every field it names matches,
   arrays element by element, so it names only what the test is about.
 
 The command prints each call's output and whether it matched, and exits with status 1 if any
-did not. `crates/plugins/test-plugin/fixtures/notify.json` is a complete fixture.
+did not. `crates/plugins/test-plugin/fixtures/notify.json` is a complete fixture, of the
+host's test plugin: the host's own tests embed it as `builtin:test` (the `builtin-test` feature
+of `gono-server-plugins`), the server's builds do not, so try it on its component file
+(`target/plugins-wasm/wasm32-wasip2/release/gono_plugin_test_plugin.wasm` after a build).
 
 ## Store channels
 

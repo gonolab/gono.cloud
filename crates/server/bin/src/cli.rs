@@ -76,6 +76,10 @@ pub enum Command {
     #[command(subcommand)]
     Orders(OrdersCommand),
 
+    /// Auto-renewals (mandates): list them, show one, cancel one at its payment channel.
+    #[command(subcommand)]
+    Mandates(MandatesCommand),
+
     /// Manage the S3 API: access keys and buckets.
     #[command(subcommand)]
     S3(S3Command),
@@ -703,6 +707,39 @@ pub enum CouponsCommand {
     Enable {
         /// The batch's name.
         batch: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MandatesCommand {
+    /// List the latest auto-renewals, newest first.
+    List {
+        /// Only those of this account.
+        #[arg(long, value_name = "USERNAME")]
+        account: Option<Username>,
+
+        /// Only those in this state: `pending` (waiting for its signature), `active`,
+        /// `awaiting_consent` (to a higher price), `cancelled` or `ended`.
+        #[arg(long, value_name = "STATE")]
+        state: Option<String>,
+
+        /// How many (1 to 1000).
+        #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..=1000))]
+        limit: i64,
+    },
+
+    /// Show an auto-renewal with its history and the orders it paid.
+    Show {
+        /// Its number in the list (`12`) or the one its payment channel knows (`M…`).
+        mandate: String,
+    },
+
+    /// Cancel a live auto-renewal as an admin. It is cancelled at its payment channel too (a
+    /// running server asks the channel again until it confirms), the account is told by mail
+    /// and in the mini program, and the time already paid stays.
+    Cancel {
+        /// Its number in the list (`12`) or the one its payment channel knows (`M…`).
+        mandate: String,
     },
 }
 

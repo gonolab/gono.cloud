@@ -31,6 +31,7 @@ use gono_server_core::{
     hooks::Client as HookClient,
     identities,
     orders::{self, Order, Status},
+    products::Product,
     quotes::{self, Ask, Kind, Quote},
     refunds, trials,
 };
@@ -225,10 +226,15 @@ pub async fn prices(
                 |plan| json!({ "plan": plan.id, "days": plan.length().approx_secs() / 86_400 }),
             ),
         };
+        let mut listed = Vec::with_capacity(plans.len());
+        for quote in &plans {
+            listed
+                .push(plan_quote_json(&state, account.user_id, on_sale.product, quote, now).await?);
+        }
         Ok::<_, gono_server_core::Error>(json!({
             "product": slug,
             "currency": on_sale.currency,
-            "plans": plans.iter().map(quote_json).collect::<Vec<_>>(),
+            "plans": listed,
             "upgrades": upgrades,
             "seat": seat.as_ref().map(quote_json),
             "seat_month": seat.as_ref().and_then(|quote| {
@@ -295,19 +301,42 @@ pub async fn quote(
         currency: query.currency.as_deref().unwrap_or(on_sale.currency),
         coupon: Some(query.coupon.trim()).filter(|typed| !typed.is_empty()),
     };
-    match quotes::quote(
-        &state.db,
-        &state.products,
-        Some(account.user_id),
-        &ask,
-        db::unix_now(),
-    )
-    .await
-    {
-        Ok(Ok(quote)) => json(StatusCode::OK, &quote_json(&quote)),
+    let now = db::unix_now();
+    let quoted =
+        match quotes::quote(&state.db, &state.products, Some(account.user_id), &ask, now).await {
+            Ok(Ok(quote)) => plan_quote_json(&state, account.user_id, on_sale.product, &quote, now)
+                .await
+                .map(Ok),
+            Ok(Err(refusal)) => Ok(Err(refusal)),
+            Err(err) => Err(err),
+        };
+    match quoted {
+        Ok(Ok(body)) => json(StatusCode::OK, &body),
         Ok(Err(refusal)) => error(StatusCode::CONFLICT, refusal.as_str()),
         Err(err) => database(&err, "quote a purchase"),
     }
+}
+
+/// [`quote_json`] with, for a perpetual plan, `updates_until`: when its updates end if it is
+/// bought now (a renewal of the licence the account holds adds to the update time left). The
+/// licence is the account's for good, so the mini program shows "更新期至 …" there rather than
+/// a date it is valid until.
+async fn plan_quote_json(
+    state: &AppState,
+    user_id: i64,
+    product: &Product,
+    quote: &Quote,
+    now: i64,
+) -> gono_server_core::Result<Value> {
+    let mut value = quote_json(quote);
+    if quote.perpetual
+        && quote.kind == Kind::Plan
+        && let Some(plan) = product.plan(&quote.plan)
+    {
+        let starts = entitlements::start_for(&state.db, user_id, product, plan, now).await?;
+        value["updates_until"] = json!(plan.length().end(starts));
+    }
+    Ok(value)
 }
 
 /// The body of `trial`.

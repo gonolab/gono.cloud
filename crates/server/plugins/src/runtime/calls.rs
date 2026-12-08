@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use wasmtime::component::InstancePre;
 
 use super::Wasm;
+use super::bindings::exports::gono::commerce::hooks::HookSet;
 use super::bindings::exports::gono::commerce::{
-    adjust_grant, channel, handle, licence_claims, mandates, may_buy, on_event, receipts, redeem,
-    redeem_foreign,
+    adjust_grant, channel, handle, hooks, licence_claims, mandates, may_buy, on_event, receipts,
+    redeem, redeem_foreign,
 };
 use super::imports::State;
 use crate::events::Event;
@@ -70,26 +71,35 @@ pub(crate) async fn plugin(wasm: Arc<Wasm>, inspection: &Inspection) -> Result<P
                 })?;
             let receipts = export(inspection, "receipts", || receipts::GuestIndices::new(pre))?;
             let mandates = export(inspection, "mandates", || mandates::GuestIndices::new(pre))?;
-            wasm.trial(|store, instance| {
-                channel.load(&mut *store, instance)?;
-                if let Some(receipts) = &receipts {
-                    receipts.load(&mut *store, instance)?;
-                }
-                if let Some(mandates) = &mandates {
-                    mandates.load(&mut *store, instance)?;
-                }
-                Ok(())
-            })
-            .await?;
-            Ok(Plugin::Payment(Arc::new(WasmPayment {
-                wasm,
+            let plugin = WasmPayment {
+                wasm: wasm.clone(),
                 channel,
                 receipts,
                 mandates,
-            })))
+            };
+            let payment = &plugin;
+            wasm.trial(|mut store, instance| {
+                Box::pin(async move {
+                    let result = async {
+                        payment.channel.load(&mut store, &instance)?;
+                        if let Some(receipts) = &payment.receipts {
+                            receipts.load(&mut store, &instance)?;
+                        }
+                        if let Some(mandates) = &payment.mandates {
+                            mandates.load(&mut store, &instance)?;
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    (store, result)
+                })
+            })
+            .await?;
+            Ok(Plugin::Payment(Arc::new(plugin)))
         }
         World::Product => {
-            let plugin = WasmProduct {
+            let listing = export(inspection, "hooks", || hooks::GuestIndices::new(pre))?;
+            let mut plugin = WasmProduct {
                 may_buy: export(inspection, "may-buy", || may_buy::GuestIndices::new(pre))?,
                 adjust_grant: export(inspection, "adjust-grant", || {
                     adjust_grant::GuestIndices::new(pre)
@@ -105,31 +115,50 @@ pub(crate) async fn plugin(wasm: Arc<Wasm>, inspection: &Inspection) -> Result<P
                 handle: export(inspection, "handle", || handle::GuestIndices::new(pre))?,
                 wasm: wasm.clone(),
             };
-            wasm.trial(|store, instance| {
-                if let Some(i) = &plugin.may_buy {
-                    i.load(&mut *store, instance)?;
-                }
-                if let Some(i) = &plugin.adjust_grant {
-                    i.load(&mut *store, instance)?;
-                }
-                if let Some(i) = &plugin.licence_claims {
-                    i.load(&mut *store, instance)?;
-                }
-                if let Some(i) = &plugin.redeem {
-                    i.load(&mut *store, instance)?;
-                }
-                if let Some(i) = &plugin.redeem_foreign {
-                    i.load(&mut *store, instance)?;
-                }
-                if let Some(i) = &plugin.on_event {
-                    i.load(&mut *store, instance)?;
-                }
-                if let Some(i) = &plugin.handle {
-                    i.load(&mut *store, instance)?;
-                }
-                Ok(())
-            })
-            .await?;
+            let product = &plugin;
+            let implemented = wasm
+                .trial(|mut store, instance| {
+                    Box::pin(async move {
+                        let result = async {
+                            if let Some(i) = &product.may_buy {
+                                i.load(&mut store, &instance)?;
+                            }
+                            if let Some(i) = &product.adjust_grant {
+                                i.load(&mut store, &instance)?;
+                            }
+                            if let Some(i) = &product.licence_claims {
+                                i.load(&mut store, &instance)?;
+                            }
+                            if let Some(i) = &product.redeem {
+                                i.load(&mut store, &instance)?;
+                            }
+                            if let Some(i) = &product.redeem_foreign {
+                                i.load(&mut store, &instance)?;
+                            }
+                            if let Some(i) = &product.on_event {
+                                i.load(&mut store, &instance)?;
+                            }
+                            if let Some(i) = &product.handle {
+                                i.load(&mut store, &instance)?;
+                            }
+                            let Some(listing) = &listing else {
+                                return Ok(None);
+                            };
+                            let guest = listing.load(&mut store, &instance)?;
+                            let set = guest
+                                .call_implemented(&mut store)
+                                .await
+                                .map_err(|error| error.context("`hooks.implemented` failed"))?;
+                            Ok(Some(set))
+                        }
+                        .await;
+                        (store, result)
+                    })
+                })
+                .await?;
+            if let Some(implemented) = implemented {
+                plugin.narrow(implemented)?;
+            }
             Ok(Plugin::Product(Arc::new(plugin)))
         }
     }
@@ -279,6 +308,43 @@ struct WasmProduct {
     redeem_foreign: Option<redeem_foreign::GuestIndices>,
     on_event: Option<on_event::GuestIndices>,
     handle: Option<handle::GuestIndices>,
+}
+
+impl WasmProduct {
+    /// Keeps the hooks `hooks.implemented` lists and drops the others, so that the server
+    /// neither calls them nor queues events without `on-event`. A hook listed must be exported.
+    fn narrow(&mut self, implemented: HookSet) -> Result<(), LoadError> {
+        fn keep<T>(indices: &mut Option<T>, listed: bool, name: &str) -> Result<(), LoadError> {
+            if !listed {
+                *indices = None;
+            } else if indices.is_none() {
+                return Err(LoadError::Invalid(format!(
+                    "`hooks.implemented` lists `{name}`, which the component does not export"
+                )));
+            }
+            Ok(())
+        }
+        let listed = |hook| implemented.contains(hook);
+        keep(&mut self.may_buy, listed(HookSet::MAY_BUY), "may-buy")?;
+        keep(
+            &mut self.adjust_grant,
+            listed(HookSet::ADJUST_GRANT),
+            "adjust-grant",
+        )?;
+        keep(
+            &mut self.licence_claims,
+            listed(HookSet::LICENCE_CLAIMS),
+            "licence-claims",
+        )?;
+        keep(&mut self.redeem, listed(HookSet::REDEEM), "redeem")?;
+        keep(
+            &mut self.redeem_foreign,
+            listed(HookSet::REDEEM_FOREIGN),
+            "redeem-foreign",
+        )?;
+        keep(&mut self.on_event, listed(HookSet::ON_EVENT), "on-event")?;
+        keep(&mut self.handle, listed(HookSet::HANDLE), "handle")
+    }
 }
 
 #[async_trait]

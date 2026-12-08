@@ -979,6 +979,16 @@ pub struct WeChatTemplates {
     pub device_revoked: Option<WeChatTemplate>,
     /// Services of the account were turned on.
     pub services_enabled: Option<WeChatTemplate>,
+    /// An auto-renewal charges the subscription soon.
+    pub renewal_reminder: Option<WeChatTemplate>,
+    /// An auto-renewal charge was paid.
+    pub renewal_charged: Option<WeChatTemplate>,
+    /// An auto-renewal charge failed.
+    pub renewal_failed: Option<WeChatTemplate>,
+    /// The price of an auto-renewal went up and waits for the account's consent.
+    pub renewal_price: Option<WeChatTemplate>,
+    /// An auto-renewal ended without the account cancelling it.
+    pub renewal_ended: Option<WeChatTemplate>,
 }
 
 impl WeChatTemplates {
@@ -989,6 +999,11 @@ impl WeChatTemplates {
             Message::DeviceAdded => self.device_added.as_ref(),
             Message::DeviceRevoked => self.device_revoked.as_ref(),
             Message::ServicesEnabled => self.services_enabled.as_ref(),
+            Message::RenewalReminder => self.renewal_reminder.as_ref(),
+            Message::RenewalCharged => self.renewal_charged.as_ref(),
+            Message::RenewalFailed => self.renewal_failed.as_ref(),
+            Message::RenewalPrice => self.renewal_price.as_ref(),
+            Message::RenewalEnded => self.renewal_ended.as_ref(),
         }
     }
 }

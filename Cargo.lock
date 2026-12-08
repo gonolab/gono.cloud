@@ -1787,6 +1787,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gono-plugin-test-product"
+version = "3.3.0"
+dependencies = [
+ "gono-plugin-sdk",
+]
+
+[[package]]
 name = "gono-plugin-wechat-pay"
 version = "3.3.0"
 dependencies = [
@@ -1965,6 +1972,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "gono-server-core",
+ "gono-server-plugins",
  "md-5",
  "reqwest",
  "ring",
@@ -2033,6 +2041,7 @@ dependencies = [
  "rand 0.10.3",
  "s3s",
  "s3s-multipart",
+ "s3s-sigv4",
  "secrecy",
  "serde",
  "serde_json",

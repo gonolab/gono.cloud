@@ -394,7 +394,8 @@ pub trait Payment: Send + Sync {
     ) -> Result<Result<(), PaymentError>, CallError>;
 }
 
-/// The hooks a product plugin exports.
+/// The hooks of a product plugin: those it exports or, when it exports `hooks`, those it lists
+/// there. The server calls these only, and queues events for the product only with `on_event`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Hooks {
     pub may_buy: bool,
@@ -406,8 +407,8 @@ pub struct Hooks {
     pub handle: bool,
 }
 
-/// A product plugin (`world product`). Every hook is optional: without the export, the call
-/// answers the default of `wit/product.wit` without running the plugin.
+/// A product plugin (`world product`). Every hook is optional: without it (see [`Hooks`]), the
+/// call answers the default of `wit/product.wit` without running the plugin.
 #[async_trait]
 pub trait Product: Send + Sync {
     /// The product's slug.

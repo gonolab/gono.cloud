@@ -1226,23 +1226,45 @@ pub enum Message {
     DeviceRevoked,
     /// Services of the account were turned on, in the admin UI or with the CLI.
     ServicesEnabled,
+    /// An auto-renewal charges the subscription soon: the reminder before the end of the time
+    /// paid.
+    RenewalReminder,
+    /// An auto-renewal charge was paid.
+    RenewalCharged,
+    /// An auto-renewal charge failed; it is tried again.
+    RenewalFailed,
+    /// The price of an auto-renewal went up and waits for the account's consent (D28).
+    RenewalPrice,
+    /// An auto-renewal ended without the account cancelling it.
+    RenewalEnded,
 }
 
 impl Message {
     /// Every message, in the order of the configuration.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 8] = [
         Self::DeviceAdded,
         Self::DeviceRevoked,
         Self::ServicesEnabled,
+        Self::RenewalReminder,
+        Self::RenewalCharged,
+        Self::RenewalFailed,
+        Self::RenewalPrice,
+        Self::RenewalEnded,
     ];
 
     /// The stored form and the name in the configuration and the API: `device_added`,
-    /// `device_revoked`, `services_enabled`.
+    /// `device_revoked`, `services_enabled`, `renewal_reminder`, `renewal_charged`,
+    /// `renewal_failed`, `renewal_price`, `renewal_ended`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DeviceAdded => "device_added",
             Self::DeviceRevoked => "device_revoked",
             Self::ServicesEnabled => "services_enabled",
+            Self::RenewalReminder => "renewal_reminder",
+            Self::RenewalCharged => "renewal_charged",
+            Self::RenewalFailed => "renewal_failed",
+            Self::RenewalPrice => "renewal_price",
+            Self::RenewalEnded => "renewal_ended",
         }
     }
 
@@ -1262,11 +1284,54 @@ impl Message {
         const BY: &[&str] = &["phrase", "thing"];
         const SERVICES: &[&str] = &["thing"];
         const TIME: &[&str] = &["time", "date"];
+        // The product's name, the payment channel's, and why a charge failed (the channel's
+        // words, which may be long or English) or the auto-renewal ended.
+        const THING: &[&str] = &["thing"];
+        // `¥10.00`; a `character_string` gets the digits alone.
+        const AMOUNT: &[&str] = &["amount", "thing", "character_string"];
         match self {
             Self::DeviceAdded => &[("device", DEVICE), ("system", SYSTEM), ("time", TIME)],
             Self::DeviceRevoked => &[("device", DEVICE), ("by", BY), ("time", TIME)],
             Self::ServicesEnabled => &[("services", SERVICES), ("time", TIME)],
+            Self::RenewalReminder => &[
+                ("product", THING),
+                ("amount", AMOUNT),
+                ("channel", THING),
+                ("until", TIME),
+                ("time", TIME),
+            ],
+            Self::RenewalCharged => &[
+                ("product", THING),
+                ("amount", AMOUNT),
+                ("until", TIME),
+                ("time", TIME),
+            ],
+            Self::RenewalFailed => &[
+                ("product", THING),
+                ("amount", AMOUNT),
+                ("reason", THING),
+                ("time", TIME),
+            ],
+            Self::RenewalPrice => &[
+                ("product", THING),
+                ("price", AMOUNT),
+                ("new_price", AMOUNT),
+                ("until", TIME),
+                ("time", TIME),
+            ],
+            Self::RenewalEnded => &[
+                ("product", THING),
+                // Why: `多次扣款失败`, longer than a `phrase` takes.
+                ("reason", THING),
+                ("until", TIME),
+                ("time", TIME),
+            ],
         }
+    }
+
+    /// Whether the value `value` of a message is a time, given as UNIX seconds in its body.
+    pub fn is_time(value: &str) -> bool {
+        matches!(value, "time" | "until")
     }
 }
 
@@ -1468,6 +1533,25 @@ pub(crate) async fn queue_in(
         .await?;
         queued += 1;
     }
+    Ok(queued)
+}
+
+/// [`queue_in`] in a transaction of its own, for changes whose message is queued once they are
+/// made (the renewal job, the reminders): queues `message` saying `body` for each WeChat
+/// identity of account `user_id` that has a send of it left. Returns how many were queued.
+pub async fn queue(
+    pool: &Pool,
+    user_id: i64,
+    message: Message,
+    body: &serde_json::Value,
+    now: i64,
+) -> Result<u64> {
+    if user_id <= 0 {
+        return Ok(0);
+    }
+    let mut tx = db::begin_immediate(pool).await?;
+    let queued = queue_in(&mut tx, user_id, message, body, now).await?;
+    tx.commit().await?;
     Ok(queued)
 }
 

@@ -1344,3 +1344,66 @@ async fn sign_in_tickets_lock_to_one_identity_and_take_three_tries() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[tokio::test]
+async fn renewal_messages_are_queued_for_the_wechat_that_subscribed() {
+    let (_dir, pool, alice, bob) = fixture().await;
+    bind(&pool, alice, ALICE_OPENID, NOW).await;
+    let identity = identity_id(&pool, alice).await;
+    let body = serde_json::json!({ "product": "example-app", "at": NOW });
+
+    // Nothing without a subscription, for an account without a WeChat, or a deleted one.
+    for user in [alice, bob, -alice] {
+        assert_eq!(
+            wechat::queue(&pool, user, Message::RenewalCharged, &body, NOW)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    let renewals = [
+        Message::RenewalReminder,
+        Message::RenewalCharged,
+        Message::RenewalFailed,
+        Message::RenewalPrice,
+        Message::RenewalEnded,
+    ];
+    let accepted: Vec<(Message, &str)> = renewals.iter().map(|message| (*message, "tR")).collect();
+    wechat::subscribe(&pool, identity, &accepted, NOW)
+        .await
+        .unwrap();
+    for message in renewals {
+        assert_eq!(
+            wechat::queue(&pool, alice, message, &body, NOW + 1)
+                .await
+                .unwrap(),
+            1,
+            "{message:?}"
+        );
+        // The send is taken: a second one waits for the next acceptance.
+        assert_eq!(
+            wechat::queue(&pool, alice, message, &body, NOW + 1)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    let queued = wechat::queued(&pool, 10).await.unwrap();
+    assert_eq!(
+        queued
+            .iter()
+            .map(|queued| queued.message)
+            .collect::<Vec<_>>(),
+        renewals
+    );
+    assert!(queued.iter().all(|queued| queued.openid == ALICE_OPENID
+        && queued.template_id == "tR"
+        && serde_json::from_str::<serde_json::Value>(&queued.body).unwrap() == body));
+    assert!(
+        wechat::subscriptions(&pool, identity)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

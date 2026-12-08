@@ -860,8 +860,10 @@ connections on, two-step verification when `connect.require_two_factor` is on, a
 another device. A WeChat bound to no account is told so, and nothing is granted.
 
 **Subscription messages.** The server can tell the WeChat bound to an account that a device
-was added to it (`device_added`), that devices were revoked (`device_revoked`), and that an
-administrator turned services on (`services_enabled`), as one-time subscription messages: the
+was added to it (`device_added`), that devices were revoked (`device_revoked`), that an
+administrator turned services on (`services_enabled`), and what its auto-renewals do
+(`renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price`, `renewal_ended`;
+[Auto-renewal](#auto-renewal)), as one-time subscription messages: the
 mini program asks the user to accept them, and each acceptance lets the server send one
 ([wechat-miniprogram.md](wechat-miniprogram.md#subscription-messages-get-and-post-subscriptions)).
 Choose a template for each message you want in the console (基础功能 → 订阅消息, from the public
@@ -880,6 +882,10 @@ keywords = { device = "thing1", by = "phrase2", time = "time3" }
 [wechat.templates.services_enabled]
 id = "6Wb2E0_BZ5n6V8Hf8tPeAr0P3SLSMp2nvVWKtBJYkYI"
 keywords = { services = "thing1", time = "time2" }
+
+[wechat.templates.renewal_charged]
+id = "Rk3nTq8vW2yZ5aB7cD9eF1gH3jK5mN7pQ9rS1tU3vW5"
+keywords = { product = "thing1", amount = "amount2", until = "time3", time = "time4" }
 ```
 
 | Message | Values, and the keyword types that can carry them |
@@ -887,6 +893,11 @@ keywords = { services = "thing1", time = "time2" }
 | `device_added` | `device`: the device's name (`thing`, `character_string`); `system`: its system, such as macOS (`thing`, `character_string`, `letter`); `time` (`time`, `date`). |
 | `device_revoked` | `device`: the device's name, `<name> 等 3 台` for several revoked together (`thing`, `character_string`); `by`: 账户页, 小程序, 管理员 or 命令行 (`phrase`, `thing`); `time` (`time`, `date`). |
 | `services_enabled` | `services`: the services turned on, such as 网页文件、WebDAV (`thing`); `time` (`time`, `date`). |
+| `renewal_reminder` | `product`: the product's name (`thing`); `amount`: what is charged, such as ¥10.00 (`amount`, `thing`, `character_string`, which takes the digits alone); `channel`: the payment channel, such as 微信支付 (`thing`); `until`: the end of the time paid (`time`, `date`); `time` (`time`, `date`). |
+| `renewal_charged` | `product`, `amount` and `time` as above; `until`: the new end of the time paid. |
+| `renewal_failed` | `product`, `amount` and `time` as above; `reason`: the channel's words, such as 余额不足 (`thing`). |
+| `renewal_price` | `product` and `time` as above; `price` and `new_price`: the price consented to and the higher one (the types of `amount`); `until`: when auto-renewal ends without consent. |
+| `renewal_ended` | `product` and `time` as above; `reason`: why, such as 多次扣款失败 (`thing`); `until`: the end of the time paid. |
 
 - Every keyword of the template needs a value, or WeChat refuses the message; a value without a
   keyword is left out. `config check` refuses unknown values, keywords of a type that cannot
@@ -949,9 +960,9 @@ What users see:
   third-party sign-in; the admin UI admits admin accounts only. The account page confirms it is
   you the same way. Wrong digits count against the browser's address like failed sign-ins.
 - **Messages** (`[wechat.templates]`). A user who accepted them in the mini program gets a WeChat
-  message when a device is added to the account, when devices are revoked (by whom), and when an
-  administrator turns services on; tapping one opens the mini program on the device or the
-  account.
+  message when a device is added to the account, when devices are revoked (by whom), when an
+  administrator turns services on, and before, after and instead of an auto-renewal charge;
+  tapping one opens the mini program on the device, the account or the product.
 - **Limits.** `session`, `bind`, `bind/preview`, `scan`, `confirm` and `deny` of the mini
   program are limited per client address like the sign-in pages: failures count, successful
   calls do not. Each account may act on its devices 10 times a minute from the mini program.
@@ -1606,7 +1617,10 @@ sudo systemctl restart gono-cloud
   `utc_offset`, with the link to the purchase page). For a perpetual licence the mail says that
   its updates end soon instead; the licence itself does not end. The mail needs `[smtp]` and is sent by the
   background cleanup, at most 100 messages every ten minutes; a message that cannot be sent is
-  tried again ten minutes later. Accounts without an address are told on their pages only.
+  tried again ten minutes later. Accounts without an address are told on their pages only. For a
+  subscription that renews automatically, a WeChat that accepted `renewal_reminder` (or
+  `renewal_price`, while a higher price waits for consent) gets the reminder in the mini program
+  too, with or without `[smtp]`.
 
 ## Payments
 
@@ -1726,6 +1740,26 @@ its `channels` charges.
   an account cancels its auto-renewals; the deletion page lists them.
 - **The reminder** mailed before a subscription ends says, for one that renews automatically,
   when and how much is charged and where to cancel.
+- **In the mini program.** With the `renewal_*` templates of `[wechat.templates]`
+  ("Subscription messages" under [WeChat](#wechat)), a WeChat bound to the account that accepted
+  them gets the reminder, each paid charge (once per period), each failed one, a higher price
+  that waits for consent and the end of auto-renewal, beside the mails. Ends the account chose
+  (cancelling it, deleting the account) are told neither way.
+- **Admins** see an account's auto-renewals on its page in the admin UI ("Auto-renewal": the
+  product and plan, the channel, the price of a period and a higher one waiting for consent,
+  where it stands, the next charge, when it was made, signed and ended and why, the failed
+  charges and the orders it paid) and cancel a live one there; so does the CLI:
+
+  ```sh
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml mandates list --account alice
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml mandates show 12
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml mandates cancel 12
+  ```
+
+  Cancelling ends it as `admin` at once and at the channel too (a running server asks the
+  channel again until it confirms; the CLI loads the channel's plugin), tells the account by
+  mail and in the mini program, and keeps the time paid. The audit log records
+  `mandate.cancelled` by `admin` (with the admin's address) or `cli`.
 - **Events.** The product's plugin hears `mandate.created`, `mandate.cancelled` and
   `mandate.charge_failed` ([plugins.md](plugins.md#events)); the audit log records
   `mandate.signed`, `mandate.cancelled`, `mandate.ended`, `mandate.charge_failed`,

@@ -84,16 +84,79 @@ pub trait Product {
 }
 
 /// Exports a type that implements [`Product`] as the plugin.
+///
+/// The component exports every hook, and tells the server which ones the plugin implements:
+/// the server calls only those, and queues the product's events only for a plugin that
+/// implements `on_event`. `export_product!(Plugin)` says every hook, so the server calls each
+/// one and the defaults answer where `Plugin` keeps them. List the hooks the plugin overrides
+/// instead, by the names of [`Product`]'s functions:
+///
+/// ```ignore
+/// gono_plugin_sdk::export_product!(Plugin, hooks: [may_buy, on_event, handle]);
+/// ```
+///
+/// A name that is no hook does not compile. A hook left out of the list is never called, even
+/// if `Plugin` overrides it.
 #[macro_export]
 macro_rules! export_product {
-    ($ty:ty) => {
+    // The flag of each hook; anything else does not compile.
+    (@hook may_buy) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::MAY_BUY
+    };
+    (@hook adjust_grant) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::ADJUST_GRANT
+    };
+    (@hook licence_claims) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::LICENCE_CLAIMS
+    };
+    (@hook redeem) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::REDEEM
+    };
+    (@hook redeem_foreign) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::REDEEM_FOREIGN
+    };
+    (@hook on_event) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::ON_EVENT
+    };
+    (@hook handle) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::HANDLE
+    };
+    (@hook $other:ident) => {
+        ::core::compile_error!(::core::concat!(
+            "`",
+            ::core::stringify!($other),
+            "` is no hook of a product plugin; the hooks are may_buy, adjust_grant, \
+             licence_claims, redeem, redeem_foreign, on_event and handle"
+        ))
+    };
+    ($ty:ty $(,)?) => {
+        $crate::export_product!(
+            $ty,
+            hooks: [
+                may_buy,
+                adjust_grant,
+                licence_claims,
+                redeem,
+                redeem_foreign,
+                on_event,
+                handle
+            ]
+        );
+    };
+    ($ty:ty, hooks: [$($hook:ident),* $(,)?] $(,)?) => {
         #[doc(hidden)]
         pub struct __GonoProduct;
 
         const _: () = {
-            use $crate::product::{Product as _, bindings::exports::gono::commerce as hooks};
+            use $crate::product::{Product as _, bindings::exports::gono::commerce as exports};
 
-            impl hooks::may_buy::Guest for __GonoProduct {
+            impl exports::hooks::Guest for __GonoProduct {
+                fn implemented() -> exports::hooks::HookSet {
+                    exports::hooks::HookSet::empty() $(| $crate::export_product!(@hook $hook))*
+                }
+            }
+
+            impl exports::may_buy::Guest for __GonoProduct {
                 fn may_buy(
                     purchase: $crate::product::Purchase,
                 ) -> ::std::result::Result<(), $crate::types::Refusal> {
@@ -101,13 +164,13 @@ macro_rules! export_product {
                 }
             }
 
-            impl hooks::adjust_grant::Guest for __GonoProduct {
+            impl exports::adjust_grant::Guest for __GonoProduct {
                 fn adjust_grant(grant: $crate::product::Grant) -> $crate::product::Grant {
                     <$ty as $crate::product::Product>::adjust_grant(grant)
                 }
             }
 
-            impl hooks::licence_claims::Guest for __GonoProduct {
+            impl exports::licence_claims::Guest for __GonoProduct {
                 fn licence_claims(
                     account: $crate::types::AccountId,
                     device: $crate::product::Device,
@@ -116,7 +179,7 @@ macro_rules! export_product {
                 }
             }
 
-            impl hooks::redeem::Guest for __GonoProduct {
+            impl exports::redeem::Guest for __GonoProduct {
                 fn redeem(
                     code: $crate::product::CodeInfo,
                     grant: $crate::product::Grant,
@@ -125,7 +188,7 @@ macro_rules! export_product {
                 }
             }
 
-            impl hooks::redeem_foreign::Guest for __GonoProduct {
+            impl exports::redeem_foreign::Guest for __GonoProduct {
                 fn redeem_foreign(
                     text: ::std::string::String,
                     account: $crate::types::AccountId,
@@ -137,7 +200,7 @@ macro_rules! export_product {
                 }
             }
 
-            impl hooks::on_event::Guest for __GonoProduct {
+            impl exports::on_event::Guest for __GonoProduct {
                 fn on_event(
                     event: $crate::product::Event,
                 ) -> ::std::result::Result<(), ::std::string::String> {
@@ -145,7 +208,7 @@ macro_rules! export_product {
                 }
             }
 
-            impl hooks::handle::Guest for __GonoProduct {
+            impl exports::handle::Guest for __GonoProduct {
                 fn handle(request: $crate::product::Request) -> $crate::product::Response {
                     <$ty as $crate::product::Product>::handle(request)
                 }
