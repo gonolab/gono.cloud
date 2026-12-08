@@ -392,6 +392,8 @@ pub struct UserPage {
     pub products: Option<Vec<super::entitlements::ProductPanel>>,
     /// What it stores and its quota.
     pub quota: super::quota::QuotaPanel,
+    /// Its auto-renewal mandates, newest first.
+    pub mandates: Vec<super::mandates::MandateRow>,
 }
 
 /// One device registered for remote access.

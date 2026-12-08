@@ -7,6 +7,7 @@ pub mod coupons;
 pub mod device;
 pub mod init;
 pub mod licence;
+pub mod mandates;
 pub mod orders;
 pub(crate) mod output;
 pub mod plugin;

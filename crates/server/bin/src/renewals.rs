@@ -49,6 +49,7 @@ use gono_server_core::{
     receipts::{self, Applied},
     sales::Sale,
     trials, users,
+    wechat::{self, Message},
 };
 use gono_server_plugins::{
     Plugins,
@@ -171,8 +172,23 @@ fn end_words(reason: EndReason) -> fn(&Text) -> &'static str {
         EndReason::ChargeFailed => |t| t.renew_end_charge_failed,
         EndReason::PriceNotAccepted => |t| t.renew_end_price,
         EndReason::NotSold => |t| t.renew_end_not_sold,
+        EndReason::Admin => |t| t.renew_end_admin,
         _ => |t| t.renew_end_other,
     }
+}
+
+/// Whether the end of a signed mandate for `reason` is told to its account (a mail and the
+/// mini program's message): not when the account cancelled it, was deleted, or the mandate
+/// never started.
+pub fn end_is_told(reason: EndReason) -> bool {
+    matches!(
+        reason,
+        EndReason::ChargeFailed
+            | EndReason::PriceNotAccepted
+            | EndReason::NotSold
+            | EndReason::Channel
+            | EndReason::Admin
+    )
 }
 
 impl Engine {
@@ -545,7 +561,7 @@ impl Engine {
                     if let Some(ended) = ended
                         && ended.signed_at.is_some()
                     {
-                        self.mail_ended(&ended).await;
+                        self.tell_ended(&ended).await;
                     }
                 } else if mandate.cancel_at.is_some() {
                     mandates::cancel_at(&self.db, mandate.id, None).await?;
@@ -731,28 +747,121 @@ impl Engine {
     /// Notes that paid `order` paid the next period of its mandate, if it did.
     pub(crate) async fn renewal_paid(&self, order: &Order) -> Result<(), Error> {
         if let Some(mandate) = order.mandate_id {
-            mandates::renewed(&self.db, mandate, order.id, db::unix_now()).await?;
+            self.renewed(mandate, order, db::unix_now()).await?;
         }
         Ok(())
     }
 
-    /// The mail that `mandate` ended, if a mailer is set; failures are logged.
-    async fn mail_ended(&self, mandate: &Mandate) {
-        let Some(reason) = mandate.end_reason else {
+    /// Notes that renewal `order` of mandate `mandate_id` is paid ([`mandates::renewed`]) and,
+    /// the first time, tells the mini program of the account that subscribed to it.
+    async fn renewed(&self, mandate_id: i64, order: &Order, now: i64) -> Result<(), Error> {
+        if !mandates::renewed(&self.db, mandate_id, order.id, now).await? {
+            return Ok(());
+        }
+        if let Some(mandate) = mandates::get(&self.db, mandate_id).await? {
+            let until = mandates::paid_until(
+                &self.db,
+                &self.products,
+                mandate.user_id,
+                &mandate.product,
+                now,
+            )
+            .await?;
+            self.tell_mini_program(
+                &mandate,
+                Message::RenewalCharged,
+                serde_json::json!({
+                    "amount": order.amount,
+                    "currency": order.currency,
+                    "until": until,
+                }),
+                now,
+            )
+            .await;
+        }
+        Ok(())
+    }
+
+    /// Tells the account of `mandate` that it ended, for the reasons [`end_is_told`]: a mail,
+    /// if a mailer is set, and the mini program's message. Failures are logged.
+    pub(crate) async fn tell_ended(&self, mandate: &Mandate) {
+        self.tell_end(mandate, false).await;
+    }
+
+    /// [`Self::tell_ended`], sending the mail before it returns: for the command line, which
+    /// exits afterwards.
+    pub(crate) async fn tell_ended_now(&self, mandate: &Mandate) {
+        self.tell_end(mandate, true).await;
+    }
+
+    async fn tell_end(&self, mandate: &Mandate, wait: bool) {
+        let Some(reason) = mandate.end_reason.filter(|reason| end_is_told(*reason)) else {
             return;
         };
-        if !matches!(
-            reason,
-            EndReason::ChargeFailed
-                | EndReason::PriceNotAccepted
-                | EndReason::NotSold
-                | EndReason::Channel
-        ) {
-            return;
-        }
-        if let Some((mailer, to, parts)) = self.renewal_mail(mandate, db::unix_now()).await {
+        let now = db::unix_now();
+        if let Some((mailer, to, parts)) = self.renewal_mail(mandate, now).await {
             let message = parts.renewal().ended(end_words(reason));
-            mail::send_later(&mailer, to, message, "an auto-renewal's end");
+            if wait {
+                if let Err(err) = mailer.send(&to, &message.subject, &message.text).await {
+                    tracing::warn!(error = %err, "cannot send the mail of an auto-renewal's end");
+                }
+            } else {
+                mail::send_later(&mailer, to, message, "an auto-renewal's end");
+            }
+        }
+        let until = mandates::paid_until(
+            &self.db,
+            &self.products,
+            mandate.user_id,
+            &mandate.product,
+            now,
+        )
+        .await
+        .unwrap_or(now);
+        self.tell_mini_program(
+            mandate,
+            Message::RenewalEnded,
+            serde_json::json!({
+                "reason": end_words(reason)(Lang::Zh.t()),
+                "until": until,
+            }),
+            now,
+        )
+        .await;
+    }
+
+    /// Queues the mini program's renewal message `message` about `mandate` for the WeChat of
+    /// its account that subscribed to it, saying `values` besides the product and the time.
+    /// Failures are logged: the message is news, not a record.
+    pub(crate) async fn tell_mini_program(
+        &self,
+        mandate: &Mandate,
+        message: Message,
+        values: serde_json::Value,
+        now: i64,
+    ) {
+        let mut body = serde_json::json!({
+            "product": mandate.product,
+            "name": self.products.name(&mandate.product, true),
+            "currency": mandate.currency,
+            "at": now,
+        });
+        if let (Some(body), serde_json::Value::Object(values)) = (body.as_object_mut(), values) {
+            body.extend(values);
+        }
+        match wechat::queue(&self.db, mandate.user_id, message, &body, now).await {
+            Ok(0) => {}
+            Ok(_) => tracing::debug!(
+                mandate = mandate.id,
+                message = message.as_str(),
+                "queued a mini program message"
+            ),
+            Err(err) => tracing::warn!(
+                mandate = mandate.id,
+                message = message.as_str(),
+                error = %err,
+                "cannot queue a mini program message"
+            ),
         }
     }
 
@@ -884,7 +993,7 @@ impl Renewer {
                     .cancel_mandate(mandate, EndReason::PriceNotAccepted, Actor::Server, None)
                     .await?
                 {
-                    engine.mail_ended(&ended).await;
+                    engine.tell_ended(&ended).await;
                 }
                 Ok(())
             }
@@ -925,9 +1034,7 @@ impl Renewer {
             return self.failed(mandate, "the order went away", now).await;
         };
         match order.status {
-            Status::Paid | Status::Refunded => {
-                mandates::renewed(db, mandate.id, order.id, now).await
-            }
+            Status::Paid | Status::Refunded => engine.renewed(mandate.id, &order, now).await,
             Status::Closed => self.failed(mandate, "the charge was not paid", now).await,
             Status::Pending if order.pay_method.is_none() => {
                 if mandate.notice_order_id == Some(order.id) {
@@ -941,7 +1048,7 @@ impl Renewer {
                 let order = engine.check(&order, None).await?;
                 match order.status {
                     Status::Paid | Status::Refunded => {
-                        mandates::renewed(db, mandate.id, order.id, now).await
+                        engine.renewed(mandate.id, &order, now).await
                     }
                     Status::Closed => self.failed(mandate, "the charge was not paid", now).await,
                     Status::Pending if order.expired(now) => {
@@ -990,7 +1097,7 @@ impl Renewer {
                     .cancel_mandate(mandate, EndReason::NotSold, Actor::Server, None)
                     .await?
                 {
-                    engine.mail_ended(&ended).await;
+                    engine.tell_ended(&ended).await;
                 }
                 Ok(())
             }
@@ -1075,7 +1182,7 @@ impl Renewer {
                     ReportKind::Paid => {
                         match engine.apply(&mandate.channel, &report, None).await? {
                             Outcome::Paid | Outcome::AlreadyPaid => {
-                                mandates::renewed(db, mandate.id, order.id, now).await
+                                engine.renewed(mandate.id, order, now).await
                             }
                             outcome => {
                                 tracing::warn!(
@@ -1118,7 +1225,7 @@ impl Renewer {
                     .cancel_mandate(mandate, EndReason::ChargeFailed, Actor::Server, None)
                     .await?
                 {
-                    engine.mail_ended(&ended).await;
+                    engine.tell_ended(&ended).await;
                 }
                 Ok(())
             }
@@ -1155,7 +1262,7 @@ impl Renewer {
                 .cancel_mandate(mandate, EndReason::ChargeFailed, Actor::Server, None)
                 .await?
             {
-                engine.mail_ended(&ended).await;
+                engine.tell_ended(&ended).await;
             }
             return Ok(());
         }
@@ -1163,18 +1270,45 @@ impl Renewer {
             let message = parts.renewal().charge_failed(reason);
             mail::send_later(&mailer, to, message, "a failed renewal charge");
         }
+        engine
+            .tell_mini_program(
+                mandate,
+                Message::RenewalFailed,
+                serde_json::json!({ "amount": mandate.next_price(), "reason": reason }),
+                now,
+            )
+            .await;
         Ok(())
     }
 
-    /// The mail that asks the account of `mandate` to accept `price`.
+    /// The mail and the mini program's message that ask the account of `mandate` to accept
+    /// `price`.
     async fn mail_consent(&self, mandate: &Mandate, price: i64, now: i64) {
-        if let Some((mailer, to, parts)) = self.engine.renewal_mail(mandate, now).await {
+        let engine = &self.engine;
+        if let Some((mailer, to, parts)) = engine.renewal_mail(mandate, now).await {
             let message = parts.renewal().price_consent(
                 &money(mandate.price, &mandate.currency),
                 &money(price, &mandate.currency),
             );
             mail::send_later(&mailer, to, message, "a price to accept");
         }
+        let until = mandates::paid_until(
+            &engine.db,
+            &engine.products,
+            mandate.user_id,
+            &mandate.product,
+            now,
+        )
+        .await
+        .unwrap_or(now);
+        engine
+            .tell_mini_program(
+                mandate,
+                Message::RenewalPrice,
+                serde_json::json!({ "amount": mandate.price, "new_amount": price, "until": until }),
+                now,
+            )
+            .await;
     }
 
     /// Runs a pass every [`RENEW_INTERVAL`], until aborted.
@@ -1226,6 +1360,44 @@ pub async fn reminder(
         Lang::Zh => zh.clone(),
         Lang::En => en.clone(),
     })))
+}
+
+/// The mini program's reminder before the end of the time paid (`paid_until`) of `product`
+/// when account `user_id` renews it automatically: what is charged and through which channel,
+/// or the request to accept a higher price. Nothing without a signed mandate, or for a WeChat
+/// that did not subscribe to it.
+pub async fn remind_mini_program(
+    engine: &Engine,
+    user_id: i64,
+    product: &str,
+    paid_until: i64,
+    now: i64,
+) -> Result<(), Error> {
+    let Some(mandate) = mandates::current(&engine.db, user_id, product).await? else {
+        return Ok(());
+    };
+    let (message, values) = match mandate.new_price {
+        Some(new_price) => (
+            Message::RenewalPrice,
+            serde_json::json!({
+                "amount": mandate.price,
+                "new_amount": new_price,
+                "until": paid_until,
+            }),
+        ),
+        None => (
+            Message::RenewalReminder,
+            serde_json::json!({
+                "amount": mandate.price,
+                "channel": engine.channel_label(&mandate.channel, Lang::Zh).await,
+                "until": paid_until,
+            }),
+        ),
+    };
+    engine
+        .tell_mini_program(&mandate, message, values, now)
+        .await;
+    Ok(())
 }
 
 /// `POST /gono/v1/payments/<channel>/receipts`: a store receipt that a device of the account

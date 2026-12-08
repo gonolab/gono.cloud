@@ -33,7 +33,10 @@
 //! [`sales::REMIND_SECS`] ([`sales::due_reminders`]), when mail and licences are on
 //! ([`Reminders`]): once per end, at most [`REMINDERS_PER_PASS`] a pass. A message that cannot
 //! be sent is tried again in the next pass; an account without an address is only told on its
-//! account pages.
+//! account pages. A subscription that renews automatically is also reminded in the mini
+//! program, for the WeChat that subscribed to that message
+//! ([`crate::renewals::remind_mini_program`]); with the mini program's renewal templates the
+//! reminders run without mail too.
 //!
 //! It reviews the quotas ([`gono_server_core::quota::review`], [`QuotaReview`]): an account over
 //! its quota, or whose file services ended (D18), starts a grace period of
@@ -164,8 +167,8 @@ pub struct QuotaReview {
 /// What renewal reminders need.
 #[derive(Debug, Clone)]
 pub struct Reminders {
-    /// The mail server.
-    pub mailer: Arc<dyn Mailer>,
+    /// The mail server, if mail is on; without it only the mini program is reminded.
+    pub mailer: Option<Arc<dyn Mailer>>,
     /// `server.base_url`, for the link to the purchase page.
     pub base_url: Url,
     /// `[products.*]`: those on sale are the products whose subscriptions are reminded of,
@@ -352,9 +355,19 @@ impl Janitor {
             }
         };
         let (mut sent, mut failed) = (0_u32, 0_u32);
+        // What the mini program's reminder needs of the payment engine; it mails nothing.
+        let engine = crate::payments::Engine {
+            db: self.db.clone(),
+            products: Arc::clone(&reminders.products),
+            plugins: Arc::clone(&reminders.plugins),
+            base_url: Arc::new(reminders.base_url.clone()),
+            mailer: None,
+        };
         for due in due {
             let product = reminders.products.find(&due.product);
-            if let (Some(address), Some(product)) = (&due.email, product) {
+            if let (Some(mailer), Some(address), Some(product)) =
+                (&reminders.mailer, &due.email, product)
+            {
                 let utc_offset = product.sale.as_ref().map_or(0, |sale| sale.utc_offset);
                 let renewal = mail::Renewal {
                     base_url: &reminders.base_url,
@@ -388,17 +401,24 @@ impl Janitor {
                         mail::Ending::of(&due),
                     )
                 });
-                if let Err(err) = reminders
-                    .mailer
-                    .send(address, &message.subject, &message.text)
-                    .await
-                {
+                if let Err(err) = mailer.send(address, &message.subject, &message.text).await {
                     // Not recorded: the next pass tries again.
                     tracing::warn!(user = %due.username, product = %due.product, error = %err, "cannot send a renewal reminder");
                     failed += 1;
                     continue;
                 }
                 sent += 1;
+            }
+            if let Err(err) = crate::renewals::remind_mini_program(
+                &engine,
+                due.user_id,
+                &due.product,
+                due.paid_until,
+                now,
+            )
+            .await
+            {
+                tracing::warn!(user = %due.username, product = %due.product, error = %err, "cannot remind the mini program of an auto-renewal");
             }
             if let Err(err) = sales::reminded(&self.db, &due).await {
                 tracing::warn!(user = %due.username, product = %due.product, error = %err, "cannot record a renewal reminder");

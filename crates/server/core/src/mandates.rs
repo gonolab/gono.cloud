@@ -882,9 +882,10 @@ pub async fn schedule(pool: &Pool, id: i64, next_at: i64, now: i64) -> Result<()
 }
 
 /// Notes that the order of the period mandate `id` was charging is paid: the next period is
-/// looked at now.
-pub async fn renewed(pool: &Pool, id: i64, order_id: i64, now: i64) -> Result<()> {
-    sqlx::query(
+/// looked at now. Returns `false` if the mandate charged another order (or none): it was noted
+/// already.
+pub async fn renewed(pool: &Pool, id: i64, order_id: i64, now: i64) -> Result<bool> {
+    let done = sqlx::query(
         "UPDATE payment_mandates SET renewal_order_id = NULL, failures = 0, next_at = ?, \
          updated_at = ? WHERE id = ? AND renewal_order_id = ?",
     )
@@ -894,7 +895,7 @@ pub async fn renewed(pool: &Pool, id: i64, order_id: i64, now: i64) -> Result<()
     .bind(order_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() == 1)
 }
 
 /// Notes that the channel was told of the charge of renewal order `order_id` of mandate `id`

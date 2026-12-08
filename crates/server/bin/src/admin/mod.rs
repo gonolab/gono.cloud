@@ -22,6 +22,7 @@
 //! | `POST <p>/users/<name>/s3/buckets/<id>/delete` | Remove an S3 bucket: the folder and its files stay. |
 //! | `POST <p>/users/<name>/entitlements/<product>/grant` | Grant a plan of a licence-only product (see [`entitlements`]). |
 //! | `POST <p>/users/<name>/entitlements/<product>/seats` | Set the seats of the account's subscription. |
+//! | `POST <p>/users/<name>/mandates/<id>/cancel` | Cancel an auto-renewal of the account, at its payment channel too (see [`mandates`]). |
 //! | `GET  <p>/codes` | The batches of activation codes (see [`codes`]). |
 //! | `POST <p>/codes/look-up` | What became of one code. |
 //! | `POST <p>/codes/<batch>/disable`, `.../enable` | Refuse a batch's unused codes, or accept them again. |
@@ -50,6 +51,7 @@
 
 mod codes;
 mod entitlements;
+mod mandates;
 mod pages;
 mod plugins;
 mod quota;
@@ -329,6 +331,10 @@ pub fn routes(prefix: &str) -> Router<AppState> {
         .route(
             &format!("{p}/users/{{name}}/app-passwords/{{id}}/delete"),
             post(revoke_app_password),
+        )
+        .route(
+            &format!("{p}/users/{{name}}/mandates/{{id}}/cancel"),
+            post(mandates::cancel),
         )
         .route(&format!("{p}/created"), get(created_page))
         .route(
@@ -1492,6 +1498,10 @@ async fn user_page_response(
         Ok(products) => products,
         Err(err) => return internal_error(&session.chrome, &err),
     };
+    let mandates = match mandates::rows(state, admin, t, user.id, now).await {
+        Ok(rows) => rows,
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
     let s3 = match &state.s3 {
         Some(ui) => match s3::user_view(state, t, ui, user.id, now).await {
             Ok(view) => Some(view),
@@ -1568,6 +1578,7 @@ async fn user_page_response(
         s3,
         products,
         quota,
+        mandates,
     };
     web::render(status, &page)
 }
@@ -1847,6 +1858,7 @@ async fn user_page(
         Some("s3-bucket-removed") => Some(t.s3_notice_bucket_removed.to_owned()),
         Some("granted") => Some(t.a_notice_granted.to_owned()),
         Some("seats") => Some(t.a_notice_seats.to_owned()),
+        Some(other) => mandates::notice(t, other),
         _ => None,
     };
     let options = UserPageOptions {
