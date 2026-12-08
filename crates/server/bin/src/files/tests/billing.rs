@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use base64::Engine as _;
 use gono_server_core::{
     audit::Actor,
     bills::{self, ISSUE_AFTER_SECS},
@@ -101,7 +102,7 @@ pub(super) async fn count(f: &Fixture, user: i64, meter: Meter, hour: i64, amoun
 }
 
 /// Two products with meters: `drive` meters the requests and downloads of WebDAV, `relay-pack`
-/// the relay's traffic.
+/// the relay's traffic. Nothing meters the web file UI.
 const TWO_METERED: &str = r#"
 [products.drive]
 name = "Drive"
@@ -137,6 +138,78 @@ credits-10 = "10"
 unit = "1 GB"
 prices.CNY = "0.80"
 "#;
+
+/// D45: each request of WebDAV (direct links and the API of the Nextcloud apps included) and of
+/// the web file UI, and the bytes they send, count under the product with meters that grants
+/// the service; a service no product meters counts nothing.
+#[tokio::test]
+async fn requests_and_downloads_count_for_the_product_that_meters_the_service() {
+    let mut f = fixture().await;
+    f.state.products = Arc::new(Products::from_toml(TWO_METERED).unwrap());
+    let counters = metering::Counters::new(&f.state.products);
+    f.state.metering = Some(counters.clone());
+    let mut browser = Browser::new(&f.state);
+    let basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("alice:{}", f.device))
+    );
+    let put = browser
+        .send(
+            "PUT",
+            "/remote.php/dav/files/alice/hello.txt",
+            &[("Authorization", &basic)],
+            axum::body::Body::from("hello, world"),
+        )
+        .await;
+    assert!(put.status.is_success(), "{}", put.status);
+    let got = browser
+        .send(
+            "GET",
+            "/remote.php/dav/files/alice/hello.txt",
+            &[("Authorization", &basic)],
+            axum::body::Body::empty(),
+        )
+        .await;
+    assert_eq!(got.status, StatusCode::OK);
+    let user = browser
+        .send(
+            "GET",
+            "/ocs/v2.php/cloud/user?format=json",
+            &[("Authorization", &basic), ("OCS-APIRequest", "true")],
+            axum::body::Body::empty(),
+        )
+        .await;
+    assert_eq!(user.status, StatusCode::OK, "{}", user.text());
+    // The web file UI is no product's: not counted.
+    browser.sign_in().await;
+    assert_eq!(
+        browser.get("/apps/files/hello.txt?download").await.status,
+        StatusCode::OK
+    );
+
+    let alice = super::commerce::alice_id(&f).await;
+    let mut counts = counters.take();
+    counts.sort_by_key(|count| count.meter.as_str());
+    assert_eq!(
+        counts,
+        [
+            Count {
+                user_id: alice,
+                service: Service::Webdav,
+                product: "drive".into(),
+                meter: Meter::DownloadBytes,
+                amount: 12,
+            },
+            Count {
+                user_id: alice,
+                service: Service::Webdav,
+                product: "drive".into(),
+                meter: Meter::Requests,
+                amount: 3,
+            },
+        ]
+    );
+}
 
 /// D45: each product with meters is paid for on its own; the billing tab switches between them.
 #[tokio::test]

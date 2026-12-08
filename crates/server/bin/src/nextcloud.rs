@@ -168,8 +168,11 @@ pub async fn ocs(
     // A device may always give its own app password back (the apps do so when they sign out);
     // everything else is part of the WebDAV service. Refused with 403 like the WebDAV routes,
     // never with 997 (401), which makes the apps forget the account.
-    if endpoint != Endpoint::RevokeAppPassword && !identity.services.has(Service::Webdav) {
-        return reply(version, format, &Outcome::Forbidden, json!([]));
+    if endpoint != Endpoint::RevokeAppPassword {
+        if !identity.services.has(Service::Webdav) {
+            return reply(version, format, &Outcome::Forbidden, json!([]));
+        }
+        crate::metered::count_request(&state, identity.user_id, Service::Webdav);
     }
     match endpoint {
         Endpoint::CurrentUser => user_reply(&state, &identity, version, format).await,

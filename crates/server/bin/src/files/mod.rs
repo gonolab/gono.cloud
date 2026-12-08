@@ -621,6 +621,7 @@ async fn handle(State(state): State<AppState>, request: Request) -> Response {
     if !visitor.user.services.has(Service::Files) {
         return files_off(&visitor, &method, &params);
     }
+    crate::metered::count_request(&state, visitor.identity.user_id, Service::Files);
     let Some((rel, slash)) = target(&uri) else {
         return not_found(&visitor);
     };

@@ -1,7 +1,7 @@
-//! Metered downloads of the HTTP server ([`gono_server_core::metering`]): the bytes of files
-//! sent by WebDAV `GET`s, direct links and the web file UI (downloads, previews and zip
-//! archives), counted for the account that reads them under the service that serves them:
-//! WebDAV (direct links included) or the web file UI. The product
+//! Metered usage of the HTTP server ([`gono_server_core::metering`]): the requests of WebDAV
+//! and of the web file UI, and the bytes of files they send (WebDAV `GET`s, direct links,
+//! downloads, previews and zip archives), counted for the account that reads them under the
+//! service that serves them: WebDAV (direct links included) or the web file UI. The product
 //! with meters that grants the service meters it (D45). S3 counts its own, for the buckets'
 //! owners (anonymous reads of public buckets included).
 //!
@@ -37,6 +37,13 @@ use crate::{
     files::account::purchase::money,
     mail::{self, Composed, Mailer},
 };
+
+/// Counts a request of `user_id` to `service`, when metering is on.
+pub(crate) fn count_request(state: &AppState, user_id: i64, service: Service) {
+    if let Some(counters) = &state.metering {
+        counters.add(user_id, service, Meter::Requests, 1);
+    }
+}
 
 /// Counts the body of `response` to a `GET` (`method`) of `service` as `user_id`'s downloaded
 /// bytes, when metering is on and it succeeded.
