@@ -21,6 +21,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 # The runtime: wasmtime and what the imports need.
+md-5 = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
@@ -38,6 +39,7 @@ default = ["runtime"]
 # `plugins` feature turns it on (the workspace depends on this crate without default features). The build script then compiles crates/plugins/* for
 # wasm32-wasip2 (`rustup target add wasm32-wasip2`) and embeds the built-in ones.
 runtime = [
+  "dep:md-5",
   "dep:reqwest",
   "dep:ring",
   "dep:rustls",

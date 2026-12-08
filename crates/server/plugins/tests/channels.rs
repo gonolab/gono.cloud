@@ -412,6 +412,305 @@ fn wechat_certificate_fixture() -> Value {
     })
 }
 
+// --- Auto-renewal (委托代扣): API v2, XML signed with the API v2 key ---------------------------
+
+const MANDATE: &str = "M7ABCDEFGH";
+const CONTRACT: &str = "202612080000000000000001";
+const NOTIFY: &str = "https://cloud.example.com/gono/v1/payments/wechat-pay/notify";
+
+fn api_v2() -> Vec<u8> {
+    std::fs::read(wechat_keys().join("api_v2.key")).unwrap()
+}
+
+/// The API v2 signature (HMAC-SHA256) of `fields`: all but `sign`, the empty ones left out,
+/// by name, then `&key=<key>`.
+fn v2_sign(fields: &[(&str, String)]) -> String {
+    let mut sorted: Vec<&(&str, String)> = fields
+        .iter()
+        .filter(|(name, value)| *name != "sign" && !value.is_empty())
+        .collect();
+    sorted.sort_by_key(|(name, _)| *name);
+    let mut text = sorted
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("&")
+        .into_bytes();
+    text.extend_from_slice(b"&key=");
+    text.extend_from_slice(&api_v2());
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &api_v2());
+    ring::hmac::sign(&key, &text)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect()
+}
+
+/// `fields` signed (or with a forged signature), as API v2's XML.
+fn v2_xml(fields: &[(&str, &str)], forged: bool) -> String {
+    let mut owned: Vec<(&str, String)> = fields
+        .iter()
+        .map(|(name, value)| (*name, (*value).to_owned()))
+        .collect();
+    let sign = if forged {
+        "0".repeat(64)
+    } else {
+        v2_sign(&owned)
+    };
+    owned.push(("sign", sign));
+    let mut xml = String::from("<xml>");
+    for (name, value) in &owned {
+        xml.push_str(&format!("<{name}><![CDATA[{value}]]></{name}>"));
+    }
+    xml.push_str("</xml>");
+    xml
+}
+
+/// A recorded exchange with an API v2 answer.
+fn v2_exchange(method: &str, path: &str, fields: &[(&str, &str)], forged: bool) -> Value {
+    json!({
+        "request": {"method": method, "url": format!("https://api.mch.weixin.qq.com{path}")},
+        "response": {"status": 200, "headers": [], "body": v2_xml(fields, forged)},
+    })
+}
+
+/// A query component as the SDK's `form::encode` writes it.
+fn form_part(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            b' ' => "+".to_owned(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// The signed query of the signing page (`entrustweb`, or `h5entrustweb` with the client's
+/// address), by name.
+fn signing_query(h5: bool) -> String {
+    let mut fields = vec![
+        ("appid", "wx0000000000000001".to_owned()),
+        ("contract_code", MANDATE.to_owned()),
+        ("contract_display_account", MANDATE.to_owned()),
+        ("mch_id", MCHID.to_owned()),
+        ("notify_url", NOTIFY.to_owned()),
+        ("plan_id", "12535".to_owned()),
+        ("request_serial", "7".to_owned()),
+        ("sign_type", "HMAC-SHA256".to_owned()),
+        ("timestamp", NOW.to_string()),
+        ("version", "1.0".to_owned()),
+    ];
+    if h5 {
+        fields.push(("clientip", "203.0.113.7".to_owned()));
+    }
+    let sign = v2_sign(&fields);
+    fields.push(("sign", sign));
+    fields.sort_by_key(|(name, _)| *name);
+    fields
+        .iter()
+        .map(|(name, value)| format!("{}={}", form_part(name), form_part(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn mandate(contract: Option<&str>) -> Value {
+    json!({
+        "id": 7,
+        "number": MANDATE,
+        "account": 42,
+        "product": "example-app",
+        "plan": "year",
+        "description": "Example App · Yearly",
+        "price": {"amount": 9800, "currency": "CNY"},
+        "channel-ref": contract,
+    })
+}
+
+/// A renewal order the mandate charges.
+fn renewal_order() -> Value {
+    let mut order = order(9800);
+    order["mandate"] = json!(CONTRACT);
+    order
+}
+
+/// A notification of API v2 (XML), signed or forged.
+fn v2_notification(fields: &[(&str, &str)], forged: bool) -> Value {
+    json!({
+        "headers": [["content-type", "text/xml"]],
+        "query": "",
+        "body": v2_xml(fields, forged),
+    })
+}
+
+fn wechat_papay_fixture() -> Value {
+    let answer = |more: &[(&'static str, &'static str)]| {
+        let mut fields = vec![
+            ("return_code", "SUCCESS"),
+            ("return_msg", "OK"),
+            ("appid", "wx0000000000000001"),
+            ("mch_id", MCHID),
+            ("nonce_str", "ANSWERNONCE0001"),
+            ("result_code", "SUCCESS"),
+        ];
+        for (name, value) in more {
+            match fields.iter_mut().find(|(field, _)| field == name) {
+                Some(field) => field.1 = value,
+                None => fields.push((name, value)),
+            }
+        }
+        fields
+    };
+    let paid = [
+        ("out_trade_no", ORDER),
+        ("transaction_id", "4200000002202612080000000002"),
+        ("trade_state", "SUCCESS"),
+        ("trade_type", "PAP"),
+        ("total_fee", "9800"),
+        ("fee_type", "CNY"),
+        ("time_end", "20261208102930"),
+        ("contract_id", CONTRACT),
+    ];
+    let signed = [
+        ("return_code", "SUCCESS"),
+        ("mch_id", MCHID),
+        ("plan_id", "12535"),
+        ("contract_code", MANDATE),
+        ("contract_id", CONTRACT),
+        ("openid", "oTEST0000000000000000000001"),
+        ("request_serial", "7"),
+        ("change_type", "ADD"),
+        ("operate_time", "2026-12-08 10:29:00"),
+        ("result_code", "SUCCESS"),
+    ];
+    let mut charged = answer(&[]);
+    charged.extend_from_slice(&paid);
+    json!({
+        "world": "payment",
+        "id": "wechat-pay",
+        "now": NOW,
+        "settings": {
+            "mchid": MCHID,
+            "appid": "wx0000000000000001",
+            "mini_program_appid": "wx0000000000000002",
+            "serial_no": "3775B6A45ACD588826D15E583A95F5DD00000001",
+            "platform_key_id": KEY_ID,
+            "h5": true,
+            "papay": {"plan_id": "12535"},
+        },
+        "keys": {
+            "merchant": "keys/merchant.pem",
+            "platform": "keys/platform.pem",
+            "api_v3": "keys/api_v3.key",
+            "api_v2": "keys/api_v2.key",
+        },
+        "http-hosts": ["api.mch.weixin.qq.com"],
+        "http": [
+            v2_exchange("post", "/pay/contractorder", &answer(&[
+                ("trade_type", "NATIVE"), ("prepay_id", "wx08103000PAPAYTEST"),
+                ("code_url", "weixin://wxpay/bizpayurl?pr=PAPAYTEST")]), false),
+            v2_exchange("post", "/pay/contractorder", &answer(&[
+                ("trade_type", "JSAPI"), ("prepay_id", "wx08103000PAPAYTEST")]), false),
+            v2_exchange("get", &format!("/papay/h5entrustweb?{}", signing_query(true)),
+                &answer(&[("redirect_url",
+                    "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/h5entrust?token=PAPAYTEST")]),
+                false),
+            wechat_exchange("post", &format!("/v3/papay/contracts/{CONTRACT}/notify"), 204, "",
+                KEY_ID),
+            v2_exchange("post", "/pay/pappayapply", &answer(&[]), false),
+            v2_exchange("post", "/pay/pappayapply", &answer(&[("result_code", "FAIL"),
+                ("err_code", "NOTENOUGH"), ("err_code_des", "余额不足")]), false),
+            v2_exchange("post", "/pay/orderquery", &charged, false),
+            v2_exchange("post", "/papay/querycontract", &answer(&[
+                ("plan_id", "12535"), ("contract_code", MANDATE), ("contract_id", CONTRACT),
+                ("contract_state", "0"), ("contract_signed_time", "2026-12-08 10:29:00")]),
+                false),
+            v2_exchange("post", "/papay/querycontract", &answer(&[("result_code", "FAIL"),
+                ("err_code", "CONTRACT_NOT_EXIST"), ("err_code_des", "签约协议不存在")]), false),
+            v2_exchange("post", "/papay/deletecontract", &answer(&[
+                ("plan_id", "12535"), ("contract_id", CONTRACT)]), false),
+            // An answer whose signature is not by the API v2 key.
+            v2_exchange("post", "/pay/orderquery", &charged, true),
+        ],
+        "calls": [
+            {"call": "supports", "expect": {"receipts": false, "mandates": true}},
+            {"call": "mandate-create", "mandate": mandate(None), "first": order(9800),
+             "return-url": "https://cloud.example.com/account/orders/1?check=1",
+             "payer": payer("browser", None),
+             "expect": {"ok": {"qr": "weixin://wxpay/bizpayurl?pr=PAPAYTEST"}}},
+            // Checked by the test: wx.requestPayment's parameters and their signature.
+            {"call": "mandate-create", "mandate": mandate(None), "first": order(9800),
+             "return-url": "https://cloud.example.com/account/orders/1?check=1",
+             "payer": payer("mini-program", Some("oTEST0000000000000000000001"))},
+            // Checked by the test: wx.navigateToMiniProgram's data and its signature.
+            {"call": "mandate-create", "mandate": mandate(None), "first": null,
+             "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7",
+             "payer": payer("mini-program", Some("oTEST0000000000000000000001"))},
+            {"call": "mandate-create", "mandate": mandate(None), "first": null,
+             "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7",
+             "payer": payer("wechat-browser", None),
+             "expect": {"ok": {"redirect": format!(
+                "https://api.mch.weixin.qq.com/papay/entrustweb?{}", signing_query(false))}}},
+            {"call": "mandate-create", "mandate": mandate(None), "first": null,
+             "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7",
+             "payer": payer("mobile-browser", None),
+             "expect": {"ok": {"redirect":
+                "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/h5entrust?token=PAPAYTEST"}}},
+            {"call": "mandate-create", "mandate": mandate(None), "first": null,
+             "return-url": "https://cloud.example.com/", "payer": payer("browser", None),
+             "expect": {"err": "unsupported"}},
+            // 10:30 China time: the charge from the 10th.
+            {"call": "mandate-notice", "mandate": mandate(Some(CONTRACT)),
+             "order": renewal_order(), "expect": {"ok": 1_796_832_000}},
+            {"call": "mandate-charge", "mandate": mandate(Some(CONTRACT)),
+             "order": renewal_order(), "expect": {"ok": {"order": ORDER, "kind": "pending"}}},
+            {"call": "mandate-charge", "mandate": mandate(Some(CONTRACT)),
+             "order": renewal_order(),
+             "expect": {"err": {"refused": {"code": "NOTENOUGH", "message": "余额不足"}}}},
+            {"call": "query", "order": renewal_order(),
+             "expect": {"ok": {"kind": "paid", "channel-ref": "4200000002202612080000000002",
+                "amount": {"amount": 9800, "currency": "CNY"}, "at": NOW - 30}}},
+            {"call": "mandate-query", "mandate": mandate(None),
+             "expect": {"ok": {"mandate": MANDATE, "kind": "signed", "channel-ref": CONTRACT,
+                "at": NOW - 60}}},
+            {"call": "mandate-query", "mandate": mandate(None), "expect": {"ok": null}},
+            {"call": "mandate-cancel", "mandate": mandate(Some(CONTRACT)), "expect": {"ok": null}},
+            {"call": "notification", "request": v2_notification(&signed, false),
+             "expect": {"reports": [], "mandates": [{"mandate": MANDATE, "kind": "signed",
+                "channel-ref": CONTRACT, "at": NOW - 60}], "answer": {"status": 200}}},
+            {"call": "notification", "request": v2_notification(&{
+                let mut fields = vec![("return_code", "SUCCESS"), ("result_code", "SUCCESS"),
+                    ("appid", "wx0000000000000001"), ("mch_id", MCHID),
+                    ("nonce_str", "NOTIFYNONCE0001")];
+                fields.extend_from_slice(&paid);
+                fields
+             }, false),
+             "expect": {"reports": [{"order": ORDER, "kind": "paid",
+                "channel-ref": "4200000002202612080000000002",
+                "amount": {"amount": 9800, "currency": "CNY"}}], "mandates": [],
+                "answer": {"status": 200}}},
+            {"call": "notification", "request": v2_notification(&signed, true),
+             "expect": {"reports": [], "mandates": [], "answer": {"status": 400}}},
+            {"call": "query", "order": renewal_order(),
+             "expect": {"err": {"failed": "the signature of WeChat Pay's answer does not verify"}}},
+        ],
+    })
+}
+
+/// The fields of a client call's JSON object `name` and whether their API v2 signature
+/// (`sign_field`, over them and `extra`) verifies.
+fn v2_call_verifies(params: &Value, sign_field: &str, extra: &[(&str, String)]) -> bool {
+    let mut fields: Vec<(&str, String)> = extra.to_vec();
+    let object = params.as_object().unwrap();
+    for (name, value) in object {
+        if name != sign_field {
+            fields.push((name.as_str(), value.as_str().unwrap().to_owned()));
+        }
+    }
+    params[sign_field].as_str() == Some(v2_sign(&fields).as_str())
+}
+
 #[tokio::test]
 async fn wechat_pay_passes_its_fixtures() {
     let outcomes = check("wechat-pay", "wechat-pay.json", &wechat_fixture()).await;
@@ -439,6 +738,35 @@ async fn wechat_pay_passes_its_fixtures() {
         &wechat_certificate_fixture(),
     )
     .await;
+    let outcomes = check(
+        "wechat-pay",
+        "wechat-pay-papay.json",
+        &wechat_papay_fixture(),
+    )
+    .await;
+    // Paying and signing in the mini program: wx.requestPayment's parameters, signed with the
+    // API v2 key over the mini program's AppID too.
+    let call: Value =
+        serde_json::from_str(outcomes[2].output["ok"]["client-call"].as_str().unwrap()).unwrap();
+    let params = &call["requestPayment"];
+    assert_eq!(params["package"], "prepay_id=wx08103000PAPAYTEST");
+    assert_eq!(params["signType"], "HMAC-SHA256");
+    assert!(v2_call_verifies(
+        params,
+        "paySign",
+        &[("appId", "wx0000000000000002".to_owned())]
+    ));
+    // Signing alone in the mini program: WeChat's signing mini program and its signed data.
+    let call: Value =
+        serde_json::from_str(outcomes[3].output["ok"]["client-call"].as_str().unwrap()).unwrap();
+    let navigate = &call["navigateToMiniProgram"];
+    assert_eq!(navigate["appId"], "wxbd687630cd02ce1d");
+    let data = &navigate["extraData"];
+    assert_eq!(data["appid"], "wx0000000000000002");
+    assert_eq!(data["contract_code"], MANDATE);
+    assert_eq!(data["notify_url"], NOTIFY);
+    assert_eq!(data["timestamp"], NOW.to_string());
+    assert!(v2_call_verifies(data, "sign", &[]));
 }
 
 // ---------------------------------------------------------------------------------------------

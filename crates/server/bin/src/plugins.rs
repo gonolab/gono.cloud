@@ -32,14 +32,29 @@ const POLL: Duration = Duration::from_secs(5);
 /// The plugin host of the server: the store in the database, HTTPS to the internet, and the
 /// engine's `accounts` and `commerce` over `products`.
 pub(crate) fn host(pool: &Pool, products: &Arc<Products>) -> anyhow::Result<Host> {
+    host_with(pool, products, None)
+}
+
+/// [`host`] whose payment plugins with `wechat = true` get the mini program's `wechat`
+/// import from `wechat` ([`crate::wechat::pay`]).
+fn host_with(
+    pool: &Pool,
+    products: &Arc<Products>,
+    wechat: Option<Arc<crate::wechat::pay::PluginWeChat>>,
+) -> anyhow::Result<Host> {
     let internet = gono_server_plugins::internet().map_err(anyhow::Error::msg)?;
+    let server = Services::server(pool.clone(), internet);
     Ok(Host::new(Services {
         accounts: Arc::new(EngineAccounts { pool: pool.clone() }),
         commerce: Arc::new(EngineCommerce {
             pool: pool.clone(),
             products: Arc::clone(products),
         }),
-        ..Services::server(pool.clone(), internet)
+        wechat: match wechat {
+            Some(wechat) => wechat,
+            None => server.wechat.clone(),
+        },
+        ..server
     })?)
 }
 
@@ -153,9 +168,10 @@ pub(crate) async fn start(
     pool: &Pool,
     plugins: &Arc<Plugins>,
     products: &Arc<Products>,
+    wechat: Arc<crate::wechat::pay::PluginWeChat>,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     let host = if any(config) {
-        let host = host(pool, products)?;
+        let host = host_with(pool, products, Some(wechat))?;
         let set = load(&host, config).await?;
         describe(&set);
         listen(pool, &set).await?;

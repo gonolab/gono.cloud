@@ -200,6 +200,10 @@ pub fn routes() -> Router<AppState> {
             &format!("{ACCOUNT}/purchase/{{product}}/trial"),
             post(account::purchase::start_trial),
         )
+        .route(
+            &format!("{ACCOUNT}/purchase/{{product}}/renewal"),
+            post(account::purchase::renewal),
+        )
         .route(&format!("{}/{{product}}", pages::PREFIX), get(pages::home))
         .route(
             &format!("{}/{{product}}/x/", pages::PREFIX),

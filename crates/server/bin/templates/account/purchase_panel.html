@@ -1,6 +1,9 @@
   <section class="panel" aria-labelledby="buy-title">
     <div class="panel-head"><div><h2 id="buy-title">{{ body.title }}</h2><p class="muted small">{{ chrome.t.buy_lead }}</p></div></div>
     <div class="panel-body">
+      {%- if let Some(notice) = body.notice %}
+      <div class="flash ok" role="status">{{ notice }}</div>
+      {%- endif %}
       {%- if let Some(current) = body.current %}
       <dl class="facts"><dt>{{ chrome.t.product_subscription }}</dt><dd>{{ current }}</dd></dl>
       {%- endif %}
@@ -48,6 +51,32 @@
       {%- endfor %}
       </tbody>
     </table></div>
+    {%- endif %}
+    {%- if let Some(renewal) = body.renewal %}
+    <div class="panel-body sep">
+      <h3>{{ chrome.t.renew_title }}</h3>
+      <p class="small">{{ renewal.text }}</p>
+      {%- if let Some(consent) = renewal.consent %}
+      <div class="flash warn" role="status">{{ consent }}</div>
+      {%- endif %}
+      <p class="small muted">{{ chrome.t.renew_cancel_note }}</p>
+      <div class="actions">
+        {%- if let Some(check) = renewal.check %}
+        <a class="btn primary" href="{{ check }}">{{ chrome.t.renew_check }}</a>
+        {%- endif %}
+        {%- if renewal.consent.is_some() %}
+        <form method="post" action="{{ renewal.action }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="mandate" value="{{ renewal.mandate }}"><input type="hidden" name="action" value="accept"><button class="btn primary" type="submit">{{ chrome.t.renew_accept }}</button></form>
+        {%- endif %}
+        <form method="post" action="{{ renewal.action }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="mandate" value="{{ renewal.mandate }}"><input type="hidden" name="action" value="cancel"><button class="btn" type="submit">{{ chrome.t.renew_cancel }}</button></form>
+      </div>
+    </div>
+    {%- endif %}
+    {%- if let Some(trial) = body.renew_trial %}
+    <div class="panel-body sep">
+      <h3>{{ chrome.t.buy_trial_title }}</h3>
+      <p class="small">{{ trial.note }}</p>
+      <p class="actions"><a class="btn primary" href="{{ trial.href }}">{{ chrome.t.buy_trial_renew_button }}</a></p>
+    </div>
     {%- endif %}
     {%- if let Some(trial) = body.trial %}
     <div class="panel-body sep">

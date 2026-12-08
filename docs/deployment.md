@@ -373,8 +373,9 @@ retention_years = 10
 
 Before the account asks for its deletion, the account page (and the mini program) lists what
 the deletion ends: the time paid and not used, without a refund; the offer prices it keeps;
-codes it bought to give that nobody redeemed, which stay valid; and its orders, kept for the
-books. The admin UI's deletion page lists the same.
+codes it bought to give that nobody redeemed, which stay valid; its auto-renewals, which the
+deletion cancels at their channels too; and its orders, kept for the books. The admin UI's
+deletion page lists the same.
 
 Backups made before keep what they held until they expire themselves, and the journal and the
 reverse proxy keep their logs for as long as they are set to ("Logs").
@@ -1267,8 +1268,9 @@ name = "Example Remote"
 - **Free trials.** `trial = true` makes a plan a free trial: each account may start it once
   per product, from the purchase page or the mini program, while the product is on sale; it
   has no price. A trial with `trial_mandate = true` (and `converts_to`, the plan it turns into)
-  needs a signed automatic renewal, which comes with a later release: until then it is not
-  offered, and `config check` says so.
+  needs a signed auto-renewal of that plan ("Auto-renewal" under "Payments"): it is offered
+  where a channel of the sale signs mandates, and `config check` warns about one without
+  `converts_to`.
 - **Plugins.** `plugin` names the product's plugin, a component file whose SHA-256
   `plugin_sha256` gives; `allow_grant` lets it grant its own product, `http_hosts` are the
   hosts it may reach, `keys` its key files by name and `settings` a table it reads
@@ -1494,8 +1496,8 @@ Keep the key files in `/etc/gono-cloud/keys`, owned by root, group `gono-cloud`,
   and codes to give to a checkout page. Above its pay button the checkout page says what is
   bought, its price, until when it runs if paid now, that the order waits 30 minutes for its
   payment, and where the refund rules are, with a box to tick to agree to the terms of sale
-  when the sale has `terms_url`. Every payment is a single one: nothing renews by itself, and
-  the pages never say otherwise.
+  when the sale has `terms_url`. A payment is a single one unless the buyer chooses
+  auto-renewal below.
 - **Methods by client.** A computer's browser gets QR codes and the channels' own pages; a
   phone's browser the channels' pages (WeChat Pay's H5 or its QR code); WeChat's own browser
   none, with a note to open the page in the phone's browser; the mini program the channels
@@ -1527,6 +1529,79 @@ Keep the key files in `/etc/gono-cloud/keys`, owned by root, group `gono-cloud`,
 - **Testing.** The channels' sandboxes take test payments: point the channel at the sandbox
   (Alipay's `gateway` setting) on a test server, never on the one that takes real payments.
   `gono-cloud plugin test` runs a plugin against recorded exchanges ([plugins.md](plugins.md)).
+
+### Auto-renewal
+
+A channel that signs mandates (WeChat Pay with `[payments.wechat-pay.settings.papay]`, the
+委托代扣 of [plugins.md](plugins.md#auto-renewal-委托代扣)) lets buyers renew a plan
+automatically: the channel charges each period on the server's request until either side
+cancels. Nothing else needs configuring; a sale offers it in each currency such a channel of
+its `channels` charges.
+
+- **Offering it.** The purchase page adds "Auto-renewal through WeChat Pay." to the ways to
+  buy. The checkout page of a plan that costs something, for an account that does not renew
+  the product already, has a second form below the one-time payment: the first charge (now,
+  with a coupon if one was given, for the first period only), the price of each later period,
+  the next charge's date and the channel, that a higher price is charged only after the
+  account accepts it, how to cancel (the account page or the mini program; the time paid
+  stays), the refund rules, and a box to tick, unticked, to agree to auto-renewal. A trial
+  with `trial_mandate = true` and `converts_to` is offered the same way, with nothing charged
+  now; cancelling during the trial ends it at once.
+- **Signing.** The buyer pays the first period and signs at once at the channel (for WeChat
+  Pay, in the same payment); the mandate is active once the channel reports it signed, in a
+  notification or when the buyer comes back ("I have signed"). A signing not finished within
+  a day is dropped; a mandate signed while its first period was never paid ends.
+- **The renewal job.** Every minute one instance (the `mandates` job lease) looks at the
+  mandates due. Three days before the time paid ends it places the next period's order at what
+  the account pays then (the list price, a running offer or a price it kept, never a coupon),
+  tells the buyer through the channel where the channel asks for that (WeChat Pay's 预扣费通知,
+  sent between 07:00 and 22:00 China time), and charges it from one day before the end, and
+  not before the channel allows. A paid charge extends the subscription like any order and
+  the product's plugin hears `order.paid`. A failed charge is tried again 6 hours later, then
+  twice as long each time, with a mail each time; after 4 failures auto-renewal ends with a
+  mail, and the time paid runs out. Mails need `[mail]` and an address on the account.
+- **A higher price** (a changed list price, an offer that ended) is never charged without the
+  account's consent: auto-renewal waits, mails the account, and shows the new price with
+  "Accept the new price" on the purchase page and in the mini program. Without acceptance it
+  ends when the time paid ends, with a mail. A lower price is simply charged. A plan no longer
+  sold in the currency ends auto-renewal.
+- **Cancelling.** "Cancel auto-renewal" on the purchase page or in the mini program ends it at
+  once, at the channel too (asked again every hour until it confirms); the time paid stays.
+  Cancelling at the channel (in WeChat) is reported and ends it here, with a mail. Deleting
+  an account cancels its auto-renewals; the deletion page lists them.
+- **The reminder** mailed before a subscription ends says, for one that renews automatically,
+  when and how much is charged and where to cancel.
+- **Events.** The product's plugin hears `mandate.created`, `mandate.cancelled` and
+  `mandate.charge_failed` ([plugins.md](plugins.md#events)); the audit log records
+  `mandate.signed`, `mandate.cancelled`, `mandate.ended`, `mandate.charge_failed`,
+  `mandate.price_changed` and `mandate.price_accepted`.
+
+### Store channels
+
+A store channel sells through an app store or the mini program's virtual payment: the store
+takes the money, and the server takes the store's receipts. `[payments.<id>.skus]` maps the
+store's product IDs to a product and plan:
+
+```toml
+[payments.huawei-iap]
+plugin = "plugins/huawei-iap.wasm"
+plugin_sha256 = "9f2c..."
+currencies = ["CNY"]
+http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
+[payments.huawei-iap.skus]
+"example.pro.month" = { product = "example-app", plan = "month" }
+```
+
+- **Receipts.** The account's device (with its app password) or the mini program (with its
+  session) sends the store's receipt to `POST <base_url>/gono/v1/payments/<id>/receipts` (at
+  most 64 KiB; [account-api.md](account-api.md)). The plugin verifies it with the store; each
+  purchase it holds is taken once: an order of the channel at the store's amount, paid at
+  once, which grants the plan's time. A receipt another account sent first is refused.
+- **Notifications** of the store (renewals, refunds) come to the channel's notify route. A
+  renewal is the account's whose receipt started the subscription; one nobody sent a receipt
+  for waits until somebody does. A purchase the store refunded or revoked is refunded here in
+  full, which takes its time back.
+- A store's product ID the table does not map is answered `unknown_sku` and logged.
 
 ## Product pages
 

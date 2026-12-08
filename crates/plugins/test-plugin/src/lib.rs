@@ -238,7 +238,10 @@ fn store_round() -> Value {
 /// Signs and verifies with the keys of the configuration; `input` is JSON with a certificate
 /// chain to check (`chain`, `roots`: PEM texts; `at`).
 fn crypto_round(input: &str) -> Value {
-    use crypto::{AeadAlgorithm, CertificateSource, PublicKey, Secret, SignatureAlgorithm};
+    use crypto::{
+        AeadAlgorithm, CertificateSource, KeyedDigestAlgorithm, PublicKey, Secret,
+        SignatureAlgorithm,
+    };
     let data = b"message";
     let mut out = serde_json::Map::new();
     out.insert(
@@ -252,6 +255,21 @@ fn crypto_round(input: &str) -> Value {
             crypto::hmac_sha256(&Secret::Bytes(b"key".to_vec()), data).map(|m| hex_encode(&m))
         )),
     );
+    // WeChat Pay's API v2 sample: `stringA&key=` and its key.
+    let key = Secret::Bytes(b"192006250b4c09247ec02edce69f6a2d".to_vec());
+    let signed = b"appid=wxd930ea5d5a258f4f&body=test&device_info=1000&mch_id=10000100&nonce_str=ibuaiVcKdpRxkhJA&key=";
+    for (name, algorithm) in [
+        ("md5", KeyedDigestAlgorithm::Md5),
+        ("hmac-sha256", KeyedDigestAlgorithm::HmacSha256),
+    ] {
+        out.insert(
+            format!("keyed-{name}"),
+            json!(format!(
+                "{:?}",
+                crypto::keyed_digest(&key, algorithm, signed).map(|m| hex_encode(&m))
+            )),
+        );
+    }
     for (key, public, algorithm) in [
         ("rsa", "rsa-public", SignatureAlgorithm::RsaPkcs1Sha256),
         ("rsa", "rsa-public", SignatureAlgorithm::RsaPssSha256),

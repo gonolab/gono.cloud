@@ -1,0 +1,670 @@
+{
+  "calls": [
+    {
+      "call": "supports",
+      "expect": {
+        "mandates": true,
+        "receipts": false
+      }
+    },
+    {
+      "call": "mandate-create",
+      "expect": {
+        "ok": {
+          "qr": "weixin://wxpay/bizpayurl?pr=PAPAYTEST"
+        }
+      },
+      "first": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "browser",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": null
+      },
+      "return-url": "https://cloud.example.com/account/orders/1?check=1"
+    },
+    {
+      "call": "mandate-create",
+      "first": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "mini-program",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": "oTEST0000000000000000000001"
+      },
+      "return-url": "https://cloud.example.com/account/orders/1?check=1"
+    },
+    {
+      "call": "mandate-create",
+      "first": null,
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "mini-program",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": "oTEST0000000000000000000001"
+      },
+      "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7"
+    },
+    {
+      "call": "mandate-create",
+      "expect": {
+        "ok": {
+          "redirect": "https://api.mch.weixin.qq.com/papay/entrustweb?appid=wx0000000000000001&contract_code=M7ABCDEFGH&contract_display_account=M7ABCDEFGH&mch_id=1900000001&notify_url=https%3A%2F%2Fcloud.example.com%2Fgono%2Fv1%2Fpayments%2Fwechat-pay%2Fnotify&plan_id=12535&request_serial=7&sign=6D7C9CCEED25721602F58C0469949E0A383A2CEDA875E2C4C132DAE2025F65AC&sign_type=HMAC-SHA256&timestamp=1796697000&version=1.0"
+        }
+      },
+      "first": null,
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "wechat-browser",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": null
+      },
+      "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7"
+    },
+    {
+      "call": "mandate-create",
+      "expect": {
+        "ok": {
+          "redirect": "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/h5entrust?token=PAPAYTEST"
+        }
+      },
+      "first": null,
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "mobile-browser",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": null
+      },
+      "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7"
+    },
+    {
+      "call": "mandate-create",
+      "expect": {
+        "err": "unsupported"
+      },
+      "first": null,
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "browser",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": null
+      },
+      "return-url": "https://cloud.example.com/"
+    },
+    {
+      "call": "mandate-notice",
+      "expect": {
+        "ok": 1796832000
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": "202612080000000000000001",
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "mandate": "202612080000000000000001",
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "mandate-charge",
+      "expect": {
+        "ok": {
+          "kind": "pending",
+          "order": "G1ABCDEFGH"
+        }
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": "202612080000000000000001",
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "mandate": "202612080000000000000001",
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "mandate-charge",
+      "expect": {
+        "err": {
+          "refused": {
+            "code": "NOTENOUGH",
+            "message": "余额不足"
+          }
+        }
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": "202612080000000000000001",
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "mandate": "202612080000000000000001",
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "query",
+      "expect": {
+        "ok": {
+          "amount": {
+            "amount": 9800,
+            "currency": "CNY"
+          },
+          "at": 1796696970,
+          "channel-ref": "4200000002202612080000000002",
+          "kind": "paid"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "mandate": "202612080000000000000001",
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "mandate-query",
+      "expect": {
+        "ok": {
+          "at": 1796696940,
+          "channel-ref": "202612080000000000000001",
+          "kind": "signed",
+          "mandate": "M7ABCDEFGH"
+        }
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "mandate-query",
+      "expect": {
+        "ok": null
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": null,
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "mandate-cancel",
+      "expect": {
+        "ok": null
+      },
+      "mandate": {
+        "account": 42,
+        "channel-ref": "202612080000000000000001",
+        "description": "Example App · Yearly",
+        "id": 7,
+        "number": "M7ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "notification",
+      "expect": {
+        "answer": {
+          "status": 200
+        },
+        "mandates": [
+          {
+            "at": 1796696940,
+            "channel-ref": "202612080000000000000001",
+            "kind": "signed",
+            "mandate": "M7ABCDEFGH"
+          }
+        ],
+        "reports": []
+      },
+      "request": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><mch_id><![CDATA[1900000001]]></mch_id><plan_id><![CDATA[12535]]></plan_id><contract_code><![CDATA[M7ABCDEFGH]]></contract_code><contract_id><![CDATA[202612080000000000000001]]></contract_id><openid><![CDATA[oTEST0000000000000000000001]]></openid><request_serial><![CDATA[7]]></request_serial><change_type><![CDATA[ADD]]></change_type><operate_time><![CDATA[2026-12-08 10:29:00]]></operate_time><result_code><![CDATA[SUCCESS]]></result_code><sign><![CDATA[A03B8FF78BF20F904DCC31879500B5BB44F29715DCD08D833D4068D82EA827A9]]></sign></xml>",
+        "headers": [
+          [
+            "content-type",
+            "text/xml"
+          ]
+        ],
+        "query": ""
+      }
+    },
+    {
+      "call": "notification",
+      "expect": {
+        "answer": {
+          "status": 200
+        },
+        "mandates": [],
+        "reports": [
+          {
+            "amount": {
+              "amount": 9800,
+              "currency": "CNY"
+            },
+            "channel-ref": "4200000002202612080000000002",
+            "kind": "paid",
+            "order": "G1ABCDEFGH"
+          }
+        ]
+      },
+      "request": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><result_code><![CDATA[SUCCESS]]></result_code><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[NOTIFYNONCE0001]]></nonce_str><out_trade_no><![CDATA[G1ABCDEFGH]]></out_trade_no><transaction_id><![CDATA[4200000002202612080000000002]]></transaction_id><trade_state><![CDATA[SUCCESS]]></trade_state><trade_type><![CDATA[PAP]]></trade_type><total_fee><![CDATA[9800]]></total_fee><fee_type><![CDATA[CNY]]></fee_type><time_end><![CDATA[20261208102930]]></time_end><contract_id><![CDATA[202612080000000000000001]]></contract_id><sign><![CDATA[50E339F078A237C58C37876EE4202651DEEF63A5941785279EA07EC02FC0BFD4]]></sign></xml>",
+        "headers": [
+          [
+            "content-type",
+            "text/xml"
+          ]
+        ],
+        "query": ""
+      }
+    },
+    {
+      "call": "notification",
+      "expect": {
+        "answer": {
+          "status": 400
+        },
+        "mandates": [],
+        "reports": []
+      },
+      "request": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><mch_id><![CDATA[1900000001]]></mch_id><plan_id><![CDATA[12535]]></plan_id><contract_code><![CDATA[M7ABCDEFGH]]></contract_code><contract_id><![CDATA[202612080000000000000001]]></contract_id><openid><![CDATA[oTEST0000000000000000000001]]></openid><request_serial><![CDATA[7]]></request_serial><change_type><![CDATA[ADD]]></change_type><operate_time><![CDATA[2026-12-08 10:29:00]]></operate_time><result_code><![CDATA[SUCCESS]]></result_code><sign><![CDATA[0000000000000000000000000000000000000000000000000000000000000000]]></sign></xml>",
+        "headers": [
+          [
+            "content-type",
+            "text/xml"
+          ]
+        ],
+        "query": ""
+      }
+    },
+    {
+      "call": "query",
+      "expect": {
+        "err": {
+          "failed": "the signature of WeChat Pay's answer does not verify"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "mandate": "202612080000000000000001",
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    }
+  ],
+  "http": [
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/pay/contractorder"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><trade_type><![CDATA[NATIVE]]></trade_type><prepay_id><![CDATA[wx08103000PAPAYTEST]]></prepay_id><code_url><![CDATA[weixin://wxpay/bizpayurl?pr=PAPAYTEST]]></code_url><sign><![CDATA[C915347948683BD18A3A1749525D154F6F89F1AF9AF2B402BA0CBD35030E504D]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/pay/contractorder"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><trade_type><![CDATA[JSAPI]]></trade_type><prepay_id><![CDATA[wx08103000PAPAYTEST]]></prepay_id><sign><![CDATA[C83FCCDE9E1D6453C184876E0FDBA75EAA57710990418C9D813CDCA718C03696]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "get",
+        "url": "https://api.mch.weixin.qq.com/papay/h5entrustweb?appid=wx0000000000000001&clientip=203.0.113.7&contract_code=M7ABCDEFGH&contract_display_account=M7ABCDEFGH&mch_id=1900000001&notify_url=https%3A%2F%2Fcloud.example.com%2Fgono%2Fv1%2Fpayments%2Fwechat-pay%2Fnotify&plan_id=12535&request_serial=7&sign=8F4A1B52D550CA4645FC0767A428D486478CD53A35926BDF353CC5CAF5FD8AF7&sign_type=HMAC-SHA256&timestamp=1796697000&version=1.0"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><redirect_url><![CDATA[https://wx.tenpay.com/cgi-bin/mmpayweb-bin/h5entrust?token=PAPAYTEST]]></redirect_url><sign><![CDATA[279C08768682152E54F6E3B35377876082A33C5D3E70E726FD6F9662A9036A3B]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/v3/papay/contracts/202612080000000000000001/notify"
+      },
+      "response": {
+        "body": "",
+        "headers": [
+          [
+            "wechatpay-timestamp",
+            "1796697000"
+          ],
+          [
+            "wechatpay-nonce",
+            "ANSWERNONCE0001"
+          ],
+          [
+            "wechatpay-signature",
+            "Y05e7DjoFL2NgDMvpmhIzAjJV3JcWhwqvISkiW+3xolYjXCjTUb6kTBnCn08ljRwAij8XibOF4RIzdX5XNlX3cx+36eilt/OIrLyNLJ2szxxnzM4c1XurYVOPYbyzgxjUooelqeaA2rxmTi8afUtJoAHv/rSeVjYlYs2TPc8H78PExMSa8PSx7Lshl4erTbEIK69poNv++3D8yxgreRhoSlumVvVLobjQoqam5pc8qvMoiO1cuaytOZ2J9UiSHGlPa2aHHfe5JI5V7hI1iMPbGYTAwX+Wf5rZZmwsMkTNz57uLiwRFx8H5r6M2O3ozjsGao5Jz1ihsk2LXrxLdMI6w=="
+          ],
+          [
+            "wechatpay-serial",
+            "PUB_KEY_ID_0000000000000001"
+          ]
+        ],
+        "status": 204
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/pay/pappayapply"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><sign><![CDATA[856942D48E6D286D520D82F8063710C1396638567C5A301423F8DE2B70EAD549]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/pay/pappayapply"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[FAIL]]></result_code><err_code><![CDATA[NOTENOUGH]]></err_code><err_code_des><![CDATA[余额不足]]></err_code_des><sign><![CDATA[10AADA81469362577E39792C85DA4963445629FBAD84E06CBADF56B8DEBFBE0A]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/pay/orderquery"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><out_trade_no><![CDATA[G1ABCDEFGH]]></out_trade_no><transaction_id><![CDATA[4200000002202612080000000002]]></transaction_id><trade_state><![CDATA[SUCCESS]]></trade_state><trade_type><![CDATA[PAP]]></trade_type><total_fee><![CDATA[9800]]></total_fee><fee_type><![CDATA[CNY]]></fee_type><time_end><![CDATA[20261208102930]]></time_end><contract_id><![CDATA[202612080000000000000001]]></contract_id><sign><![CDATA[E18D16D8AB9869653B4E23486EA6173B64842B651EA208343007151BDFCDB55D]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/papay/querycontract"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><plan_id><![CDATA[12535]]></plan_id><contract_code><![CDATA[M7ABCDEFGH]]></contract_code><contract_id><![CDATA[202612080000000000000001]]></contract_id><contract_state><![CDATA[0]]></contract_state><contract_signed_time><![CDATA[2026-12-08 10:29:00]]></contract_signed_time><sign><![CDATA[8D527C222519442B18E28FD733F09DBF07A293E9158DF4F4A7EFED9E5D9EB7AB]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/papay/querycontract"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[FAIL]]></result_code><err_code><![CDATA[CONTRACT_NOT_EXIST]]></err_code><err_code_des><![CDATA[签约协议不存在]]></err_code_des><sign><![CDATA[F8DE43DF6DD036FF666F8A450ED715582BD4B84511BF2DCE0CA494BE0B8C278A]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/papay/deletecontract"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><plan_id><![CDATA[12535]]></plan_id><contract_id><![CDATA[202612080000000000000001]]></contract_id><sign><![CDATA[A306C854520595710C7A3908CF450AA5A400FBDFE8D71E07863180645D8AE93E]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://api.mch.weixin.qq.com/pay/orderquery"
+      },
+      "response": {
+        "body": "<xml><return_code><![CDATA[SUCCESS]]></return_code><return_msg><![CDATA[OK]]></return_msg><appid><![CDATA[wx0000000000000001]]></appid><mch_id><![CDATA[1900000001]]></mch_id><nonce_str><![CDATA[ANSWERNONCE0001]]></nonce_str><result_code><![CDATA[SUCCESS]]></result_code><out_trade_no><![CDATA[G1ABCDEFGH]]></out_trade_no><transaction_id><![CDATA[4200000002202612080000000002]]></transaction_id><trade_state><![CDATA[SUCCESS]]></trade_state><trade_type><![CDATA[PAP]]></trade_type><total_fee><![CDATA[9800]]></total_fee><fee_type><![CDATA[CNY]]></fee_type><time_end><![CDATA[20261208102930]]></time_end><contract_id><![CDATA[202612080000000000000001]]></contract_id><sign><![CDATA[0000000000000000000000000000000000000000000000000000000000000000]]></sign></xml>",
+        "headers": [],
+        "status": 200
+      }
+    }
+  ],
+  "http-hosts": [
+    "api.mch.weixin.qq.com"
+  ],
+  "id": "wechat-pay",
+  "keys": {
+    "api_v2": "keys/api_v2.key",
+    "api_v3": "keys/api_v3.key",
+    "merchant": "keys/merchant.pem",
+    "platform": "keys/platform.pem"
+  },
+  "now": 1796697000,
+  "settings": {
+    "appid": "wx0000000000000001",
+    "h5": true,
+    "mchid": "1900000001",
+    "mini_program_appid": "wx0000000000000002",
+    "papay": {
+      "plan_id": "12535"
+    },
+    "platform_key_id": "PUB_KEY_ID_0000000000000001",
+    "serial_no": "3775B6A45ACD588826D15E583A95F5DD00000001"
+  },
+  "world": "payment"
+}

@@ -89,7 +89,8 @@ compatible within a major version: released clients keep working with newer serv
   time that cost nothing moves to the new tier, shortened by the ratio of the tiers' prices.
 - **Free trials**: a plan with `trial = true` is free once per account and product, started on
   the purchase page or in the mini program; reminders name a trial's end as such. A trial that
-  needs automatic renewal (`trial_mandate`) is not offered yet, and `config check` says so.
+  needs automatic renewal (`trial_mandate`) starts with auto-renewal of the plan it
+  `converts_to` (below); `config check` warns about one without `converts_to`.
 - **Add-on seats** (`[products.<slug>.sale.seat_prices.<currency>]`, per tier, per seat and
   month): bought until the current tier ends, prorated to the day; licences count them.
 - **Coupons**, named in the configuration (`[products.<slug>.coupons.<id>]`) or made in
@@ -217,6 +218,46 @@ compatible within a major version: released clients keep working with newer serv
   and 1 TB with monthly and yearly plans.
 - Migration 35: `storage_usage` (what each account stores, its own quota and its grace period)
   and the bytes of unfinished Nextcloud uploads.
+- **Auto-renewal** (`docs/deployment.md`, "Auto-renewal"): where a channel of the sale signs
+  mandates, the checkout page of a plan offers it below the one-time payment, with what is
+  charged now and each period after, the next charge's date, the channel, the consent a higher
+  price needs, how to cancel and the refund rules, and an unticked box to agree. The first
+  period is paid while signing. The purchase page's ways to buy name it, and its panel shows
+  the auto-renewal with "Cancel auto-renewal" and, while a higher price waits, "Accept the new
+  price". A trial with `trial_mandate = true` starts when its auto-renewal is signed and ends
+  when it is cancelled during the trial.
+- The renewal job (the lease `mandates`): three days before the time paid ends it places the
+  next period's order at what the account pays then, gives the channel's pre-debit notice, and
+  charges from a day before the end; a failed charge is tried again after 6 hours, then twice
+  as long, and auto-renewal ends after 4 failures. A higher price waits for the account's
+  consent and otherwise ends auto-renewal with the time paid; a plan no longer sold ends it.
+  Mails tell of a price to accept, a failed charge and the end; the renewal reminder says what
+  is charged, when and through which channel.
+- Cancelling auto-renewal on the purchase page, in the mini program, at the channel (reported
+  by it) and by deleting the account, which lists it among what the deletion ends. The
+  channel is asked to cancel until it confirms. Product plugins hear `mandate-created`,
+  `mandate-cancelled` and `mandate-charge-failed`.
+- The mini program's auto-renewal (`docs/wechat-miniprogram.md`, "Auto-renewal"):
+  `GET` and `POST products/<product>/renewal`, `renewal/check`, `renewal/cancel` and
+  `renewal/accept`; the deletion review's `auto_renewal` ending.
+- **WeChat Pay's 委托代扣** in `builtin:wechat-pay` with `[payments.<id>.settings.papay]` and
+  the API v2 key `api_v2`: signing while paying (QR code, H5, `wx.requestPayment`) or alone (a
+  trial: WeChat's signing mini program or page), the pre-debit notice, charges, contract
+  queries, cancelling and API v2 notifications, tested with fixtures made with test keys.
+- **Store channels** (`docs/deployment.md`, "Store channels"): `[payments.<id>.skus]` maps a
+  store's product IDs to plans; devices (app password) and the mini program (session) send
+  receipts to `POST /gono/v1/payments/<channel>/receipts`, which the channel's plugin verifies;
+  each purchase is granted once as a paid order at the store's amount, a store's renewal goes
+  to the account whose receipt started it, and a revoked purchase is refunded in full.
+- The payment world's `wechat` import, for channels with `wechat = true`: the mini program's
+  access token and signatures with the session key of the account's latest sign-in in the
+  mini program, kept sealed only while such a channel is configured.
+- The `crypto` import's `keyed-digest` (MD5 or HMAC-SHA256 of data followed by a key the
+  plugin never sees), and the `mandates` export's `mandate-notice` and `mandate-query`.
+- `crates/plugins/example-store`: an example store channel with fixtures, and a walk-through in
+  `docs/plugins.md`, "Store channels".
+- Migration 40: `payment_mandates` and `payment_receipts`; orders note the mandate that pays
+  them.
 
 ### Changed
 

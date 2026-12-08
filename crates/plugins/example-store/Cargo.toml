@@ -1,0 +1,20 @@
+[package]
+name = "gono-plugin-example-store"
+description = "An example store channel of Gono Cloud: receipts and notifications of a fake app store."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gono-plugin-sdk = { workspace = true, features = ["payment"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

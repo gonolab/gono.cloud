@@ -14,6 +14,11 @@
 //! `platform`, with `platform_key_id`), or, without `platform_key_id`, with the platform
 //! certificates that `/v3/certificates` hands out, which the plugin keeps in its store.
 //! Notifications are decrypted with the APIv3 key (key `api_v3`, AES-256-GCM).
+//!
+//! Auto-renewal (委托代扣) with `[payments.<id>.settings.papay]` and key `api_v2`: see
+//! [`papay`].
+
+mod papay;
 
 use gono_plugin_sdk::{
     context,
@@ -21,8 +26,9 @@ use gono_plugin_sdk::{
     encoding::{base64_decode, base64_encode, hex_encode},
     http,
     payment::{
-        Action, Answer, Channel, Error, Method, MethodKind, NotificationRequest, Notified, Order,
-        Payer, RefundRequest, Report, ReportKind, header, json_answer,
+        Action, Answer, Channel, Error, Mandate, MandateReport, Method, MethodKind,
+        NotificationRequest, Notified, Order, Payer, RefundRequest, Report, ReportKind, Support,
+        header, json_answer,
     },
     random, store, time,
     types::{Client, Method as HttpMethod, Money, Refusal},
@@ -64,6 +70,10 @@ struct Settings {
     /// H5 payments are open to the merchant: phones' browsers get WeChat's page.
     #[serde(default)]
     h5: bool,
+    /// Auto-renewal (委托代扣), when the merchant has it: the template and how API v2
+    /// requests are signed.
+    #[serde(default)]
+    papay: Option<papay::Papay>,
     /// The API's origin, for tests.
     #[serde(default = "api")]
     api: String,
@@ -81,6 +91,13 @@ fn settings() -> Result<Settings, Error> {
 struct WeChatPay;
 
 impl Channel for WeChatPay {
+    fn supports() -> Support {
+        Support {
+            receipts: false,
+            mandates: settings().is_ok_and(|settings| settings.papay.is_some()),
+        }
+    }
+
     fn methods(client: Client, language: String) -> Vec<Method> {
         let Ok(settings) = settings() else {
             return Vec::new();
@@ -193,6 +210,16 @@ impl Channel for WeChatPay {
     }
 
     fn notification(notification: NotificationRequest) -> Notified {
+        // API v2's (auto-renewal) are XML.
+        if notification.body.trim_ascii_start().starts_with(b"<") {
+            return match settings() {
+                Ok(settings) => papay::notification(&settings, &notification.body),
+                Err(err) => gono_plugin_sdk::payment::notified(json_answer(
+                    500,
+                    &json!({"code": "FAIL", "message": format!("{err:?}")}),
+                )),
+            };
+        }
         match read_notification(&notification) {
             Ok(reports) => Notified {
                 reports,
@@ -216,6 +243,9 @@ impl Channel for WeChatPay {
 
     fn query(order: Order) -> Result<Report, Error> {
         let settings = settings()?;
+        if order.mandate.is_some() {
+            return papay::query(&settings, &order);
+        }
         let path = format!(
             "/v3/pay/transactions/out-trade-no/{}?mchid={}",
             order.number, settings.mchid
@@ -229,6 +259,20 @@ impl Channel for WeChatPay {
 
     fn close(order: Order) -> Result<(), Error> {
         let settings = settings()?;
+        // A charge cannot be closed: it is over unless WeChat still works on it or it is paid.
+        if order.mandate.is_some() {
+            return match papay::query(&settings, &order)?.kind {
+                ReportKind::Paid => Err(Error::Refused(Refusal {
+                    code: "ORDERPAID".to_owned(),
+                    message: "the charge is paid".to_owned(),
+                })),
+                ReportKind::Pending => Err(Error::Refused(Refusal {
+                    code: "ACCEPT".to_owned(),
+                    message: "WeChat Pay still works on the charge".to_owned(),
+                })),
+                _ => Ok(()),
+            };
+        }
         let path = format!("/v3/pay/transactions/out-trade-no/{}/close", order.number);
         let answer = call(
             &settings,
@@ -273,6 +317,31 @@ impl Channel for WeChatPay {
             at: None,
             refund: Some(refund.number),
         }))
+    }
+
+    fn mandate_create(
+        mandate: Mandate,
+        first: Option<Order>,
+        return_url: String,
+        payer: Payer,
+    ) -> Result<Action, Error> {
+        papay::create(&settings()?, mandate, first, return_url, payer)
+    }
+
+    fn mandate_notice(mandate: Mandate, order: Order) -> Result<Option<i64>, Error> {
+        papay::notice(&settings()?, mandate, order)
+    }
+
+    fn mandate_charge(mandate: Mandate, order: Order) -> Result<Report, Error> {
+        papay::charge(&settings()?, mandate, order)
+    }
+
+    fn mandate_query(mandate: Mandate) -> Result<Option<MandateReport>, Error> {
+        papay::mandate_query(&settings()?, mandate)
+    }
+
+    fn mandate_cancel(mandate: Mandate) -> Result<(), Error> {
+        papay::cancel(&settings()?, mandate)
     }
 }
 

@@ -12,7 +12,13 @@
 //! - **Upgrades.** An account with time of a lower tier sees what moving to each plan of a
 //!   higher tier costs now, the credit of that time taken off ([`quotes::Kind::Upgrade`]).
 //! - **A free trial** of the product, once per account, starts with a button
-//!   (`POST /account/purchase/<product>/trial`, [`start_trial`]).
+//!   (`POST /account/purchase/<product>/trial`, [`start_trial`]). A trial that needs
+//!   auto-renewal (`trial_mandate`) links to the checkout page instead, which signs it.
+//! - **Auto-renewal** (`crate::renewals`). An account that renews the product automatically
+//!   sees through which channel, at what price and around when the next charge is, and can
+//!   cancel it at any time (`POST /account/purchase/<product>/renewal`, [`renewal`]); after a
+//!   higher price it is asked to accept it. A mandate that waits for its signature says so, and
+//!   `?renewal=<id>` (where channels send the buyer back to) asks the channel first.
 //! - **Add-on seats and codes to give.** The page says what an add-on seat costs per month
 //!   until the current tier ends, and that codes to give cost what their plan costs.
 //! - **The product's site.** The masthead shows the product's `site_name`, if it has one, and
@@ -25,7 +31,7 @@
 //! - **Paying** (`crate::payments`). Each plan, upgrade, add-on seats and codes to give has a
 //!   Buy button to the checkout page ([`super::checkout`]) while a channel of the sale charges
 //!   the page's currency with a method that fits the browser; a line generated from those
-//!   methods names the ways to pay, one-time payments only. A sale in several currencies that
+//!   methods names the ways to pay, and the channels that renew automatically. A sale in several currencies that
 //!   channels charge offers a choice of currency (`?currency=`); the page shows the first by
 //!   default. Without a channel the page says that payment is not open and links to the redeem
 //!   form; inside WeChat's own browser, where no method fits, it asks the user to open it in
@@ -47,6 +53,7 @@ use gono_server_core::{
     coupons, db,
     entitlements::{self, Entitlement},
     hooks::Client,
+    mandates::{self, EndReason, Mandate, State as MandateState},
     products::{Length, Product},
     quotes::{self, Ask, Basis, Kind, Quote},
     sales::{self, Sale},
@@ -142,6 +149,34 @@ pub struct PurchaseQuery {
     /// The currency to show prices in.
     #[serde(default)]
     currency: String,
+    /// The mandate a channel sends the buyer back with: asked about first.
+    #[serde(default)]
+    renewal: String,
+    /// What was done: `renew-cancelled`, `renew-accepted`.
+    #[serde(default)]
+    done: String,
+}
+
+/// The account's auto-renewal of the product, on the page.
+#[derive(Debug, Clone)]
+pub struct RenewPanel {
+    /// Where it stands, in words.
+    pub text: String,
+    /// The request to accept a higher price.
+    pub consent: Option<String>,
+    /// It waits for the signature: "I have signed".
+    pub check: Option<String>,
+    /// The mandate's ID, posted.
+    pub mandate: i64,
+    /// Where the form posts.
+    pub action: String,
+}
+
+/// A trial that needs auto-renewal: to the checkout page, which signs it.
+#[derive(Debug, Clone)]
+pub struct RenewTrial {
+    pub note: String,
+    pub href: String,
 }
 
 /// The launch offer's note, around its end: the end is a `<time>` that the page's script shows
@@ -177,6 +212,12 @@ struct PurchaseBody {
     upgrades: Vec<PlanRow>,
     /// The free trial on offer, if the account had none.
     trial: Option<TrialOffer>,
+    /// The trial that needs auto-renewal, if the account had none.
+    renew_trial: Option<RenewTrial>,
+    /// The account's auto-renewal of the product.
+    renewal: Option<RenewPanel>,
+    /// What the last action did, or what the channel said.
+    notice: Option<&'static str>,
     /// The note on add-on seats, if the current tier sells them.
     seats: Option<String>,
     /// The page is open in WeChat's own browser.
@@ -291,6 +332,28 @@ impl Paying {
                     &[&format!("{}{}{last}", rest.join(comma), t.buy_or)],
                 ))
             }
+        };
+        let mut renewing: Vec<String> = Vec::new();
+        for channel in engine
+            .mandate_channels(on_sale.sale, on_sale.currency)
+            .await
+        {
+            let label = engine.channel_label(&channel, lang).await;
+            if !renewing.contains(&label) {
+                renewing.push(label);
+            }
+        }
+        let ways = match (ways, renewing.split_last()) {
+            (Some(ways), Some((last, rest))) => {
+                let names = if rest.is_empty() {
+                    last.clone()
+                } else {
+                    let comma = if lang == Lang::Zh { "、" } else { ", " };
+                    format!("{}{}{last}", rest.join(comma), t.buy_or)
+                };
+                Some(format!("{ways}{}", fill(t.buy_ways_renew, &[&names])))
+            }
+            (ways, _) => ways,
         };
         let payable = engine.payable_currencies(on_sale.sale);
         let currencies = if payable.len() > 1 {
@@ -443,6 +506,29 @@ pub async fn page(
             }
         }
         let trial = trials::used(&state.db, user_id, &product).await?;
+        let engine = Engine::of(&state);
+        let mut notice = None;
+        if let Ok(id) = query.renewal.parse::<i64>()
+            && let Some(mandate) = mandates::get(&state.db, id).await?
+            && mandate.user_id == user_id
+            && mandate.product == product
+        {
+            notice = Some(match engine.check_mandate(&mandate).await?.state {
+                MandateState::Pending => "waiting",
+                MandateState::Active | MandateState::AwaitingConsent => "signed",
+                MandateState::Cancelled | MandateState::Ended => "",
+            });
+        }
+        let renewal = mandates::of_user(&state.db, user_id)
+            .await?
+            .into_iter()
+            .find(|mandate| mandate.product == product && mandate.state.is_live());
+        let paid_until = match &renewal {
+            Some(_) => Some(
+                mandates::paid_until(&state.db, &state.products, user_id, &product, now).await?,
+            ),
+            None => None,
+        };
         let seats = match &entitlement {
             Some(entitlement) => {
                 let ask = Ask {
@@ -460,15 +546,47 @@ pub async fn page(
             }
             None => None,
         };
-        Ok::<_, gono_server_core::Error>((entitlement, rows, refused, upgrades, trial, seats))
+        Ok::<_, gono_server_core::Error>((
+            entitlement,
+            rows,
+            refused,
+            upgrades,
+            trial,
+            seats,
+            (renewal, paid_until, notice),
+        ))
     }
     .await;
-    let (entitlement, rows, refused, upgrades, trial_used, seats) = match found {
-        Ok(found) => found,
-        Err(err) => return internal(&visitor, "purchase page", &err),
-    };
+    let (entitlement, rows, refused, upgrades, trial_used, seats, (renewal, paid_until, checked)) =
+        match found {
+            Ok(found) => found,
+            Err(err) => return internal(&visitor, "purchase page", &err),
+        };
     let t = visitor.t();
     let lang = visitor.lang();
+    let notice = match (checked, query.done.as_str()) {
+        (Some("signed"), _) => Some(t.notice_renew_signed),
+        (Some("waiting"), _) => Some(t.notice_renew_waiting),
+        (_, "renew-cancelled") => Some(t.notice_renew_cancelled),
+        (_, "renew-accepted") => Some(t.notice_renew_accepted),
+        _ => None,
+    };
+    let engine = Engine::of(&state);
+    let renewal = match &renewal {
+        Some(mandate) => Some(
+            renew_panel(
+                &engine,
+                t,
+                lang,
+                on_sale.product,
+                mandate,
+                paid_until.unwrap_or(now),
+                now,
+            )
+            .await,
+        ),
+        None => None,
+    };
     let grace = crate::account_api::grace(&state);
     let current = current(&state, t, lang, &product, entitlement.as_ref(), grace, now);
     let ending = entitlement
@@ -498,6 +616,11 @@ pub async fn page(
             failed: (query.failed == "trial-used").then_some(t.err_trial_used),
         });
     let paying = Paying::of(&state, &headers, on_sale, lang, coupon).await;
+    let renew_trial = if trial_used.is_none() && renewal.is_none() && paying.open() {
+        renew_trial(&engine, t, lang, on_sale, &visitor, now).await
+    } else {
+        None
+    };
     let most_seats = seats
         .as_ref()
         .map(|(_, _)| entitlements::MAX_SEATS - entitlement.as_ref().map_or(0, |e| e.seats));
@@ -550,6 +673,9 @@ pub async fn page(
             })
             .collect(),
         trial,
+        renew_trial,
+        renewal,
+        notice,
         seats,
         in_wechat: in_wechat(&headers),
         ways: paying.ways,
@@ -570,6 +696,165 @@ pub async fn page(
             body,
         },
     )
+}
+
+/// The panel of `mandate`, live, whose time is paid until `paid_until`.
+async fn renew_panel(
+    engine: &Engine,
+    t: &Text,
+    lang: Lang,
+    product: &Product,
+    mandate: &Mandate,
+    paid_until: i64,
+    now: i64,
+) -> RenewPanel {
+    let channel = engine.channel_label(&mandate.channel, lang).await;
+    let price = money(mandate.price, &mandate.currency);
+    let ends = when(lang, now, paid_until).0;
+    let text = match mandate.state {
+        MandateState::Pending => fill(t.renew_pending, &[&channel]),
+        _ => fill(
+            t.renew_active,
+            &[product.name(lang == Lang::Zh), &channel, &price, &ends],
+        ),
+    };
+    RenewPanel {
+        text,
+        consent: mandate.new_price.map(|new_price| {
+            fill(
+                t.renew_consent,
+                &[&price, &money(new_price, &mandate.currency), &ends],
+            )
+        }),
+        check: (mandate.state == MandateState::Pending)
+            .then(|| format!("/account/purchase/{}?renewal={}", product.slug, mandate.id)),
+        mandate: mandate.id,
+        action: format!("/account/purchase/{}/renewal", product.slug),
+    }
+}
+
+/// The trial of the product that needs auto-renewal, while a channel signs mandates in the
+/// page's currency.
+async fn renew_trial(
+    engine: &Engine,
+    t: &Text,
+    lang: Lang,
+    on_sale: OnSale<'_>,
+    visitor: &crate::files::Visitor,
+    now: i64,
+) -> Option<RenewTrial> {
+    let (trial, plan) = trials::offered_with_mandate(on_sale.product).next()?;
+    if engine
+        .mandate_channels(on_sale.sale, on_sale.currency)
+        .await
+        .is_empty()
+    {
+        return None;
+    }
+    let price = mandates::renewal_price(
+        &engine.db,
+        &engine.products,
+        visitor.user.user_id,
+        &on_sale.product.slug,
+        &plan.id,
+        on_sale.currency,
+        now,
+    )
+    .await
+    .ok()??;
+    Some(RenewTrial {
+        note: fill(
+            t.buy_trial_renew_note,
+            &[
+                &products::plan_name(t, lang, trial),
+                &products::plan_length(t, trial.length()),
+                &products::plan_name(t, lang, plan),
+                &money(price, on_sale.currency),
+            ],
+        ),
+        href: format!(
+            "/account/purchase/{}/checkout?{}&trial={}",
+            on_sale.product.slug,
+            Item::query(Kind::Plan, &plan.id, 1, on_sale.currency, ""),
+            encode_query(&trial.id)
+        ),
+    })
+}
+
+/// The form of [`renewal`].
+#[derive(Debug, Deserialize)]
+pub struct RenewalForm {
+    #[serde(default)]
+    csrf: String,
+    /// `cancel` or `accept`.
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    mandate: String,
+}
+
+/// `POST /account/purchase/<product>/renewal`: cancels the account's auto-renewal of the
+/// product (`action=cancel`; the time paid stays) or accepts its higher price
+/// (`action=accept`). Back to the purchase page with `?done=renew-cancelled` or
+/// `renew-accepted`.
+pub async fn renewal(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(product): Path<String>,
+    Form(form): Form<RenewalForm>,
+) -> Response {
+    let visitor = match super::form_visitor(&state, &headers, &uri, &form.csrf).await {
+        Ok(visitor) => visitor,
+        Err(response) => return *response,
+    };
+    if on_sale(&state, &product).is_none() {
+        return crate::files::not_found(&visitor);
+    }
+    let user_id = visitor.user.user_id;
+    let found = match form.mandate.parse::<i64>() {
+        Ok(id) => mandates::get(&state.db, id).await,
+        Err(_) => Ok(None),
+    };
+    let mandate = match found {
+        Ok(Some(mandate))
+            if mandate.user_id == user_id
+                && mandate.product == product
+                && mandate.state.is_live() =>
+        {
+            mandate
+        }
+        Ok(_) => return crate::files::not_found(&visitor),
+        Err(err) => return internal(&visitor, "find a mandate", &err),
+    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let engine = Engine::of(&state);
+    let back =
+        |done: &str| web::see_other(&format!("/account/purchase/{product}?done={done}"), &[]);
+    match form.action.as_str() {
+        "cancel" => match engine
+            .cancel_mandate(&mandate, EndReason::Account, Actor::User, Some(client))
+            .await
+        {
+            Ok(_) => back("renew-cancelled"),
+            Err(err) => internal(&visitor, "cancel auto-renewal", &err),
+        },
+        "accept" => match mandates::accept(
+            &state.db,
+            mandate.id,
+            user_id,
+            Actor::User,
+            Some(client),
+            db::unix_now(),
+        )
+        .await
+        {
+            Ok(_) => back("renew-accepted"),
+            Err(err) => internal(&visitor, "accept a price", &err),
+        },
+        _ => crate::files::not_found(&visitor),
+    }
 }
 
 /// The subscription as it is, in words.
@@ -683,6 +968,9 @@ async fn public_page(
         coupon_note: coupon_note(t, coupon, refused, quotes.iter()),
         upgrades: Vec::new(),
         trial: None,
+        renew_trial: None,
+        renewal: None,
+        notice: None,
         seats: None,
         in_wechat: in_wechat(headers),
         ways: paying.ways,

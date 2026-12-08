@@ -134,6 +134,14 @@ interface crypto {
         ed25519,
     }
 
+    /// How `keyed-digest` digests.
+    enum keyed-digest-algorithm {
+        /// MD5 of the data and the key.
+        md5,
+        /// HMAC-SHA256 of the data and the key, keyed with the key.
+        hmac-sha256,
+    }
+
     enum aead-algorithm {
         /// AES-256-GCM: a 32-byte key, a 12-byte nonce, a 16-byte tag after the ciphertext.
         aes-256-gcm,
@@ -169,6 +177,11 @@ interface crypto {
     sha256: func(data: list<u8>) -> list<u8>;
 
     hmac-sha256: func(key: secret, data: list<u8>) -> result<list<u8>, error>;
+
+    /// The digest of `data` followed by the bytes of the secret `key`, as older APIs sign
+    /// (WeChat Pay's API v2: `stringA&key=<key>`): the plugin writes `...&key=` and never sees
+    /// the key.
+    keyed-digest: func(key: secret, algorithm: keyed-digest-algorithm, data: list<u8>) -> result<list<u8>, error>;
 
     /// Signs `data` with the private key named `key` (a PEM file: PKCS#8 for RSA, P-256 and
     /// Ed25519, or PKCS#1 for RSA; `openssl pkcs8 -topk8 -nocrypt` converts a SEC1 EC key).

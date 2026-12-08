@@ -90,6 +90,7 @@ fn order(number: &str) -> Order {
         created: NOW,
         expires: NOW + 7200,
         channel_ref: None,
+        mandate: None,
     }
 }
 
@@ -350,6 +351,15 @@ async fn crypto_signs_verifies_and_checks_chains_with_named_keys() {
     assert_eq!(
         answer["hmac"],
         "Ok(\"6e9ef29b75fffc5b7abae527d58fdadb2fe42e7219011976917343065f58ed4a\")"
+    );
+    // The signatures of WeChat Pay's API v2 sample.
+    assert_eq!(
+        answer["keyed-md5"].as_str().unwrap().to_uppercase(),
+        "OK(\"9A0A8659F005D6984697E2CA0A9CF3B7\")"
+    );
+    assert_eq!(
+        answer["keyed-hmac-sha256"].as_str().unwrap().to_uppercase(),
+        "OK(\"6A9AE1657590FD6257D693A078E1C3E4BB6BA4DC30B23E0EE2496E54170DACD6\")"
     );
     for key in [
         "rsa-SignatureAlgorithm::RsaPkcs1Sha256",
@@ -938,6 +948,28 @@ async fn the_test_plugins_fixture_passes() {
             .await
             .unwrap();
     assert_eq!(outcomes.len(), 6);
+    for outcome in &outcomes {
+        assert_eq!(
+            outcome.matched,
+            Some(true),
+            "{}: {}",
+            outcome.call,
+            outcome.output
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_example_stores_fixture_passes() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/example-store/fixtures");
+    let json = std::fs::read_to_string(dir.join("example-store.json")).unwrap();
+    let fixture: gono_server_plugins::fixture::Fixture = serde_json::from_str(&json).unwrap();
+    let path = PathBuf::from(env!("GONO_PLUGIN_WASM_GONO_PLUGIN_EXAMPLE_STORE"));
+    let outcomes = gono_server_plugins::fixture::run(&PluginRef::File(path), &fixture, &dir)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), fixture.calls.len());
     for outcome in &outcomes {
         assert_eq!(
             outcome.matched,

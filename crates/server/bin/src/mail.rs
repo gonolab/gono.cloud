@@ -394,6 +394,102 @@ pub fn quota_cleaned(
     })
 }
 
+/// What the mails of an auto-renewal of `username` to `product` share: the account, the
+/// product, the end of the time paid (in `utc_offset`, seconds east of UTC) and the link to
+/// the product's purchase page, where auto-renewal is managed.
+pub struct Renewal<'a> {
+    pub base_url: &'a Url,
+    pub username: &'a str,
+    pub product: &'a gono_server_core::products::Product,
+    pub paid_until: i64,
+    pub utc_offset: i64,
+}
+
+impl Renewal<'_> {
+    /// A message in Chinese and English: `subject` filled with the product's name, `text`
+    /// with the name, the account, the server, then what `rest` gives in that language.
+    fn compose(
+        &self,
+        subject: fn(&crate::i18n::Text) -> &'static str,
+        text: fn(&crate::i18n::Text) -> &'static str,
+        rest: impl Fn(Lang, &str, &str) -> Vec<String>,
+    ) -> Composed {
+        let origin = origin(self.base_url);
+        let link = format!(
+            "{}/account/purchase/{}",
+            self.base_url.as_str().trim_end_matches('/'),
+            self.product.slug
+        );
+        let part = |lang: Lang| {
+            let t = lang.t();
+            let name = self.product.name(lang == Lang::Zh);
+            let end = crate::files::view::zoned(lang, self.paid_until, self.utc_offset);
+            let mut values = vec![name.to_owned(), self.username.to_owned(), origin.clone()];
+            values.extend(rest(lang, &end, &link));
+            let values: Vec<&str> = values.iter().map(String::as_str).collect();
+            (fill(subject(t), &[name]), fill(text(t), &values))
+        };
+        let (zh_subject, zh_text) = part(Lang::Zh);
+        let (en_subject, en_text) = part(Lang::En);
+        Composed {
+            subject: format!("{zh_subject} / {en_subject}"),
+            text: format!("{zh_text}\n----\n\n{en_text}"),
+        }
+    }
+
+    /// The reminder that the subscription renews automatically at its end: `price` is charged
+    /// through the channel `channel` names in each language.
+    pub fn renewing(&self, price: &str, channel: impl Fn(Lang) -> String) -> Composed {
+        self.compose(
+            |t| t.mail_renewing_subject,
+            |t| t.mail_renewing_text,
+            |lang, end, link| {
+                vec![
+                    end.to_owned(),
+                    price.to_owned(),
+                    channel(lang),
+                    link.to_owned(),
+                ]
+            },
+        )
+    }
+
+    /// The request to accept a higher price (D28): nothing is charged until the account does.
+    pub fn price_consent(&self, old: &str, new: &str) -> Composed {
+        self.compose(
+            |t| t.mail_price_subject,
+            |t| t.mail_price_text,
+            |_, end, link| {
+                vec![
+                    old.to_owned(),
+                    new.to_owned(),
+                    link.to_owned(),
+                    end.to_owned(),
+                ]
+            },
+        )
+    }
+
+    /// The notice that a renewal charge failed, for `reason` (the channel's), and is tried
+    /// again.
+    pub fn charge_failed(&self, reason: &str) -> Composed {
+        self.compose(
+            |t| t.mail_charge_failed_subject,
+            |t| t.mail_charge_failed_text,
+            |_, end, link| vec![reason.to_owned(), end.to_owned(), link.to_owned()],
+        )
+    }
+
+    /// The notice that auto-renewal ended, for the reason `why` says in each language.
+    pub fn ended(&self, why: fn(&crate::i18n::Text) -> &'static str) -> Composed {
+        self.compose(
+            |t| t.mail_renew_ended_subject,
+            |t| t.mail_renew_ended_text,
+            |lang, end, link| vec![why(lang.t()).to_owned(), end.to_owned(), link.to_owned()],
+        )
+    }
+}
+
 /// Sends `message` to `to` on a task of its own, so that the request does not wait for the mail
 /// server (and its time does not depend on whether a message was sent at all). Failures are
 /// logged with `what`.

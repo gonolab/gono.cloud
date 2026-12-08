@@ -20,8 +20,9 @@ name.
 > plugins of `[payments.<id>]`: the purchase pages and the mini program start payments, the
 > notify route and the watcher take their reports, and refunds go through them
 > ([deployment.md, Payments](deployment.md#payments)). Store receipts and auto-renewal (the
-> `receipts` and `mandates` exports) are wired in a later release; plugins with them can be
-> written and tested now.
+> `receipts` and `mandates` exports) are wired too: devices and the mini program send
+> receipts to the server, and the renewal job notices, charges and cancels mandates
+> ([Auto-renewal](deployment.md#auto-renewal), [Store channels](#store-channels)).
 
 ## Contents
 
@@ -33,6 +34,7 @@ name.
 - [Imports and limits](#imports-and-limits)
 - [The SDK](#the-sdk)
 - [Testing](#testing)
+- [Store channels](#store-channels)
 - [Operating](#operating)
 
 ## Configuration
@@ -98,7 +100,8 @@ as HMAC or AES keys). A symmetric key file that is UTF-8 text loses one trailing
 
 ## Official channels
 
-Two channels are built in. Both take one-time payments in CNY and start no auto-renewal. Their
+Two channels are built in. Both take one-time payments in CNY; WeChat Pay also renews
+automatically ([委托代扣](#auto-renewal-委托代扣)) when configured for it. Their
 notifications come to `<base_url>/gono/v1/payments/<id>/notify`, so `[server] base_url` must be
 the public HTTPS address the channel can reach. Their tests run against fixtures made from the
 channels' documented samples with test keys (`crates/plugins/<name>/fixtures`); no fixture
@@ -153,6 +156,45 @@ checked before its resource is decrypted; the plugin answers `204` to what it to
 with `{"code":"FAIL"}` to what it did not, so WeChat Pay sends it again. Refunds go to
 `/v3/refund/domestic/refunds` with the engine's refund number as `out_refund_no`; their
 results come back in notifications too.
+
+#### Auto-renewal (委托代扣)
+
+With `papay` in its settings, WeChat Pay signs mandates (委托代扣, periodic deductions of
+directly connected merchants) for auto-renewal ([deployment.md](deployment.md#auto-renewal)).
+The merchant needs 委托代扣 enabled on the merchant platform, an auto-renewal template (模板)
+and its API v2 key, which these calls still sign with:
+
+```toml
+[payments.wechat-pay.settings.papay]
+plan_id = "12535"                       # the template's ID (模板ID)
+sign_type = "HMAC-SHA256"               # or "MD5"; how API v2 requests are signed
+[payments.wechat-pay.keys]
+api_v2 = "keys/wechatpay/api_v2.key"    # the API v2 key (API 密钥): a file of its 32 characters
+```
+
+| Client | Signing with the first payment | Signing alone (a trial) |
+| --- | --- | --- |
+| Computer browser | QR code (`/pay/contractorder`, `NATIVE`) | not offered |
+| Phone browser | WeChat's page with `h5 = true` (`MWEB`), otherwise not offered | `/papay/h5entrustweb` with `h5 = true` |
+| WeChat's browser | none (as for one-time payments) | `/papay/entrustweb` |
+| Mini program | `wx.requestPayment` (`JSAPI`) | `wx.navigateToMiniProgram` to WeChat's signing mini program |
+
+- The contract code (`contract_code`) and the account WeChat shows are the mandate's number
+  (`M…`), the request serial its ID. Signing and cancelling are reported by notification
+  (`change_type` `ADD` or `DELETE`) and by `/papay/querycontract`.
+- Before each charge the plugin sends the pre-debit notice (预扣费通知,
+  `/v3/papay/contracts/{contract_id}/notify`, APIv3), which WeChat takes between 07:00 and
+  22:00 China time; outside those hours the engine asks again later. The charge
+  (`/pay/pappayapply`, trade type `PAP`) is made from the start of the second day after the
+  notice. WeChat answers it later: by notification or `/pay/orderquery`.
+- Cancelling uses `/papay/deletecontract`. A mandate's orders are queried with
+  `/pay/orderquery` and closed here only when WeChat reports them neither paid nor being paid.
+- Notifications of 委托代扣 are XML signed with the API v2 key; the plugin checks the signature
+  (`MD5` or `HMAC-SHA256`, as `sign_type` says) and the merchant, refuses documents with a
+  `DOCTYPE`, and answers `<return_code>SUCCESS</return_code>` or `FAIL`.
+
+The fixtures `wechat-pay-papay.json` are made from the documented samples with test keys
+(`fixtures/keys`, including `api_v2.key`), like the others.
 
 ### Alipay
 
@@ -323,7 +365,7 @@ are the reference; this section is the map.
 | `clock` | both | The current time. |
 | `random` | both | Secure random bytes. |
 | `http` | both | HTTPS requests to `http_hosts`. |
-| `crypto` | both | SHA-256, HMAC-SHA256, signatures, AES-256-GCM and certificate chains, with keys of the configuration by name. |
+| `crypto` | both | SHA-256, HMAC-SHA256, keyed digests, signatures, AES-256-GCM and certificate chains, with keys of the configuration by name. |
 | `store` | both | A key-value store of the plugin's own, in the server's database. |
 | `accounts` | product | An account's name, language, age and whether it has an email address. |
 | `commerce` | product | The product's own entitlements and orders; `grant`, `set-seats` and `revoke` with `allow_grant`. |
@@ -341,7 +383,7 @@ component.
 | --- | --- | --- |
 | `channel` | `supports`, `methods`, `create`, `notification`, `query`, `close`, `refund` | Required. |
 | `receipts` | `receipt`: store receipts a device or the mini program sends | `supports().receipts` must be false. |
-| `mandates` | `mandate-create`, `mandate-charge`, `mandate-cancel`: auto-renewal | `supports().mandates` must be false. |
+| `mandates` | `mandate-create`, `mandate-notice`, `mandate-charge`, `mandate-query`, `mandate-cancel`: auto-renewal | `supports().mandates` must be false. |
 
 The plugin verifies what the channel sends and says what it means (`report`, `store-purchase`,
 `mandate-report`); the engine checks each against its own records (amount, currency, a
@@ -366,6 +408,23 @@ What the engine expects of a channel:
   takes time answers `refund-pending`.
 - A report of a refund carries `refund`, the number the engine asked with, when there is one;
   a refund made in the channel's own console comes without it and is recorded as reported.
+- `receipt` verifies a store's receipt for the account that sent it and returns every
+  purchase it proves (`store-purchase`: the store's product id, its transaction id, the first
+  transaction of a subscription, the amount, when, until when, whether revoked); the engine
+  takes each once. A receipt the store refuses is a `refusal` the device reads. A
+  notification's purchases come in `notified.purchases`.
+- `mandate-create` starts signing `mandate` (`mandate.number`, unique, is the channel's
+  contract code); with `first`, the first period is paid in the same step, as `create` would.
+  The channel reports the signature (`mandate-report` `signed`, with its own id of the
+  contract) in a notification (`notified.mandates`) or `mandate-query`, and a cancellation at
+  the channel (`cancelled`) the same way.
+- Before each period, the engine calls `mandate-notice` (a few days before the time paid
+  ends; `unsupported` when the channel needs no notice), then `mandate-charge` with an order
+  whose `mandate` is the contract's id, not before the time the notice returned. A charge the
+  channel accepts and decides later answers `pending`; its result comes like any payment's.
+  `refused` fails the charge (tried again with backoff); `failed` asks again with the same
+  order, which the channel charges once. `mandate-cancel` succeeds for a contract the channel
+  no longer has.
 
 ### The product world
 
@@ -502,8 +561,11 @@ without such a plugin gets none, and none are kept for it):
 | `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it |
 | `device-registered`, `device-removed` | a device of the product joined or left the account |
 | `account-deleting`, `account-deleted` | the account asked to be deleted, or was (to every listening product) |
+| `mandate-created` | an auto-renewal of the product was signed |
+| `mandate-cancelled` | a signed auto-renewal ended (cancelled by the account, at the channel, by the deletion of the account, or by the server) |
+| `mandate-charge-failed` | a renewal charge failed, with the channel's reason |
 
-The mandate events come with auto-renewal. The server delivers each event at least once, in
+The server delivers each event at least once, in
 the order they happened for each account of a product: an event waits while an earlier one of
 the same account is undelivered. An `on-event` that fails is tried again 30 seconds later, then
 after twice as long each time, up to a day; an event still not taken 7 days after it happened
@@ -553,7 +615,10 @@ SEC1 EC key (`BEGIN EC PRIVATE KEY`) with `openssl pkcs8 -topk8 -nocrypt -in key
 key.pk8.pem`. Public keys are SPKI or PKCS#1 PEM, or a certificate. Signatures: RSA PKCS#1 v1.5
 and PSS with SHA-256, ECDSA P-256 with SHA-256 (DER or fixed `r || s`), Ed25519. `verify-chain`
 checks a chain against roots of the configuration or the plugin's own, at a given time, and
-returns the leaf's subject, issuer, serial, validity and public key.
+returns the leaf's subject, issuer, serial, validity and public key. `keyed-digest` is for
+older APIs that sign `data` followed by a shared key (WeChat Pay's API v2, `stringA&key=KEY`):
+the plugin writes `...&key=` and the host appends the key's bytes and digests the whole with
+MD5, or with HMAC-SHA256 keyed with the same key, so the key never enters the plugin.
 
 **`store`.** Each plugin has its own keys (`payment:<id>` and `product:<slug>` never meet).
 Expired keys read as missing and the janitor deletes them. `add` sets a key only if it is
@@ -629,6 +694,68 @@ store is in memory, and `accounts`, `commerce` and `wechat` are unavailable.
 
 The command prints each call's output and whether it matched, and exits with status 1 if any
 did not. `crates/plugins/test-plugin/fixtures/notify.json` is a complete fixture.
+
+## Store channels
+
+A store channel sells through an app store (or the mini program's virtual payment): the store
+takes the money, and the server takes the store's receipts. Such a plugin exports `receipts`,
+says `supports().receipts`, offers no methods, and leaves `create`, `query`, `close` and
+`refund` unsupported. `[payments.<id>.skus]` maps the store's product ids to a product and
+plan ([deployment.md](deployment.md#store-channels)); the plugin returns the store's ids as
+they are.
+
+`crates/plugins/example-store` is one to start from. It speaks to a made-up store whose API
+has the usual shape: the app sends its receipt, the plugin asks the store to verify it, the
+store answers with the transactions it proves, signed; the store's notifications report
+renewals and refunds later, signed the same way. It is not built in: build it, check it and
+configure it as a file.
+
+```sh
+cargo build --release --target wasm32-wasip2 -p gono-plugin-example-store
+gono-cloud plugin check target/wasm32-wasip2/release/gono_plugin_example_store.wasm
+```
+
+```toml
+[payments.example-store]
+plugin = "plugins/gono_plugin_example_store.wasm"
+plugin_sha256 = "..."                      # what plugin check printed
+currencies = ["CNY"]
+http_hosts = ["store.example.com"]
+[payments.example-store.settings]
+api = "https://store.example.com"
+app = "com.example.app"
+[payments.example-store.keys]
+store = "keys/example-store.key"          # the secret the store and the server share
+[payments.example-store.skus]
+"com.example.app.pro.year" = { product = "example-app", plan = "pro-year" }
+```
+
+Walking through it:
+
+1. **`receipt`** gets the body the device sent (`content-type`, the bytes) and the account.
+   The example sends `{"app", "receipt": <Base64>}` to `<api>/v1/receipts/verify`, signs the
+   body with `crypto.hmac-sha256` under key `store`, and checks the answer's signature before
+   reading it. An invalid receipt is a `refusal` (`invalid_receipt` and the store's reason),
+   which the device gets as `422`. A transaction bought for another account
+   (`account_token`) is left out.
+2. Each transaction becomes a `store-purchase`: the store's product id as `sku`, its
+   transaction id, the original transaction's id for a subscription's renewals, the price,
+   when it was bought, until when it runs, and whether it was revoked.
+3. **`notification`** checks the store's signature (`x-signature`) and turns `PURCHASED`,
+   `RENEWED` and `REVOKED` into purchases; anything that does not verify is answered `401`
+   and yields nothing. The server gives a renewal to the account whose receipt started the
+   subscription, and takes back a revoked purchase with a full refund.
+4. **The fixture** `crates/plugins/example-store/fixtures/example-store.json` records the
+   store's answers (signed with the fixture's own `store.key`) and runs every call:
+
+```sh
+gono-cloud plugin test target/wasm32-wasip2/release/gono_plugin_example_store.wasm \
+    crates/plugins/example-store/fixtures/example-store.json
+```
+
+A real store differs in its API and in how it signs (Huawei IAP signs with RSA and its public
+key, Apple with a JWS chain to its root, which `crypto.verify-chain` checks); the plugin's
+shape, the server's routes and `[payments.<id>.skus]` stay the same.
 
 ## Operating
 

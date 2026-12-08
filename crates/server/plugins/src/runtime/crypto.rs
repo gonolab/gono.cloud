@@ -6,8 +6,8 @@
 //!   for `sign` (and `verify` with its public half);
 //! - a PEM public key (`PUBLIC KEY`) or certificate (`CERTIFICATE`), for `verify` and, for
 //!   certificates, `verify-chain`;
-//! - anything else: a secret for `hmac-sha256` and AEAD, the file's bytes (a UTF-8 file without
-//!   its trailing line breaks).
+//! - anything else: a secret for `hmac-sha256`, `keyed-digest` and AEAD, the file's bytes (a
+//!   UTF-8 file without its trailing line breaks).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +23,8 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 use x509_parser::x509::SubjectPublicKeyInfo;
 
 use super::bindings::gono::commerce::crypto::{
-    AeadAlgorithm, Certificate, CertificateSource, Error, PublicKey, Secret, SignatureAlgorithm,
+    AeadAlgorithm, Certificate, CertificateSource, Error, KeyedDigestAlgorithm, PublicKey, Secret,
+    SignatureAlgorithm,
 };
 use crate::LoadError;
 
@@ -90,6 +91,29 @@ impl Keys {
     pub(crate) fn hmac_sha256(&self, key: &Secret, data: &[u8]) -> Result<Vec<u8>, Error> {
         let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, self.secret(key)?);
         Ok(ring::hmac::sign(&key, data).as_ref().to_vec())
+    }
+
+    /// The digest of `data` followed by the bytes of the secret `key`.
+    pub(crate) fn keyed_digest(
+        &self,
+        key: &Secret,
+        algorithm: KeyedDigestAlgorithm,
+        data: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let secret = self.secret(key)?;
+        let mut message = Vec::with_capacity(data.len() + secret.len());
+        message.extend_from_slice(data);
+        message.extend_from_slice(secret);
+        Ok(match algorithm {
+            KeyedDigestAlgorithm::Md5 => {
+                use md5::Digest as _;
+                md5::Md5::digest(&message).to_vec()
+            }
+            KeyedDigestAlgorithm::HmacSha256 => {
+                let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
+                ring::hmac::sign(&key, &message).as_ref().to_vec()
+            }
+        })
     }
 
     pub(crate) fn sign(

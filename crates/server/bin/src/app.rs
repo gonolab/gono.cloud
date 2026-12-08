@@ -328,6 +328,13 @@ pub fn router(state: AppState) -> Router {
             crate::payments::MAX_NOTIFICATION_BYTES,
         )),
     );
+    // Store receipts that devices and the mini program send (`crate::renewals`).
+    router = router.route(
+        crate::renewals::RECEIPTS_PATH,
+        post(crate::renewals::receipts).layer(axum::extract::DefaultBodyLimit::max(
+            crate::renewals::MAX_RECEIPT_BYTES,
+        )),
+    );
     // The pages every browser UI shares; `/login` and `/logout` answer 404 without the file UI.
     router = router
         .route("/", get(site::root))

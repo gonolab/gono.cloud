@@ -6,15 +6,26 @@
 //!   waits for its payment, the refund sentence, and an unticked box to agree to the terms of
 //!   sale when `sale.terms_url` is set), and the methods of the sale's channels that charge the
 //!   currency and fit the browser ([`Engine::offers`]). An order that costs nothing gets a
-//!   button that places it. Every line is generated from the configuration: the page never
-//!   speaks of auto-renewal, which payment channels do not offer yet.
-//! - **`POST`** places the order ([`Engine::checkout`]) and sends the buyer on: to the order's
-//!   page, which shows the channel's QR code, or to the channel's page through a short page
-//!   whose script follows the link (a redirect after a form would have to pass the page's
-//!   `form-action`, which names this origin only).
+//!   button that places it. Every line is generated from the configuration.
+//! - **Auto-renewal.** A plan that costs something, of an account that does not renew the
+//!   product automatically yet, also gets a second form while a channel of the sale that
+//!   charges the currency signs mandates ([`Engine::mandate_channels`]): its disclosures above
+//!   its button say the period, the price of each period (without the coupon, which counts for
+//!   the first only), that it renews automatically through which channel, the first charge
+//!   (now) and the next (around the end of the first period), that a higher price needs consent,
+//!   how to cancel, and the refund sentence, with an unticked box to agree to auto-renewal.
+//!   A trial that needs auto-renewal (`trial_mandate`; `trial=<plan>` in the query, `plan` the
+//!   plan it converts to) has that form only: nothing is charged now, the first charge is
+//!   around the trial's end, and cancelling during the trial ends it.
+//! - **`POST`** places the order ([`Engine::checkout`]) or starts signing
+//!   ([`Engine::sign`], with `renew=<channel>`) and sends the buyer on: to the order's page,
+//!   which shows the channel's QR code, or to the channel's page through a short page whose
+//!   script follows the link (a redirect after a form would have to pass the page's
+//!   `form-action`, which names this origin only). Signing for a trial shows the channel's QR
+//!   code itself, with a link to the purchase page that asks the channel.
 //!
 //! The query and the form carry what is bought: `kind` (`plan`, `upgrade`, `seats`, `codes`),
-//! `plan`, `quantity`, `currency` and `coupon`.
+//! `plan`, `quantity`, `currency`, `coupon` and `trial`.
 
 use std::net::SocketAddr;
 
@@ -26,9 +37,11 @@ use axum::{
     response::Response,
 };
 use gono_server_core::{
-    coupons, db, entitlements,
+    coupons, db, entitlements, mandates,
     orders::{self, Order},
+    products::Plan,
     quotes::{self, Ask, Kind, Quote},
+    trials,
 };
 use gono_server_plugins::payment_types::Action;
 use serde::Deserialize;
@@ -40,6 +53,7 @@ use crate::{
     files::{Visitor, internal, not_found, view::encode_query, view::when},
     i18n::{Lang, Text, fill},
     payments::{self, Checkout, CheckoutError, Engine, Offer, Pay, Purchase},
+    renewals::{Sign, SignError, Signing},
     web::{self, Nav, page},
 };
 
@@ -56,6 +70,9 @@ pub struct Item {
     currency: String,
     #[serde(default)]
     coupon: String,
+    /// The trial (`trial_mandate`) that auto-renewal of `plan` starts.
+    #[serde(default)]
+    trial: String,
 }
 
 impl Item {
@@ -102,7 +119,13 @@ impl Item {
             ("quantity", self.quantity.clone()),
             ("currency", self.currency.clone()),
             ("coupon", self.coupon.clone()),
+            ("trial", self.trial.clone()),
         ]
+    }
+
+    /// The trial plan asked for, if any.
+    fn trial(&self) -> Option<&str> {
+        Some(self.trial.trim()).filter(|trial| !trial.is_empty())
     }
 }
 
@@ -119,6 +142,32 @@ pub struct PayForm {
     /// The box agreeing to the terms of sale.
     #[serde(default)]
     agree: String,
+    /// The channel to renew automatically through, instead of paying once.
+    #[serde(default)]
+    renew: String,
+    /// The box agreeing to auto-renewal.
+    #[serde(default)]
+    renew_agree: String,
+}
+
+/// The auto-renewal form of the page.
+#[derive(Debug, Clone)]
+pub struct RenewForm {
+    /// The channels that sign mandates, the first chosen.
+    pub channels: Vec<Choice>,
+    /// Its disclosures above its button.
+    pub disclosures: Vec<String>,
+    /// "Pay ¥98.00 and renew automatically", or the trial's.
+    pub button: String,
+}
+
+/// A QR code to sign a mandate with, for a trial.
+#[derive(Debug, Clone)]
+pub struct SignQr {
+    /// The QR code, as SVG.
+    pub svg: String,
+    /// The purchase page, which asks the channel.
+    pub check: String,
 }
 
 /// A way to pay on the page.
@@ -157,6 +206,10 @@ struct CheckoutPage {
     error: Option<String>,
     /// The quote stands: the form is shown.
     payable: bool,
+    /// Auto-renewal, while it is offered.
+    renew: Option<RenewForm>,
+    /// Signing for a trial: the channel's QR code.
+    signing: Option<SignQr>,
 }
 
 /// `account/pay_go.html`: on to the channel's page.
@@ -166,7 +219,9 @@ struct GoPage {
     chrome: web::Chrome,
     frame: AccountFrame,
     url: String,
-    order: String,
+    /// The page to come back to: the order's, or the purchase page.
+    back: String,
+    back_label: &'static str,
 }
 
 page!(CheckoutPage, GoPage);
@@ -208,6 +263,9 @@ pub async fn pay(
     if on_sale.sale.terms_url.is_some() && form.agree.is_empty() {
         return again(t.pay_err_agree.to_owned()).await;
     }
+    if !form.renew.is_empty() || item.trial().is_some() {
+        return sign(&state, &visitor, peer, &headers, &product, &form).await;
+    }
     let (Some(ask), Some(pay)) = (item.ask(&product), Pay::parse(&form.pay)) else {
         return again(t.pay_err_method.to_owned()).await;
     };
@@ -233,6 +291,97 @@ pub async fn pay(
     }
 }
 
+/// The `POST` that starts auto-renewal through `form.renew`.
+async fn sign(
+    state: &AppState,
+    visitor: &Visitor,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    product: &str,
+    form: &PayForm,
+) -> Response {
+    let t = visitor.t();
+    let item = &form.item;
+    let again = |error: String| render(state, visitor, headers, product, item, Some(error));
+    if form.renew_agree.is_empty() {
+        return again(t.pay_err_renew_agree.to_owned()).await;
+    }
+    let Some(ask) = item.ask(product).filter(|ask| ask.kind == Kind::Plan) else {
+        return again(t.pay_err_method.to_owned()).await;
+    };
+    if form.renew.is_empty() {
+        return again(t.pay_err_method.to_owned()).await;
+    }
+    let trial = item.trial();
+    let sign = Sign {
+        user_id: visitor.user.user_id,
+        product,
+        plan: ask.plan,
+        currency: ask.currency,
+        coupon: if trial.is_some() { None } else { ask.coupon },
+        channel: &form.renew,
+        method: None,
+        trial,
+        client: payments::client_of(headers),
+        ip: client_ip(peer.ip(), headers, &state.trusted_proxies),
+        openid: None,
+        lang: visitor.lang(),
+    };
+    match Engine::of(state).sign(&sign).await {
+        Ok(Ok(Signing {
+            order: Some(order),
+            action,
+            ..
+        })) => match action {
+            Action::Redirect(url) => go(state, visitor, &order, url),
+            Action::Qr(_) | Action::ClientCall(_) => order_page(&order, ""),
+        },
+        Ok(Ok(Signing {
+            mandate,
+            order: None,
+            action,
+        })) => {
+            let check = format!(
+                "{}/purchase/{product}?renewal={}",
+                super::ACCOUNT,
+                mandate.id
+            );
+            match action {
+                Action::Redirect(url) => go_to(state, visitor, url, check, t.renew_title),
+                Action::Qr(payload) => match crate::qr::svg(&payload) {
+                    Some(svg) => {
+                        render_signing(
+                            state,
+                            visitor,
+                            headers,
+                            product,
+                            item,
+                            SignQr { svg, check },
+                        )
+                        .await
+                    }
+                    None => again(t.pay_err_unavailable.to_owned()).await,
+                },
+                // A call of the mini program's: not in a browser.
+                Action::ClientCall(_) => again(t.pay_err_unavailable.to_owned()).await,
+            }
+        }
+        Ok(Err(err)) => again(sign_error(t, &err)).await,
+        Err(err) => internal(visitor, "start auto-renewal", &err),
+    }
+}
+
+/// What a failed start of auto-renewal says.
+pub(crate) fn sign_error(t: &Text, err: &SignError) -> String {
+    match err {
+        SignError::Checkout(err) => checkout_error(t, err),
+        SignError::Renewing => t.pay_err_renewing.to_owned(),
+        SignError::FreeFirst => t.pay_err_free_first.to_owned(),
+        SignError::NoTrial => t.pay_err_not_sold.to_owned(),
+        SignError::TrialUsed => t.err_trial_used.to_owned(),
+    }
+}
+
 /// To the order's page, with a notice.
 fn order_page(order: &Order, done: &str) -> Response {
     let mut path = format!("{}/orders/{}", super::ACCOUNT, order.id);
@@ -244,13 +393,26 @@ fn order_page(order: &Order, done: &str) -> Response {
 
 /// The page that sends the buyer on to `url`, the channel's page.
 pub(super) fn go(state: &AppState, visitor: &Visitor, order: &Order, url: String) -> Response {
+    let back = format!("{}/orders/{}", super::ACCOUNT, order.id);
+    go_to(state, visitor, url, back, visitor.t().order_pay_number)
+}
+
+/// The page that sends the buyer on to `url`, with a link `back` labelled `back_label`.
+fn go_to(
+    state: &AppState,
+    visitor: &Visitor,
+    url: String,
+    back: String,
+    back_label: &'static str,
+) -> Response {
     web::render(
         StatusCode::OK,
         &GoPage {
             chrome: visitor.chrome(Nav::Account),
             frame: AccountFrame::new(state, visitor, Tab::Products, None, None),
             url,
-            order: format!("{}/orders/{}", super::ACCOUNT, order.id),
+            back,
+            back_label,
         },
     )
 }
@@ -295,6 +457,30 @@ async fn render(
     item: &Item,
     error: Option<String>,
 ) -> Response {
+    render_with(state, visitor, headers, product, item, error, None).await
+}
+
+/// The checkout page of a trial whose signing shows `qr`.
+async fn render_signing(
+    state: &AppState,
+    visitor: &Visitor,
+    headers: &HeaderMap,
+    product: &str,
+    item: &Item,
+    qr: SignQr,
+) -> Response {
+    render_with(state, visitor, headers, product, item, None, Some(qr)).await
+}
+
+async fn render_with(
+    state: &AppState,
+    visitor: &Visitor,
+    headers: &HeaderMap,
+    product: &str,
+    item: &Item,
+    error: Option<String>,
+    signing: Option<SignQr>,
+) -> Response {
     let Some(on_sale) = super::purchase::on_sale(state, product) else {
         return not_found(visitor);
     };
@@ -323,7 +509,12 @@ async fn render(
         closed: None,
         error,
         payable: false,
+        renew: None,
+        signing,
     };
+    if let Some(trial) = item.trial() {
+        return render_trial(state, visitor, on_sale, item, trial, page, now).await;
+    }
     let Some(ask) = item.ask(product) else {
         page.error
             .get_or_insert_with(|| t.pay_err_not_sold.to_owned());
@@ -393,7 +584,182 @@ async fn render(
     }
     page.choices = choices(&offers);
     page.pay_label = fill(t.pay_button, &[&money(quote.amount, &quote.currency)]);
+    if quote.kind == Kind::Plan
+        && let (Some(plan), Some(until)) = (on_sale.product.plan(&quote.plan), until)
+    {
+        match renew_form(state, visitor, on_sale, plan, &quote.currency).await {
+            Ok(Some((channels, price, labels))) => {
+                let mut lines = vec![
+                    fill(
+                        t.pay_renew_first,
+                        &[&money(quote.amount, &quote.currency), &page.facts[0].1],
+                    ),
+                    fill(
+                        t.pay_renew_next,
+                        &[
+                            &money(price, &quote.currency),
+                            &super::products::plan_length(t, plan.length()),
+                            &when(lang, now, until).0,
+                            &labels,
+                        ],
+                    ),
+                    t.pay_renew_price.to_owned(),
+                    t.pay_renew_cancel.to_owned(),
+                ];
+                lines.push(refund_sentence(t, page.terms_url.is_some()).to_owned());
+                page.renew = Some(RenewForm {
+                    channels,
+                    disclosures: lines,
+                    button: fill(t.pay_renew_button, &[&money(quote.amount, &quote.currency)]),
+                });
+            }
+            Ok(None) => {}
+            Err(err) => return internal(visitor, "checkout", &err),
+        }
+    }
     web::render(StatusCode::OK, &page)
+}
+
+/// What auto-renewal of `plan` in `currency` offers the visitor: the channels that sign
+/// mandates, the price of each period and the channels' names in one phrase. `None` when it is
+/// not offered: no such channel, or the account renews the product automatically already.
+async fn renew_form(
+    state: &AppState,
+    visitor: &Visitor,
+    on_sale: super::purchase::OnSale<'_>,
+    plan: &Plan,
+    currency: &str,
+) -> Result<Option<(Vec<Choice>, i64, String)>, gono_server_core::Error> {
+    let engine = Engine::of(state);
+    let channels = engine.mandate_channels(on_sale.sale, currency).await;
+    if channels.is_empty() {
+        return Ok(None);
+    }
+    let user_id = visitor.user.user_id;
+    let product = on_sale.product.slug.as_str();
+    if mandates::current(&state.db, user_id, product)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let now = db::unix_now();
+    let Some(price) = mandates::renewal_price(
+        &state.db,
+        &state.products,
+        user_id,
+        product,
+        &plan.id,
+        currency,
+        now,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let lang = visitor.lang();
+    let t = visitor.t();
+    let mut choices = Vec::with_capacity(channels.len());
+    let mut labels: Vec<String> = Vec::new();
+    for (index, channel) in channels.iter().enumerate() {
+        let label = engine.channel_label(channel, lang).await;
+        if !labels.contains(&label) {
+            labels.push(label.clone());
+        }
+        choices.push(Choice {
+            value: channel.clone(),
+            label,
+            checked: index == 0,
+        });
+    }
+    let labels = match labels.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => {
+            let comma = if lang == Lang::Zh { "、" } else { ", " };
+            format!("{}{}{last}", rest.join(comma), t.buy_or)
+        }
+        None => String::new(),
+    };
+    Ok(Some((choices, price, labels)))
+}
+
+/// The checkout page of the trial `trial` that needs auto-renewal of `item.plan`.
+async fn render_trial(
+    state: &AppState,
+    visitor: &Visitor,
+    on_sale: super::purchase::OnSale<'_>,
+    item: &Item,
+    trial: &str,
+    mut page: CheckoutPage,
+    now: i64,
+) -> Response {
+    let t = visitor.t();
+    let lang = visitor.lang();
+    let Some((trial_plan, plan)) = trials::offered_with_mandate(on_sale.product)
+        .find(|(candidate, converts)| candidate.id == trial && converts.id == item.plan)
+    else {
+        page.error
+            .get_or_insert_with(|| t.pay_err_not_sold.to_owned());
+        return web::render(StatusCode::OK, &page);
+    };
+    match trials::used(&state.db, visitor.user.user_id, &on_sale.product.slug).await {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            page.error
+                .get_or_insert_with(|| t.err_trial_used.to_owned());
+            return web::render(StatusCode::OK, &page);
+        }
+        Err(err) => return internal(visitor, "checkout", &err),
+    }
+    page.title = t.buy_trial_title.to_owned();
+    page.facts = vec![(
+        t.order_what,
+        super::products::plan_name(t, lang, trial_plan),
+    )];
+    let ends = trial_plan.length().end(now);
+    match renew_form(state, visitor, on_sale, plan, &item.currency).await {
+        Ok(Some((channels, price, labels))) => {
+            page.renew = Some(RenewForm {
+                channels,
+                disclosures: vec![
+                    fill(
+                        t.pay_trial_renew_first,
+                        &[
+                            &super::products::plan_name(t, lang, trial_plan),
+                            &when(lang, now, ends).0,
+                        ],
+                    ),
+                    fill(
+                        t.pay_renew_next,
+                        &[
+                            &money(price, &item.currency),
+                            &super::products::plan_length(t, plan.length()),
+                            &when(lang, now, ends).0,
+                            &labels,
+                        ],
+                    ),
+                    t.pay_renew_price.to_owned(),
+                    t.pay_trial_renew_cancel.to_owned(),
+                    refund_sentence(t, page.terms_url.is_some()).to_owned(),
+                ],
+                button: t.buy_trial_renew_button.to_owned(),
+            });
+        }
+        Ok(None) => {
+            page.closed = Some(t.buy_not_open);
+        }
+        Err(err) => return internal(visitor, "checkout", &err),
+    }
+    web::render(StatusCode::OK, &page)
+}
+
+/// The refund sentence: the terms of sale say, or ask the seller.
+fn refund_sentence(t: &Text, terms: bool) -> &'static str {
+    if terms {
+        t.pay_refunds_terms
+    } else {
+        t.pay_refunds_ask
+    }
 }
 
 /// The ways to pay, the first chosen.
@@ -462,13 +828,6 @@ fn disclosures(
         _ => {}
     }
     lines.push(fill(t.pay_window, &[&(orders::PAY_SECS / 60).to_string()]));
-    lines.push(
-        if terms {
-            t.pay_refunds_terms
-        } else {
-            t.pay_refunds_ask
-        }
-        .to_owned(),
-    );
+    lines.push(refund_sentence(t, terms).to_owned());
     lines
 }

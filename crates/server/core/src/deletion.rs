@@ -3,12 +3,13 @@
 //!
 //! - **Blockers** ([`Blocker`]) refuse an account's own deletion until it deals with them; an
 //!   admin sees them and may still delete. None exist yet: later features add theirs here (a
-//!   signed automatic renewal, a payment under way).
+//!   payment under way).
 //! - **Endings** ([`Ending`]) are what goes with the account, for it to know: the time it paid
-//!   for, the offer prices it kept, codes it bought that nobody redeemed (they stay valid), and
-//!   the records of its sales, which stay anonymized for the books.
+//!   for, the offer prices it kept, codes it bought that nobody redeemed (they stay valid), its
+//!   auto-renewals (cancelled, at their channels too, [`crate::mandates`]), and the records of
+//!   its sales, which stay anonymized for the books.
 
-use crate::{codes, db::Pool, entitlements, error::Result, products::Products};
+use crate::{codes, db::Pool, entitlements, error::Result, mandates::State, products::Products};
 
 /// What refuses an account's own deletion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +49,13 @@ pub enum Ending {
         /// How many.
         count: i64,
     },
+    /// An auto-renewal of a product: it is cancelled, at its channel too.
+    AutoRenewal {
+        /// The product.
+        product: String,
+        /// The payment channel.
+        channel: String,
+    },
     /// Its orders: kept for the books without the account for this many years, then deleted.
     Records {
         /// How many.
@@ -64,6 +72,7 @@ impl Ending {
             Self::Subscription { .. } => "subscription",
             Self::KeptPrices { .. } => "kept_prices",
             Self::UnredeemedCodes { .. } => "unredeemed_codes",
+            Self::AutoRenewal { .. } => "auto_renewal",
             Self::Records { .. } => "records",
         }
     }
@@ -112,6 +121,16 @@ pub async fn review(
             .await?
             .into_iter()
             .map(|(product, count)| Ending::UnredeemedCodes { product, count }),
+    );
+    endings.extend(
+        crate::mandates::of_user(pool, user_id)
+            .await?
+            .into_iter()
+            .filter(|mandate| matches!(mandate.state, State::Active | State::AwaitingConsent))
+            .map(|mandate| Ending::AutoRenewal {
+                product: mandate.product,
+                channel: mandate.channel,
+            }),
     );
     let orders: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE user_id = ? AND status <> 'pending'")

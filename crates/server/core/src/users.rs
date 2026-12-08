@@ -430,6 +430,7 @@ pub async fn delete(
         .bind(user.id)
         .execute(&mut *tx)
         .await?;
+    crate::mandates::end_all_in(&mut tx, user.id, db::unix_now()).await?;
     crate::orders::anonymize_in(&mut tx, user.id).await?;
     events::queue_all_in(&mut tx, user.id, &Event::AccountDeleted, db::unix_now()).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")

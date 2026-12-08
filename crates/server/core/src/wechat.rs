@@ -143,6 +143,8 @@ pub struct Account {
 /// ends unless it is used.
 #[derive(Debug)]
 pub struct NewSession {
+    /// Its row id.
+    pub id: i64,
     /// The bearer token.
     pub token: SecretString,
     /// When it ends, UNIX seconds.
@@ -316,7 +318,46 @@ async fn open_session(tx: &mut db::Tx, identity_id: i64, now: i64) -> Result<New
     .bind(expires_at)
     .execute(&mut **tx)
     .await?;
-    Ok(NewSession { token, expires_at })
+    Ok(NewSession {
+        id,
+        token,
+        expires_at,
+    })
+}
+
+/// The signature of `data` with a mini program's session key: HMAC-SHA256, as WeChat's
+/// virtual payment wants it (`signature`).
+pub fn sign_with_session_key(session_key: &[u8], data: &[u8]) -> Vec<u8> {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, session_key);
+    ring::hmac::sign(&key, data).as_ref().to_vec()
+}
+
+/// Keeps `sealed`, the session key WeChat gave the sign-in that opened session `session_id`,
+/// sealed with the server's key ([`crate::sealing::Purpose::WeChatSessionKey`]): payment plugins
+/// with `wechat = true` sign with it (the mini program's virtual payment). It goes with its
+/// session.
+pub async fn keep_session_key(pool: &Pool, session_id: i64, sealed: &[u8]) -> Result<()> {
+    sqlx::query("UPDATE mp_sessions SET session_key = ? WHERE id = ?")
+        .bind(sealed)
+        .bind(session_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The sealed session key of the latest live session of account `user_id` that has one, with
+/// the session's id.
+pub async fn session_key(pool: &Pool, user_id: i64, now: i64) -> Result<Option<(i64, Vec<u8>)>> {
+    Ok(sqlx::query_as(
+        "SELECT s.id, s.session_key FROM mp_sessions s \
+         JOIN external_identities i ON i.id = s.identity_id \
+         WHERE i.user_id = ? AND s.session_key IS NOT NULL AND s.expires_at > ? \
+         ORDER BY s.last_seen_at DESC, s.id DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(now)
+    .fetch_optional(pool)
+    .await?)
 }
 
 /// Outcome of [`sign_in`].

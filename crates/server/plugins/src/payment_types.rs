@@ -63,6 +63,9 @@ pub struct Order {
     pub expires: Timestamp,
     #[cfg_attr(feature = "runtime", component(name = "channel-ref"))]
     pub channel_ref: Option<String>,
+    /// The channel's id of the mandate that pays it, for a period `mandate-charge` charges.
+    #[serde(default)]
+    pub mandate: Option<String>,
 }
 
 /// Who pays, and where.
@@ -274,7 +277,7 @@ pub struct ReceiptRequest {
     pub client: Client,
 }
 
-/// An auto-renewal of the engine (provisional until the mandates stream).
+/// An auto-renewal of the engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(

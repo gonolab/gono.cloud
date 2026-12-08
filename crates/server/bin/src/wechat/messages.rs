@@ -192,6 +192,12 @@ impl HttpMessages {
         Ok(answer)
     }
 
+    /// The access token as it stands, for the `wechat` import of payment plugins
+    /// ([`super::pay`]): the one kept, or a new one.
+    pub(crate) async fn current_token(&self) -> Result<SecretString, SendError> {
+        self.access_token(false).await
+    }
+
     /// The access token: the one kept, unless it is about to end or `stale`, else a new one
     /// from `stable_token`.
     async fn access_token(&self, stale: bool) -> Result<SecretString, SendError> {

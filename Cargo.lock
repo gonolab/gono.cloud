@@ -1760,6 +1760,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gono-plugin-example-store"
+version = "3.3.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gono-plugin-sdk"
 version = "3.3.0"
 dependencies = [
@@ -1956,6 +1965,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "gono-server-core",
+ "md-5",
  "reqwest",
  "ring",
  "rustls",

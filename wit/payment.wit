@@ -41,6 +41,9 @@ interface payment-types {
         expires: timestamp,
         /// The channel's id of the payment, once known.
         channel-ref: option<string>,
+        /// The channel's id of the mandate that pays it: a period that `mandate-charge`
+        /// charges.
+        mandate: option<string>,
     }
 
     /// The buyer, as far as the channel needs to know.
@@ -168,7 +171,8 @@ interface payment-types {
         client: client,
     }
 
-    /// An auto-renewal (委托代扣).
+    /// An auto-renewal (委托代扣): the channel charges `price` each period on the engine's
+    /// request, until either side cancels it.
     record mandate {
         id: s64,
         /// The number the channel sees, unique; ASCII letters and digits, at most 32.
@@ -243,13 +247,25 @@ interface receipts {
 /// Auto-renewal (委托代扣), if `channel.supports` says `mandates`. Without it: the channel
 /// offers none.
 interface mandates {
-    use payment-types.{action, error, mandate, order, payer, report};
+    use types.{timestamp};
+    use payment-types.{action, error, mandate, mandate-report, order, payer, report};
 
-    /// Starts signing `mandate`; with `first`, its first period is paid at once.
+    /// Starts signing `mandate`; with `first`, its first period is paid at once (signing
+    /// while paying). The channel reports the signature by notification or `mandate-query`.
     mandate-create: func(mandate: mandate, first: option<order>, return-url: string, payer: payer) -> result<action, error>;
 
-    /// Charges a signed mandate for `order`, the next period.
+    /// Tells the buyer of the coming charge of `order`, where the channel needs a notice
+    /// before each charge (WeChat Pay's 预扣费通知); the engine asks a few days before the
+    /// time paid ends. Returns when the charge may be made at the earliest; none: at once.
+    mandate-notice: func(mandate: mandate, order: order) -> result<option<timestamp>, error>;
+
+    /// Charges a signed mandate for `order`, the next period. A channel that accepts the
+    /// charge and reports its result later answers `pending`.
     mandate-charge: func(mandate: mandate, order: order) -> result<report, error>;
+
+    /// Asks the channel where `mandate` stands: signed, cancelled, or none while the buyer
+    /// has not signed yet.
+    mandate-query: func(mandate: mandate) -> result<option<mandate-report>, error>;
 
     /// Cancels a signed mandate at the channel.
     mandate-cancel: func(mandate: mandate) -> result<_, error>;
