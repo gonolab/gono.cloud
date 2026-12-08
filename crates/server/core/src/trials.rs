@@ -1,9 +1,11 @@
 //! Free trials: a plan with `trial = true` costs nothing and is given once per account and
 //! product (`trials_used`), as a grant with `source = trial`. A trial that needs a signed
-//! auto-renewal first (`trial_mandate = true`) is not offered until automatic renewal exists;
-//! `gono-cloud config check` says so. The reminder mailed before a subscription ends tells of a
-//! trial's end too ([`crate::sales::due_reminders`]). The product's plugin is asked whether the
-//! account may have it (`may-buy`, free and without a channel) and may adjust its grant.
+//! auto-renewal first (`trial_mandate = true`, D36) starts when the buyer signed a mandate for
+//! the plan it converts to (`converts_to`, [`crate::mandates`]): its grant's reference is the
+//! mandate's number, its end is the mandate's first charge, and cancelling the mandate ends it.
+//! The reminder mailed before a subscription ends tells of a trial's end too
+//! ([`crate::sales::due_reminders`]). The product's plugin is asked whether the account may have
+//! it (`may-buy`, free and without a channel) and may adjust its grant.
 
 use std::net::IpAddr;
 
@@ -44,6 +46,15 @@ pub fn offered(product: &Product) -> impl Iterator<Item = &Plan> {
         .plans
         .iter()
         .filter(|plan| plan.trial && !plan.trial_mandate)
+}
+
+/// The trials of `product` that need a signed auto-renewal, with the plan each converts to.
+pub fn offered_with_mandate(product: &Product) -> impl Iterator<Item = (&Plan, &Plan)> {
+    product
+        .plans
+        .iter()
+        .filter(|plan| plan.trial && plan.trial_mandate)
+        .filter_map(|plan| Some((plan, product.plan(plan.converts_to.as_deref()?)?)))
 }
 
 /// The trial of `product` that `user_id` had, if any: its plan and when it started.
@@ -88,8 +99,61 @@ pub async fn start(
     if let Err(refusal) = hooks::may_buy(products, product, &purchase).await? {
         return Ok(Err(Refusal::Plugin(refusal)));
     }
+    give(
+        pool, products, user_id, config, plan, "", actor, client_ip, now,
+    )
+    .await
+}
+
+/// Starts the trial `plan` of `product` that signing mandate `number` asked for, as
+/// [`start`] does; the product's plugin was asked when the mandate was made.
+pub async fn start_signed(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+    plan: &str,
+    number: &str,
+    now: i64,
+) -> Result<std::result::Result<Entitlement, Refusal>> {
+    let Some(config) = products.find(product) else {
+        return Ok(Err(Refusal::NoTrial));
+    };
+    let Some((plan, _)) = offered_with_mandate(config).find(|(candidate, _)| candidate.id == plan)
+    else {
+        return Ok(Err(Refusal::NoTrial));
+    };
+    give(
+        pool,
+        products,
+        user_id,
+        config,
+        plan,
+        number,
+        Actor::Server,
+        None,
+        now,
+    )
+    .await
+}
+
+/// Grants trial `plan` of `config` to `user_id` once, with reference `source_ref`.
+#[allow(clippy::too_many_arguments)]
+async fn give(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    config: &Product,
+    plan: &Plan,
+    source_ref: &str,
+    actor: Actor,
+    client_ip: Option<IpAddr>,
+    now: i64,
+) -> Result<std::result::Result<Entitlement, Refusal>> {
+    let product = config.slug.as_str();
     let new = NewGrant {
         client_ip,
+        source_ref,
         ..NewGrant::of(config, plan, Source::Trial, actor)
     };
     // The product's plugin adjusts the grant before the transaction.

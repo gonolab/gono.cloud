@@ -41,6 +41,9 @@ pub enum Purpose {
     Totp,
     /// The secret of an S3 access key; the id is the key's app password id.
     S3Secret,
+    /// The session key WeChat gave a mini program's sign-in; the id is the session's
+    /// (`mp_sessions`).
+    WeChatSessionKey,
 }
 
 impl Purpose {
@@ -49,6 +52,7 @@ impl Purpose {
         match self {
             Self::Totp => b"gono-cloud totp v1",
             Self::S3Secret => b"gono-cloud s3 secret v1",
+            Self::WeChatSessionKey => b"gono-cloud wechat session key v1",
         }
     }
 

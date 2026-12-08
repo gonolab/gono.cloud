@@ -100,6 +100,38 @@ pub enum Event {
         /// When it ended.
         paid_until: i64,
     },
+    /// The account signed a mandate: the product renews automatically.
+    #[serde(rename = "mandate.created")]
+    MandateCreated {
+        /// The mandate's id.
+        mandate: i64,
+        /// Its payment channel.
+        channel: String,
+        /// The plan each period buys.
+        plan: String,
+    },
+    /// A signed mandate was cancelled or ended: the product no longer renews.
+    #[serde(rename = "mandate.cancelled")]
+    MandateCancelled {
+        /// The mandate's id.
+        mandate: i64,
+        /// Its payment channel.
+        channel: String,
+        /// The plan each period bought.
+        plan: String,
+    },
+    /// Charging a period of a mandate failed; it is tried again, or the mandate ends.
+    #[serde(rename = "mandate.charge_failed")]
+    MandateChargeFailed {
+        /// The mandate's id.
+        mandate: i64,
+        /// Its payment channel.
+        channel: String,
+        /// The plan the period buys.
+        plan: String,
+        /// The channel's reason.
+        reason: String,
+    },
     /// A device of the product was registered to the account.
     #[serde(rename = "device.registered")]
     DeviceRegistered {
@@ -129,6 +161,9 @@ impl Event {
             Self::EntitlementGranted { .. } => "entitlement.granted",
             Self::EntitlementEnding { .. } => "entitlement.ending",
             Self::EntitlementLapsed { .. } => "entitlement.lapsed",
+            Self::MandateCreated { .. } => "mandate.created",
+            Self::MandateCancelled { .. } => "mandate.cancelled",
+            Self::MandateChargeFailed { .. } => "mandate.charge_failed",
             Self::DeviceRegistered { .. } => "device.registered",
             Self::DeviceRemoved { .. } => "device.removed",
             Self::AccountDeleting => "account.deleting",

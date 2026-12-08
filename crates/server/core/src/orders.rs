@@ -172,6 +172,8 @@ pub struct Order {
     pub next_check_at: Option<i64>,
     /// How often the watcher asked the channel.
     pub checks: i64,
+    /// The mandate (auto-renewal) whose period it pays, if any ([`crate::mandates`]).
+    pub mandate_id: Option<i64>,
 }
 
 impl Order {
@@ -218,7 +220,7 @@ pub struct NewOrder<'a> {
 
 const COLUMNS: &str = "id, number, user_id, product, kind, plan, quantity, channel, channel_ref, \
      amount, list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, \
-     created_at, updated_at, expires_at, pay_method, pay_qr, next_check_at, checks";
+     created_at, updated_at, expires_at, pay_method, pay_qr, next_check_at, checks, mandate_id";
 
 #[derive(FromRow)]
 struct OrderRow {
@@ -248,6 +250,7 @@ struct OrderRow {
     pay_qr: Option<db::Text>,
     next_check_at: Option<i64>,
     checks: i64,
+    mandate_id: Option<i64>,
 }
 
 impl TryFrom<OrderRow> for Order {
@@ -290,6 +293,7 @@ impl TryFrom<OrderRow> for Order {
             pay_qr: row.pay_qr.map(|text| text.0),
             next_check_at: row.next_check_at,
             checks: row.checks,
+            mandate_id: row.mandate_id,
         })
     }
 }
@@ -384,7 +388,7 @@ pub async fn create_checked(
 }
 
 /// Inserts a pending order of `quote` for `user_id` inside `tx`, holding its coupon's use.
-async fn insert_in(
+pub(crate) async fn insert_in(
     tx: &mut Tx,
     user_id: i64,
     quote: &Quote,
@@ -428,6 +432,7 @@ async fn insert_in(
         pay_qr: None,
         next_check_at: (!free).then_some(now + FIRST_CHECK_SECS),
         checks: 0,
+        mandate_id: None,
     };
     sqlx::query(
         "INSERT INTO orders (id, number, user_id, product, kind, plan, quantity, channel, \
@@ -954,12 +959,18 @@ pub async fn latest(
     rows.into_iter().map(Order::try_from).collect()
 }
 
-/// Anonymizes the orders, refunds and coupon uses of account `user_id`, which is deleted in
-/// `tx`: one random negative number, the same in each, replaces the account. Amounts, times
-/// and the channels' transaction ids stay.
+/// Anonymizes the orders, refunds, coupon uses, mandates and store receipts of account
+/// `user_id`, which is deleted in `tx`: one random negative number, the same in each, replaces
+/// the account. Amounts, times and the channels' transaction ids stay.
 pub(crate) async fn anonymize_in(tx: &mut Tx, user_id: i64) -> Result<()> {
     let anonymous = -rand::rng().random_range(1..i64::MAX);
-    for table in ["orders", "refunds", "coupon_uses"] {
+    for table in [
+        "orders",
+        "refunds",
+        "coupon_uses",
+        "payment_mandates",
+        "payment_receipts",
+    ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {table} SET user_id = ? WHERE user_id = ?"
         )))
@@ -972,8 +983,8 @@ pub(crate) async fn anonymize_in(tx: &mut Tx, user_id: i64) -> Result<()> {
 }
 
 /// Deletes the orders of deleted accounts, with their refunds (those of payment channels too)
-/// and coupon uses, whose last
-/// change is `retention_years` before `now` or earlier. Returns how many orders there were.
+/// and coupon uses, whose last change is `retention_years` before `now` or earlier, and their
+/// mandates and store receipts as old. Returns how many orders there were.
 pub async fn purge(pool: &Pool, retention_years: u32, now: i64) -> Result<u64> {
     let cutoff = now.saturating_sub(i64::from(retention_years).saturating_mul(YEAR_SECS));
     let gone = "updated_at <= ? AND (user_id < 0 \
@@ -987,6 +998,21 @@ pub async fn purge(pool: &Pool, retention_years: u32, now: i64) -> Result<u64> {
         .execute(&mut *tx)
         .await?;
     }
+    sqlx::query(
+        "DELETE FROM payment_receipts WHERE updated_at <= ? AND (user_id < 0 \
+         OR NOT EXISTS (SELECT 1 FROM users WHERE users.id = payment_receipts.user_id))",
+    )
+    .bind(cutoff)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM payment_mandates WHERE updated_at <= ? AND state IN ('cancelled', 'ended') \
+         AND cancel_at IS NULL AND (user_id < 0 \
+         OR NOT EXISTS (SELECT 1 FROM users WHERE users.id = payment_mandates.user_id))",
+    )
+    .bind(cutoff)
+    .execute(&mut *tx)
+    .await?;
     let purged = sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM orders WHERE {gone}"
     )))

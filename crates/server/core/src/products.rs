@@ -537,10 +537,14 @@ impl Products {
             })
             .collect();
         for product in &self.list {
-            for plan in product.plans.iter().filter(|plan| plan.trial_mandate) {
+            for plan in product
+                .plans
+                .iter()
+                .filter(|plan| plan.trial_mandate && plan.converts_to.is_none())
+            {
                 warnings.push(format!(
                     "[products.{}.plans.{}]: a trial that needs a signed auto-renewal is not \
-                     offered until automatic renewal exists",
+                     offered without converts_to, the plan it renews as",
                     product.slug, plan.id
                 ));
             }
