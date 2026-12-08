@@ -567,6 +567,8 @@ pub enum Fulfilment {
         entitlement: Option<Box<Entitlement>>,
         /// Paying it kept its price for the account and the plan.
         locked: bool,
+        /// What an upgrade did to the account's auto-renewal of a lower plan (D50).
+        mandate: Option<crate::mandates::Followed>,
     },
     /// The order is paid now, but its account was deleted while the payment was under way:
     /// nothing was given, and the payment is to be refunded.
@@ -822,6 +824,20 @@ pub async fn fulfil(
         }
     };
     let locked = order.offer && sales::lock_in(&mut tx, &order, now).await?;
+    // A mandate of a lower plan follows the upgrade, at the price kept just now (D50).
+    let mandate = match (order.kind, &entitlement) {
+        (Kind::Upgrade, Some(entitlement)) => {
+            crate::mandates::follow_upgrade_in(
+                &mut tx,
+                products,
+                &order,
+                entitlement.paid_until,
+                now,
+            )
+            .await?
+        }
+        _ => None,
+    };
     events::queue_in(
         &mut tx,
         order.user_id,
@@ -842,6 +858,7 @@ pub async fn fulfil(
         order,
         entitlement: entitlement.map(Box::new),
         locked,
+        mandate,
     })
 }
 

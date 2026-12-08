@@ -477,6 +477,10 @@ async fn take_back_in(
             if order.seats > 0 {
                 restore_renewed_seats_in(tx, order, now).await?;
             }
+            // A mandate that followed the upgrade renews the lower plan again (D50).
+            if order.kind == Kind::Upgrade {
+                crate::mandates::move_back_in(tx, order.id, now).await?;
+            }
             Ok(Ok(secs))
         }
         Kind::Seats => {

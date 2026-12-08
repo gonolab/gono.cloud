@@ -45,7 +45,7 @@ use gono_server_core::{
     db::Pool,
     hooks,
     mandates::{
-        self, EndReason, Mandate, NewMandate, Pays, Placed, PlacedBill, Signed,
+        self, EndReason, Followed, Mandate, NewMandate, Pays, Placed, PlacedBill, Signed,
         State as MandateState,
     },
     orders::{self, Kind, NewOrder, Order, Status},
@@ -978,6 +978,65 @@ impl Engine {
         Ok(())
     }
 
+    /// Tells the account (an organization's payer) that a paid upgrade moved its auto-renewal
+    /// to the higher plan (D50): a mail, and the mini program's message of a price to accept
+    /// when the new plan's is higher; an end ([`Followed::Ended`]) as any end. Failures are
+    /// logged.
+    pub(crate) async fn tell_followed(&self, followed: &Followed) {
+        let mandate = followed.mandate();
+        tracing::info!(
+            mandate = mandate.id,
+            from = followed.from(),
+            plan = %mandate.plan,
+            "a mandate followed an upgrade"
+        );
+        if let Followed::Ended { mandate, .. } = followed {
+            self.tell_ended(mandate).await;
+            return;
+        }
+        let now = db::unix_now();
+        if let Some((mailer, to, parts)) = self.renewal_mail(mandate, now).await {
+            let name = |lang: Lang, id: &str| {
+                self.products.plan(&mandate.product, id).map_or_else(
+                    || id.to_owned(),
+                    |(_, plan)| crate::files::account::products::plan_name(lang.t(), lang, plan),
+                )
+            };
+            let price = money(mandate.price, &mandate.currency);
+            let new_price = mandate
+                .new_price
+                .map(|price| money(price, &mandate.currency));
+            let message = parts.renewal().upgraded(
+                |lang| (name(lang, followed.from()), name(lang, &mandate.plan)),
+                &price,
+                new_price.as_deref(),
+            );
+            mail::send_later(&mailer, to, message, "a mandate that followed an upgrade");
+        }
+        if let Some(new_price) = mandate.new_price {
+            let until = mandates::paid_until(
+                &self.db,
+                &self.products,
+                mandate.user_id,
+                &mandate.product,
+                now,
+            )
+            .await
+            .unwrap_or(now);
+            self.tell_mini_program(
+                mandate,
+                Message::RenewalPrice,
+                serde_json::json!({
+                    "amount": mandate.price,
+                    "new_amount": new_price,
+                    "until": until,
+                }),
+                now,
+            )
+            .await;
+        }
+    }
+
     /// Tells the account of `mandate` that it ended, for the reasons [`end_is_told`]: a mail,
     /// if a mailer is set, and the mini program's message. Failures are logged.
     pub(crate) async fn tell_ended(&self, mandate: &Mandate) {
@@ -1101,6 +1160,10 @@ impl Engine {
         )
         .await
         .ok()?;
+        let organization = organizations::of_holder(&self.db, mandate.user_id)
+            .await
+            .ok()?
+            .is_some();
         Some((
             mailer,
             to,
@@ -1109,6 +1172,7 @@ impl Engine {
                 username,
                 product,
                 paid_until,
+                organization,
             },
         ))
     }
@@ -1179,6 +1243,8 @@ struct MailParts {
     username: String,
     product: Product,
     paid_until: i64,
+    /// The mandate is an organization's.
+    organization: bool,
 }
 
 impl MailParts {
@@ -1189,6 +1255,7 @@ impl MailParts {
             product: &self.product,
             paid_until: self.paid_until,
             utc_offset: self.product.sale.as_ref().map_or(0, |sale| sale.utc_offset),
+            organization: self.organization,
         }
     }
 }

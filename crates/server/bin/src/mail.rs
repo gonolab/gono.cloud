@@ -522,13 +522,15 @@ pub fn seat_ended(
 
 /// What the mails of an auto-renewal of `username` to `product` share: the account, the
 /// product, the end of the time paid (in `utc_offset`, seconds east of UTC) and the link to
-/// the product's purchase page, where auto-renewal is managed.
+/// the product's purchase page, where auto-renewal is managed (the Organization tab for an
+/// `organization`'s, whose payer `username` is).
 pub struct Renewal<'a> {
     pub base_url: &'a Url,
     pub username: &'a str,
     pub product: &'a gono_server_core::products::Product,
     pub paid_until: i64,
     pub utc_offset: i64,
+    pub organization: bool,
 }
 
 impl Renewal<'_> {
@@ -541,11 +543,12 @@ impl Renewal<'_> {
         rest: impl Fn(Lang, &str, &str) -> Vec<String>,
     ) -> Composed {
         let origin = origin(self.base_url);
-        let link = format!(
-            "{}/account/purchase/{}",
-            self.base_url.as_str().trim_end_matches('/'),
-            self.product.slug
-        );
+        let base = self.base_url.as_str().trim_end_matches('/');
+        let link = if self.organization {
+            format!("{base}/account/organization")
+        } else {
+            format!("{base}/account/purchase/{}", self.product.slug)
+        };
         let part = |lang: Lang| {
             let t = lang.t();
             let name = self.product.name(lang == Lang::Zh);
@@ -594,6 +597,43 @@ impl Renewal<'_> {
                 ]
             },
         )
+    }
+
+    /// The notice that an upgrade moved auto-renewal to the higher plan (D50): `plans` names
+    /// the plan before and the new one in each language, `price` is what a period of the new
+    /// plan is charged; with `new_price` that is higher than the consented `price`, and nothing
+    /// is charged until the account accepts it (D28).
+    pub fn upgraded(
+        &self,
+        plans: impl Fn(Lang) -> (String, String),
+        price: &str,
+        new_price: Option<&str>,
+    ) -> Composed {
+        match new_price {
+            None => self.compose(
+                |t| t.mail_plan_moved_subject,
+                |t| t.mail_plan_moved_text,
+                |lang, _, link| {
+                    let (from, to) = plans(lang);
+                    vec![from, to, price.to_owned(), link.to_owned()]
+                },
+            ),
+            Some(new_price) => self.compose(
+                |t| t.mail_plan_consent_subject,
+                |t| t.mail_plan_consent_text,
+                |lang, end, link| {
+                    let (from, to) = plans(lang);
+                    vec![
+                        from,
+                        to,
+                        price.to_owned(),
+                        new_price.to_owned(),
+                        link.to_owned(),
+                        end.to_owned(),
+                    ]
+                },
+            ),
+        }
     }
 
     /// The notice that a renewal charge failed, for `reason` (the channel's), and is tried

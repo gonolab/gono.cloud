@@ -469,12 +469,17 @@ impl Janitor {
                 (&reminders.mailer, &due.email, product)
             {
                 let utc_offset = product.sale.as_ref().map_or(0, |sale| sale.utc_offset);
+                let organization = matches!(
+                    organizations::of_holder(&self.db, due.user_id).await,
+                    Ok(Some(_))
+                );
                 let renewal = mail::Renewal {
                     base_url: &reminders.base_url,
                     username: &due.username,
                     product,
                     paid_until: due.paid_until,
                     utc_offset,
+                    organization,
                 };
                 let renewing = match crate::renewals::reminder(
                     &self.db,

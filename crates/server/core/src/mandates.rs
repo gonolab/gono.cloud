@@ -44,6 +44,13 @@
 //!   ([`renewal_price`]); more seats are a higher price, which needs consent. Handing the
 //!   organization to another payer ends its mandates ([`EndReason::PayerChanged`]); dissolving it
 //!   deletes the holder, which cancels them.
+//! - **Upgrades** (D50, [`follow_upgrade_in`]): when an upgrade order of the product is paid
+//!   while a mandate renews a plan of a lower tier (both perpetual, or neither), the mandate
+//!   renews the upgrade's plan from then on. At what the account pays for it now, if that is
+//!   not above the consented price (which becomes it); above, it waits for the account's
+//!   consent to that price ([`State::AwaitingConsent`], D28) and ends with the time paid without
+//!   it; a plan not sold in the mandate's currency ends it. The plan and price before are kept:
+//!   a full refund of the upgrade moves the mandate back to them ([`move_back_in`]).
 
 use std::net::IpAddr;
 
@@ -1430,6 +1437,276 @@ pub(crate) async fn renewal_price_in(
     let (_, seats) =
         renewal_seats_in(conn, products, user_id, product, plan, currency, now).await?;
     Ok(Some(quote.amount + seats))
+}
+
+/// What a paid upgrade did to the auto-renewal of its product (D50, [`follow_upgrade_in`]).
+/// `from` is the plan the mandate renewed before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Followed {
+    /// The mandate renews the upgrade's plan now, at its `price`: what the account pays for the
+    /// plan now, which is not above the price it consented to (a mandate not signed yet keeps
+    /// its price, checked at the renewal as always).
+    Moved {
+        /// The mandate afterwards.
+        mandate: Box<Mandate>,
+        /// The plan it renewed before.
+        from: String,
+    },
+    /// The mandate renews the upgrade's plan, whose price is above the consented one: it waits
+    /// for the account's consent to `new_price` ([`State::AwaitingConsent`], D28), until the
+    /// end of the time paid.
+    Consent {
+        /// The mandate afterwards.
+        mandate: Box<Mandate>,
+        /// The plan it renewed before.
+        from: String,
+    },
+    /// The upgrade's plan is not sold in the mandate's currency: the mandate ended
+    /// ([`EndReason::NotSold`]).
+    Ended {
+        /// The mandate afterwards.
+        mandate: Box<Mandate>,
+        /// The plan it renewed before.
+        from: String,
+    },
+}
+
+impl Followed {
+    /// The mandate afterwards.
+    pub fn mandate(&self) -> &Mandate {
+        match self {
+            Self::Moved { mandate, .. }
+            | Self::Consent { mandate, .. }
+            | Self::Ended { mandate, .. } => mandate,
+        }
+    }
+
+    /// The plan the mandate renewed before.
+    pub fn from(&self) -> &str {
+        match self {
+            Self::Moved { from, .. } | Self::Consent { from, .. } | Self::Ended { from, .. } => {
+                from
+            }
+        }
+    }
+}
+
+/// Moves the live mandate of the product of upgrade `order`, paid in `tx`, to the upgrade's
+/// plan (D50), if it renews a plan of a lower tier: both perpetual, or neither. `paid_until`
+/// is the end of the time paid after the upgrade. A renewal order of the lower plan that waits
+/// for its charge is closed, and the renewal job looks at the mandate again; the plan and price
+/// before are kept for [`move_back_in`]. Written to the audit log as `mandate.plan_changed`.
+pub(crate) async fn follow_upgrade_in(
+    tx: &mut Tx,
+    products: &Products,
+    order: &orders::Order,
+    paid_until: i64,
+    now: i64,
+) -> Result<Option<Followed>> {
+    if order.kind != Kind::Upgrade {
+        return Ok(None);
+    }
+    let Some((product, higher)) = products.plan(&order.product, &order.plan) else {
+        return Ok(None);
+    };
+    let id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM payment_mandates WHERE user_id = ? AND product = ? AND kind = 'plan' \
+         AND state IN ('pending', 'active', 'awaiting_consent') ORDER BY id DESC LIMIT 1",
+    )
+    .bind(order.user_id)
+    .bind(&order.product)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(mandate) = (match id {
+        Some(id) => get_in(tx, id).await?,
+        None => None,
+    }) else {
+        return Ok(None);
+    };
+    let rank = |tier: &str| product.tier(tier).map_or(0, |tier| tier.rank);
+    let lower = match product.plan(&mandate.plan) {
+        Some(lower) => lower,
+        None => return Ok(None),
+    };
+    if lower.id == higher.id
+        || lower.is_perpetual() != higher.is_perpetual()
+        || rank(&lower.tier) >= rank(&higher.tier)
+    {
+        return Ok(None);
+    }
+    if let Some(renewal) = mandate.renewal_order_id {
+        sqlx::query(
+            "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(now)
+        .bind(renewal)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let from = mandate.plan.clone();
+    let price = renewal_price_in(
+        tx,
+        products,
+        mandate.user_id,
+        &mandate.product,
+        &higher.id,
+        &mandate.currency,
+        now,
+    )
+    .await?;
+    let Some(price) = price else {
+        end_in(
+            tx,
+            None,
+            &mandate,
+            EndReason::NotSold,
+            Actor::Server,
+            None,
+            now,
+        )
+        .await?;
+        let mandate = get_in(tx, mandate.id)
+            .await?
+            .ok_or(Error::InvalidOrder("the mandate went away"))?;
+        return Ok(Some(Followed::Ended {
+            mandate: Box::new(mandate),
+            from,
+        }));
+    };
+    // Not signed yet: it cannot wait for consent; the renewal checks its price as always.
+    let (state, consented, new_price, next_at) = match mandate.state {
+        State::Pending => (
+            State::Pending,
+            price.min(mandate.price),
+            None,
+            mandate.next_at,
+        ),
+        _ if price <= mandate.price => (State::Active, price, None, Some(now)),
+        _ => (
+            State::AwaitingConsent,
+            mandate.price,
+            Some(price),
+            Some(paid_until.max(now)),
+        ),
+    };
+    sqlx::query(
+        "UPDATE payment_mandates SET plan = ?, price = ?, new_price = ?, state = ?, \
+         renewal_order_id = NULL, failures = 0, next_at = ?, updated_at = ?, \
+         upgrade_order_id = ?, plan_before = ?, price_before = ? WHERE id = ?",
+    )
+    .bind(&higher.id)
+    .bind(consented)
+    .bind(new_price)
+    .bind(state.as_str())
+    .bind(next_at)
+    .bind(now)
+    .bind(order.id)
+    .bind(&mandate.plan)
+    .bind(mandate.price)
+    .bind(mandate.id)
+    .execute(&mut **tx)
+    .await?;
+    if mandate.user_id > 0 {
+        audit::record_in(
+            tx,
+            &Record::new(mandate.user_id, "mandate.plan_changed", Actor::Server).details(
+                serde_json::json!({
+                    "mandate": mandate.id,
+                    "product": mandate.product,
+                    "plan": higher.id,
+                    "before": mandate.plan,
+                    "price": consented,
+                    "price_before": mandate.price,
+                    "new_price": new_price,
+                    "currency": mandate.currency,
+                    "order": order.id,
+                }),
+            ),
+            now,
+        )
+        .await?;
+    }
+    let mandate = Box::new(
+        get_in(tx, mandate.id)
+            .await?
+            .ok_or(Error::InvalidOrder("the mandate went away"))?,
+    );
+    Ok(Some(if new_price.is_some() {
+        Followed::Consent { mandate, from }
+    } else {
+        Followed::Moved { mandate, from }
+    }))
+}
+
+/// Moves the live mandate that upgrade order `order_id` moved ([`follow_upgrade_in`]) back to
+/// the plan and the price it had before, inside `tx`: the upgrade was refunded in full, and the
+/// account holds the lower tier again. It is active again (unless not signed yet) and the
+/// renewal job looks at it now; a higher price of that plan asks for consent then, as always.
+/// Written to the audit log as `mandate.plan_changed`. Returns the mandate afterwards, if one
+/// moved back.
+pub(crate) async fn move_back_in(tx: &mut Tx, order_id: i64, now: i64) -> Result<Option<Mandate>> {
+    let row: Option<(i64, db::Text, i64)> = sqlx::query_as(
+        "SELECT id, plan_before, price_before FROM payment_mandates WHERE upgrade_order_id = ? \
+         AND plan_before IS NOT NULL AND price_before IS NOT NULL \
+         AND state IN ('pending', 'active', 'awaiting_consent') LIMIT 1",
+    )
+    .bind(order_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((id, plan, price)) = row else {
+        return Ok(None);
+    };
+    let Some(mandate) = get_in(tx, id).await? else {
+        return Ok(None);
+    };
+    if let Some(renewal) = mandate.renewal_order_id {
+        sqlx::query(
+            "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(now)
+        .bind(renewal)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let state = match mandate.state {
+        State::Pending => State::Pending,
+        _ => State::Active,
+    };
+    sqlx::query(
+        "UPDATE payment_mandates SET plan = ?, price = ?, new_price = NULL, state = ?, \
+         renewal_order_id = NULL, failures = 0, next_at = ?, updated_at = ?, \
+         upgrade_order_id = NULL, plan_before = NULL, price_before = NULL WHERE id = ?",
+    )
+    .bind(&plan.0)
+    .bind(price)
+    .bind(state.as_str())
+    .bind(now)
+    .bind(now)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    if mandate.user_id > 0 {
+        audit::record_in(
+            tx,
+            &Record::new(mandate.user_id, "mandate.plan_changed", Actor::Server).details(
+                serde_json::json!({
+                    "mandate": mandate.id,
+                    "product": mandate.product,
+                    "plan": plan.0,
+                    "before": mandate.plan,
+                    "price": price,
+                    "price_before": mandate.price,
+                    "currency": mandate.currency,
+                    "refunded": order_id,
+                }),
+            ),
+            now,
+        )
+        .await?;
+    }
+    get_in(tx, id).await
 }
 
 /// The add-on seats a renewal of `plan` of `product` renews for account `user_id` now: see

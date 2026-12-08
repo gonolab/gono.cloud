@@ -110,6 +110,7 @@ async fn a_paid_order_grants_its_plan_and_locks_its_offer_price() {
         order: paid,
         entitlement,
         locked,
+        ..
     } = fulfil(&pool, order.id, "4200001", ip, NOW + DAY + 60)
         .await
         .unwrap()

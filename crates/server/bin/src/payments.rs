@@ -474,7 +474,12 @@ impl Engine {
             )
             .await?
             {
-                Fulfilment::Paid { order, .. } => Ok(Ok(Checkout::Free(order))),
+                Fulfilment::Paid { order, mandate, .. } => {
+                    if let Some(followed) = mandate {
+                        self.tell_followed(&followed).await;
+                    }
+                    Ok(Ok(Checkout::Free(order)))
+                }
                 other => {
                     tracing::error!(
                         order = order.id,
@@ -886,9 +891,12 @@ impl Engine {
         }
         let at = db::unix_now();
         match orders::fulfil(&self.db, &self.products, order.id, reference, client_ip, at).await {
-            Ok(Fulfilment::Paid { .. }) => {
+            Ok(Fulfilment::Paid { mandate, .. }) => {
                 tracing::info!(channel, order = order.id, "order paid");
                 self.renewal_paid(order).await?;
+                if let Some(followed) = mandate {
+                    self.tell_followed(&followed).await;
+                }
                 Ok(Outcome::Paid)
             }
             Ok(Fulfilment::PaidWithoutAccount(_)) => {
