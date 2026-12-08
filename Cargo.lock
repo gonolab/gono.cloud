@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "gono-plugin-alipay"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",
  "serde",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "gono-plugin-example-product"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",
  "serde",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "gono-plugin-example-store"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",
  "serde",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "gono-plugin-sdk"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "gono-plugin-test-plugin"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",
  "serde_json",
@@ -1788,14 +1788,14 @@ dependencies = [
 
 [[package]]
 name = "gono-plugin-test-product"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",
 ]
 
 [[package]]
 name = "gono-plugin-wechat-pay"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",
  "serde",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "gono-protocol"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "base64 0.22.1",
  "iroh-base",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "askama",
@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server-connect"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-protocol",
  "gono-server-core",
@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server-core"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server-dav"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "bytes",
  "dav-server",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server-nextcloud"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "bytes",
  "dav-server",
@@ -1966,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server-plugins"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server-relay"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "gono-server-s3"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "gono-template-subscription-licence"
-version = "3.3.0"
+version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",
  "serde",
