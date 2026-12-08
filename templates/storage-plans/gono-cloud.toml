@@ -15,10 +15,13 @@ name = "My Drive storage"
 name_zh = "我的云盘容量"
 site_name = "My Drive"
 class = "licence-only"            # sold on the account pages; no devices of its own
-# The file services a running plan opens (service grants). After a plan lapses they close; the
-# files stay for [quota] grace_days, with the same notices as an account over its quota, and a
-# renewal opens everything again.
-services = ["files", "webdav", "s3"]
+# No `services`: the plans sell room, not access. Accounts start without services, so an admin
+# turns the file services on for each account that may use the drive (`gono-cloud user services
+# <name> --enable files,webdav,s3`, or the admin UI); it then stores [quota] default for free.
+# After a plan lapses the account keeps its files, read-only while it stores more than its
+# quota, for [quota] grace_days. With `services = ["files", "webdav", "s3"]` only paying
+# accounts reach their files instead, and a lapse closes them (cleaned up to nothing after the
+# grace period).
 
 [products.my-drive.tiers.s50]
 rank = 1

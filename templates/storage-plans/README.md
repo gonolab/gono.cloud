@@ -30,9 +30,14 @@ storage-plans/
   `gono-cloud quota cleanup`, which lists what is beyond the quota (unfinished uploads first,
   then the least recently modified files) and deletes it only with `--yes`, telling the account by
   mail.
-- **The file services** a plan opens (`services`) close when it lapses and no other plan or admin
-  keeps them open: the account can no longer reach its files, which stay for the same grace
-  period with the same notices, and then a cleanup may delete all of them.
+- **The file services** (web files, WebDAV, S3) are each account's switches: accounts start
+  without services, and an admin turns them on for the accounts that may use the drive
+  (`gono-cloud user services <name> --enable files,webdav,s3`, or the admin UI). Such an account
+  stores `[quota] default` for free, and a plan raises its quota. The product grants no services,
+  so a lapse never closes the files: the account only becomes read-only over its quota. To let
+  only paying accounts reach their files, add `services = ["files", "webdav", "s3"]` to the
+  product instead: a lapse then closes them, the files stay for the same grace period with the
+  same notices, and a cleanup may then delete all of them.
 
 `docs/deployment.md` ("Quotas") has the details, and `gono-cloud quota show <account>` what an
 account stores and where its quota comes from.

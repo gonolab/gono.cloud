@@ -643,6 +643,8 @@ fn the_storage_plans_template_is_valid() {
     let sizes: Vec<Option<u64>> = product.tiers.iter().map(|tier| tier.quota).collect();
     assert_eq!(sizes, [Some(50 * GB), Some(200 * GB), Some(1_000 * GB)]);
     assert!(product.sale.is_some());
+    // The plans sell room, not access: a lapse leaves the files read-only (D14), not closed.
+    assert!(product.services.is_empty());
 
     #[derive(serde::Deserialize)]
     struct File {
