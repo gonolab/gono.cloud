@@ -142,6 +142,9 @@ pub enum Refusal {
     /// Credits are bought by an account in its own currency (D32): the account's credits are
     /// in another one.
     Currency,
+    /// An organization ([`crate::organizations`]) buys plans, upgrades and seats of products
+    /// sold to organizations, not codes or credits.
+    Organization,
 }
 
 impl Refusal {
@@ -157,6 +160,7 @@ impl Refusal {
             Self::Perpetual => "perpetual",
             Self::Coupon(refusal) => refusal.as_str(),
             Self::Currency => "other_currency",
+            Self::Organization => "not_for_organizations",
         }
     }
 }
@@ -392,6 +396,14 @@ pub(crate) async fn quote_in(
     };
     if sale.price_list(ask.currency).is_none() {
         return Ok(Err(Refusal::NotSold));
+    }
+    if let Some(user_id) = user_id
+        && crate::organizations::is_holder_in(conn, user_id).await?
+        && (!product.organizations
+            || ask.kind == Kind::Codes
+            || product.plan(ask.plan).is_some_and(|plan| plan.credits))
+    {
+        return Ok(Err(Refusal::Organization));
     }
     if ask.kind == Kind::Seats {
         return seats_quote(conn, product, sale, user_id, ask, now).await;

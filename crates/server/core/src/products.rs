@@ -318,6 +318,15 @@ pub struct Product {
     /// ([`crate::metering`]), by meter. At most one product of a server has meters.
     #[serde(default, deserialize_with = "keyed")]
     pub meters: Vec<MeterConfig>,
+    /// Whether organizations may hold it (template T6, [`crate::organizations`]): their
+    /// payers buy it for them, and assign its seats to their members. Off by default. On an
+    /// organization's entitlement the seats ([`Product::seats_of`], add-on seats) count members.
+    #[serde(default)]
+    pub organizations: bool,
+    /// The devices of each member with a seat of an organization's entitlement that may hold a
+    /// licence at once (1 to 50). [`DEFAULT_SEATS`] by default.
+    #[serde(default = "default_seats")]
+    pub member_devices: i64,
 }
 
 /// A plugin's settings: a TOML table, handed to the plugin as JSON.
@@ -705,6 +714,9 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
     }
     if !(1..=MAX_SEATS).contains(&product.seats) {
         fail(format!("{table}: seats must be 1 to {MAX_SEATS}"));
+    }
+    if !(1..=MAX_SEATS).contains(&product.member_devices) {
+        fail(format!("{table}: member_devices must be 1 to {MAX_SEATS}"));
     }
     match (&product.plugin, &product.plugin_sha256) {
         (None, Some(_)) => fail(format!("{table}: plugin_sha256 without a plugin")),

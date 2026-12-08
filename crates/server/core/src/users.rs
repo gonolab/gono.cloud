@@ -330,9 +330,14 @@ pub(crate) async fn insert_account(
     Ok(id)
 }
 
-/// Returns every account, ordered by username.
+/// Returns every account, ordered by username; organizations' holders, which nobody signs in
+/// as ([`crate::organizations`]), are left out.
 pub async fn list(pool: &Pool) -> Result<Vec<User>> {
-    let sql = format!("SELECT {USER_COLUMNS} FROM users u ORDER BY username");
+    let sql = format!(
+        "SELECT {USER_COLUMNS} FROM users u \
+         WHERE NOT EXISTS (SELECT 1 FROM organizations o WHERE o.holder_id = u.id) \
+         ORDER BY username"
+    );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await?)
@@ -416,6 +421,20 @@ pub async fn delete(
         .fetch_optional(&mut *tx)
         .await?;
     let user = user.ok_or_else(|| Error::UserNotFound(username.clone()))?;
+    // An organization's payer hands it over or dissolves it first (D19); its holder goes only
+    // with it.
+    if let Some(organization) = crate::organizations::paid_by_in(&mut tx, user.id).await? {
+        return Err(Error::PaysForOrganization(
+            username.clone(),
+            organization.name,
+        ));
+    }
+    if let Some(organization) = crate::organizations::of_holder_in(&mut tx, user.id).await? {
+        return Err(Error::OrganizationHolder(
+            username.clone(),
+            organization.name,
+        ));
+    }
     sqlx::query(tx.backend().pick(
         "INSERT OR IGNORE INTO retired_usernames (username, retired_at) \
          SELECT username, ? FROM users WHERE id = ? \
@@ -562,13 +581,17 @@ pub async fn set_enabled(pool: &Pool, username: &Username, enabled: bool) -> Res
     Ok(())
 }
 
-/// The username and email address of account `user_id`, for a message to it.
+/// The username and email address of account `user_id`, for a message to it; of its payer for
+/// an organization's holder ([`crate::organizations`]), whose bills and credits its payer pays.
 pub async fn addressee(pool: &Pool, user_id: i64) -> Result<Option<(String, Option<String>)>> {
-    let row: Option<(Text, Option<Text>)> =
-        sqlx::query_as("SELECT username, email FROM users WHERE id = ?")
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<(Text, Option<Text>)> = sqlx::query_as(
+        "SELECT username, email FROM users WHERE id = COALESCE((SELECT payer_id \
+         FROM organizations WHERE holder_id = ?), ?)",
+    )
+    .bind(user_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(|(username, email)| (username.0, email.map(|email| email.0))))
 }
 

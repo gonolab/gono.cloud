@@ -1,7 +1,7 @@
 //! The account's orders (`docs/account-api.md`, "Pages the products link to"): the list on the
 //! products tab ([`rows`]) and the page of one, `/account/orders/<id>` ([`page`]), with its
 //! refunds and, for codes bought to give, the codes. An order of another account, or none,
-//! answers `404`.
+//! answers `404`; the payer of an organization sees and pays the organization's orders too.
 //!
 //! An order waiting for its payment shows how to pay it (`crate::payments`): the channel's QR
 //! code again, or a button back to the channel's page ([`pay`]), until when it waits, "I have
@@ -26,6 +26,7 @@ use gono_server_core::{
     codes, db,
     deletion::{Blocker, Ending},
     orders::{self, Kind, Order, Status},
+    organizations,
     refunds::{self, Effect},
 };
 use gono_server_plugins::payment_types::Action;
@@ -194,7 +195,8 @@ pub(super) async fn rows(
         .collect())
 }
 
-/// The order `id` (as the path has it) of the visitor's account.
+/// The order `id` (as the path has it) of the visitor's account, or of the organization it pays
+/// for ([`organizations::acts_for`]).
 async fn own_order(
     state: &AppState,
     visitor: &Visitor,
@@ -203,9 +205,14 @@ async fn own_order(
     let Ok(id) = id.parse::<i64>() else {
         return Ok(None);
     };
-    Ok(orders::get(&state.db, id)
-        .await?
-        .filter(|order| order.user_id == visitor.user.user_id))
+    let Some(order) = orders::get(&state.db, id).await? else {
+        return Ok(None);
+    };
+    Ok(
+        organizations::acts_for(&state.db, visitor.user.user_id, order.user_id)
+            .await?
+            .then_some(order),
+    )
 }
 
 /// `GET /account/orders/<id>`: one order of the visitor's account.
@@ -527,6 +534,7 @@ pub(crate) fn blocker_line(t: &Text, blocker: &Blocker) -> String {
             amount,
             currency,
         } => fill(t.blocker_unpaid_bill, &[number, &money(*amount, currency)]),
+        Blocker::PaysForOrganization { name } => fill(t.blocker_pays_for_organization, &[name]),
         #[allow(unreachable_patterns)]
         other => other.as_str().to_owned(),
     }

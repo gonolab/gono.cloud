@@ -36,6 +36,14 @@
 //!   transaction ([`db::begin_immediate`]), so two devices never take the last seat together.
 //!   A perpetual licence's token expires after the token lifetime only, and carries
 //!   `perpetual` and `updates_until`.
+//! - **Seats of organizations** ([`crate::organizations`]): a member with a seat of an
+//!   organization's entitlement uses it as if it held it ([`effective_in`]): its devices get
+//!   the organization's tier, plan and end (at most the product's `member_devices` of them), and
+//!   its tokens name the member's own account. A member that holds an entitlement of the same
+//!   product itself uses whichever is better at the moment: the higher tier, at equal tiers the
+//!   one that runs longer. The seat makes the member an entitlement row without time
+//!   ([`ensure_in`], `paid_until` 0), for its account ID and its licences; [`get`] and [`list`]
+//!   leave such a row out.
 //! - **Releasing.** Signing a device out, revoking it, or moving it to another product deletes
 //!   its licence row ([`release_in`]), which frees its seat at once. The token it holds stays
 //!   valid until it expires: tokens are checked offline, so the token lifetime bounds how long
@@ -50,7 +58,7 @@ use sqlx::{AnyConnection, FromRow};
 use crate::{
     audit::{self, Actor, Record},
     config::LicenceConfig,
-    db::{self, Flag, Pool, Tx},
+    db::{self, Flag, Pool, Text, Tx},
     devices::{self, Device},
     error::{Error, Result},
     events::{self, Event},
@@ -181,6 +189,12 @@ const ENTITLEMENT_COLUMNS: &str = "user_id, product, account_ref, plan, tier, pa
      perpetual_plan";
 
 impl EntitlementRow {
+    /// Whether it is the row a seat of an organization made ([`ensure_in`]): no time was ever
+    /// laid out on it.
+    fn is_seat_row(&self, periods: &[Period]) -> bool {
+        self.paid_until == 0 && periods.is_empty()
+    }
+
     /// The entitlement at `now`, laid out as `periods`; `product` gives the seats of tiers.
     fn resolve(self, periods: &[Period], product: Option<&Product>, now: i64) -> Entitlement {
         let paid_until = timeline::end(periods).unwrap_or(self.paid_until);
@@ -315,6 +329,9 @@ pub(crate) async fn get_in(
         return Ok(None);
     };
     let periods = periods_in(conn, user_id, slug).await?;
+    if row.is_seat_row(&periods) {
+        return Ok(None);
+    }
     Ok(Some(row.resolve(&periods, product, now)))
 }
 
@@ -328,6 +345,154 @@ pub async fn get(
 ) -> Result<Option<Entitlement>> {
     let mut conn = pool.acquire().await?;
     get_in(&mut conn, products.find(product), user_id, product, now).await
+}
+
+/// Makes account `user_id` an entitlement row of `product` inside `tx` if it has none, for a
+/// seat of an organization whose entitlement is `of`: no time (`paid_until` 0, which [`get`]
+/// leaves out), its own account ID for its tokens, and room for its licences.
+pub(crate) async fn ensure_in(
+    tx: &mut Tx,
+    product: &Product,
+    user_id: i64,
+    of: &Entitlement,
+    now: i64,
+) -> Result<()> {
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM entitlements WHERE user_id = ? AND product = ?")
+            .bind(user_id)
+            .bind(&product.slug)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists.is_none() {
+        sqlx::query(
+            "INSERT INTO entitlements (user_id, product, account_ref, plan, tier, paid_until, \
+             seats, seats_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+        )
+        .bind(user_id)
+        .bind(&product.slug)
+        .bind(licence::random_id("a_"))
+        .bind(&of.plan)
+        .bind(&of.tier)
+        .bind(product.seats_of(&of.tier))
+        .bind(&of.tier)
+        .bind(now)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Where the entitlement an account uses comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Via {
+    /// It holds it.
+    Own,
+    /// A seat of an organization's entitlement ([`crate::organizations`]).
+    Seat {
+        /// The organization.
+        organization: i64,
+        /// Its name.
+        name: String,
+    },
+}
+
+/// The entitlement an account uses for a product at a moment ([`effective_in`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effective {
+    /// Its own, or the organization's as the member sees it: the member's account and account
+    /// ID, and as many seats (devices) as the product gives a member (`member_devices`).
+    pub entitlement: Entitlement,
+    /// Where it comes from.
+    pub via: Via,
+}
+
+/// The entitlement account `user_id` uses for the product `slug` at `now`, lapsed or not: its
+/// own, or the one of its organization's whose seat it holds ([`crate::organizations`]),
+/// whichever is better: active (`grace` seconds after its end included) before lapsed, then the
+/// higher tier, then the later end (a perpetual licence never ends); its own on a tie.
+pub(crate) async fn effective_in(
+    conn: &mut AnyConnection,
+    products: &Products,
+    user_id: i64,
+    slug: &str,
+    grace: i64,
+    now: i64,
+) -> Result<Option<Effective>> {
+    let product = products.find(slug);
+    let own = get_in(conn, product, user_id, slug, now).await?;
+    let seat = match product.filter(|product| product.organizations) {
+        Some(_) => crate::organizations::seat_in(conn, user_id, slug).await?,
+        None => None,
+    };
+    let held = match seat {
+        Some(seat) => get_in(conn, product, seat.holder_id, slug, now)
+            .await?
+            .map(|held| (seat, held)),
+        None => None,
+    };
+    let Some((seat, held)) = held else {
+        return Ok(own.map(|entitlement| Effective {
+            entitlement,
+            via: Via::Own,
+        }));
+    };
+    let score = |entitlement: &Entitlement| {
+        let active = entitlement.is_active(now, grace);
+        let rank = product
+            .and_then(|product| product.tier(&entitlement.tier))
+            .map_or(0, |tier| tier.rank);
+        let until = if entitlement.perpetual {
+            i64::MAX
+        } else {
+            entitlement.paid_until
+        };
+        (active, rank, until)
+    };
+    if let Some(own) = own
+        && score(&own) >= score(&held)
+    {
+        return Ok(Some(Effective {
+            entitlement: own,
+            via: Via::Own,
+        }));
+    }
+    let account_ref: Option<Text> = sqlx::query_scalar(
+        "SELECT account_ref FROM entitlements WHERE user_id = ? AND product = ?",
+    )
+    .bind(user_id)
+    .bind(slug)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let devices = product.map_or(DEFAULT_SEATS, |product| product.member_devices);
+    Ok(Some(Effective {
+        entitlement: Entitlement {
+            user_id,
+            account_ref: account_ref.map_or(held.account_ref, |text| text.0),
+            seats: devices,
+            base_seats: devices,
+            extra_seats: 0,
+            extra_seats_until: None,
+            ..held
+        },
+        via: Via::Seat {
+            organization: seat.org_id,
+            name: seat.org_name,
+        },
+    }))
+}
+
+/// [`effective_in`] on a connection of `pool`.
+pub async fn effective(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    slug: &str,
+    grace: i64,
+    now: i64,
+) -> Result<Option<Effective>> {
+    let mut conn = pool.acquire().await?;
+    effective_in(&mut conn, products, user_id, slug, grace, now).await
 }
 
 /// The time line of the entitlement of `user_id` to `product`: which grant, tier and plan runs
@@ -374,10 +539,13 @@ pub async fn list(
     }
     Ok(rows
         .into_iter()
-        .map(|row| {
+        .filter_map(|row| {
             let periods = by_product.remove(&row.product).unwrap_or_default();
+            if row.is_seat_row(&periods) {
+                return None;
+            }
             let product = products.find(&row.product);
-            row.resolve(&periods, product, now)
+            Some(row.resolve(&periods, product, now))
         })
         .collect())
 }
@@ -1070,8 +1238,10 @@ pub struct ProductDevice {
 /// An account's view of one product: the entitlement, the seats and the devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductView {
-    /// The entitlement, lapsed or not.
+    /// The entitlement it uses ([`effective_in`]), lapsed or not.
     pub entitlement: Option<Entitlement>,
+    /// The organization whose seat it uses, when the entitlement is a seat's.
+    pub organization: Option<String>,
     /// Devices holding a seat.
     pub seats_taken: i64,
     /// Seats of the entitlement; without one, those of the product
@@ -1089,7 +1259,15 @@ pub async fn product_view(
     product: &str,
     now: i64,
 ) -> Result<ProductView> {
-    let entitlement = get(pool, products, user_id, product, now).await?;
+    let (entitlement, organization) =
+        match effective(pool, products, user_id, product, 0, now).await? {
+            Some(Effective {
+                entitlement,
+                via: Via::Seat { name, .. },
+            }) => (Some(entitlement), Some(name)),
+            Some(Effective { entitlement, .. }) => (Some(entitlement), None),
+            None => (None, None),
+        };
     let live: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT device_id, expires_at FROM licences \
          WHERE user_id = ? AND product = ? AND expires_at > ?",
@@ -1117,6 +1295,7 @@ pub async fn product_view(
             .as_ref()
             .map_or_else(|| products.default_seats(product), |e| e.seats),
         entitlement,
+        organization,
         seats_taken: i64::try_from(seats_taken).unwrap_or(i64::MAX),
         devices,
     })
@@ -1158,18 +1337,29 @@ pub async fn issue(
         })?;
     let claims = claims_for(pool, products, settings, device, now).await?;
     let mut tx = db::begin_immediate(pool).await?;
-    let entitlement = get_in(
+    let effective = effective_in(
         &mut tx,
-        products.find(&device.product),
+        products,
         device.user_id,
         &device.product,
+        settings.grace,
         now,
     )
     .await?;
-    let Some(entitlement) =
-        entitlement.filter(|entitlement| entitlement.is_active(now, settings.grace))
+    let Some(Effective { entitlement, via }) =
+        effective.filter(|effective| effective.entitlement.is_active(now, settings.grace))
     else {
         return Ok(Issued::NotEntitled);
+    };
+    let organization = match &via {
+        Via::Own => None,
+        Via::Seat { organization, .. } => {
+            // Its licences need a row of its own (the seat made it).
+            if let Some(product) = products.find(&device.product) {
+                ensure_in(&mut tx, product, device.user_id, &entitlement, now).await?;
+            }
+            Some(*organization)
+        }
     };
     // Only a registered device takes or keeps a seat.
     let active: Option<i64> =
@@ -1273,6 +1463,7 @@ pub async fn issue(
                     "tier": entitlement.tier,
                     "expires_at": expires_at,
                     "seats": entitlement.seats,
+                    "organization": organization,
                 })),
             now,
         )
@@ -1308,9 +1499,16 @@ async fn claims_for(
     if !hooks.exports(&device.product).licence_claims {
         return Ok(taken);
     }
-    let entitled = get(pool, products, device.user_id, &device.product, now)
-        .await?
-        .is_some_and(|entitlement| entitlement.is_active(now, settings.grace));
+    let entitled = effective(
+        pool,
+        products,
+        device.user_id,
+        &device.product,
+        settings.grace,
+        now,
+    )
+    .await?
+    .is_some_and(|effective| effective.entitlement.is_active(now, settings.grace));
     if !entitled {
         return Ok(taken);
     }

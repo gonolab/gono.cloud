@@ -76,6 +76,7 @@ pub mod mandates;
 pub mod meta;
 pub mod metering;
 pub mod orders;
+pub mod organizations;
 pub mod password;
 pub mod path;
 pub mod payment_refunds;

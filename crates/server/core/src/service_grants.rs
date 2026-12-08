@@ -72,6 +72,9 @@ pub struct ServiceGrant {
     pub tier: String,
     /// When the stretch of the time line that grants it ends, UNIX seconds.
     pub ends_at: i64,
+    /// The organization whose entitlement grants it through a seat the account holds
+    /// ([`crate::organizations`]); `None` for the account's own.
+    pub organization: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -80,15 +83,21 @@ struct Row {
     product: Text,
     tier: Text,
     ends_at: i64,
+    organization: Option<Text>,
 }
 
-/// The services entitlements grant account `user_id` now, in the order of [`Service::ALL`],
-/// then by product.
+/// The services entitlements grant account `user_id` now, its own and those of seats of its
+/// organization's ([`crate::services`]), in the order of [`Service::ALL`], then by product.
 pub async fn of_user(pool: &Pool, user_id: i64) -> Result<Vec<ServiceGrant>> {
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT service, product, tier, ends_at FROM service_grants WHERE user_id = ? \
-         ORDER BY product",
+        "SELECT service, product, tier, ends_at, NULL AS organization FROM service_grants \
+         WHERE user_id = ? \
+         UNION ALL SELECT g.service, g.product, g.tier, g.ends_at, o.name AS organization \
+         FROM organization_seats s JOIN organizations o ON o.id = s.org_id \
+         JOIN service_grants g ON g.user_id = o.holder_id AND g.product = s.product \
+         WHERE s.user_id = ?",
     )
+    .bind(user_id)
     .bind(user_id)
     .fetch_all(pool)
     .await?;
@@ -100,6 +109,7 @@ pub async fn of_user(pool: &Pool, user_id: i64) -> Result<Vec<ServiceGrant>> {
                 product: row.product.0,
                 tier: row.tier.0,
                 ends_at: row.ends_at,
+                organization: row.organization.map(|name| name.0),
             })
         })
         .collect();

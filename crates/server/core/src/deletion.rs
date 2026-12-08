@@ -1,8 +1,9 @@
 //! What deleting an account would end, and what stops it: the account page shows both before
 //! the account deletes itself, the admin UI before an admin deletes it.
 //!
-//! - **Blockers** ([`Blocker`]) refuse an account's own deletion until it deals with them; an
-//!   admin sees them and may still delete: a bill of metered usage to be paid.
+//! - **Blockers** ([`Blocker`]) refuse an account's own deletion until it deals with them: a bill
+//!   of metered usage to be paid, which an admin sees and may still delete the account with; an
+//!   organization it pays for, which refuses an admin's deletion too (D19).
 //! - **Endings** ([`Ending`]) are what goes with the account, for it to know: the time it paid
 //!   for, the offer prices it kept, codes it bought that nobody redeemed (they stay valid), its
 //!   auto-renewals (cancelled, at their channels too, [`crate::mandates`]), prepaid credits left
@@ -27,6 +28,13 @@ pub enum Blocker {
         /// Its currency.
         currency: String,
     },
+    /// The account pays for an organization ([`crate::organizations`]): it hands the
+    /// organization to another payer, or dissolves it, first (D19). An admin's deletion is
+    /// refused too.
+    PaysForOrganization {
+        /// The organization's name.
+        name: String,
+    },
 }
 
 impl Blocker {
@@ -34,6 +42,7 @@ impl Blocker {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::UnpaidBill { .. } => "unpaid_bill",
+            Self::PaysForOrganization { .. } => "pays_for_organization",
         }
     }
 }
@@ -172,7 +181,7 @@ pub async fn review(
             currency: bill.currency,
         });
     }
-    let blockers = bills::unpaid(pool, user_id)
+    let mut blockers: Vec<Blocker> = bills::unpaid(pool, user_id)
         .await?
         .into_iter()
         .map(|bill| Blocker::UnpaidBill {
@@ -181,6 +190,11 @@ pub async fn review(
             currency: bill.currency,
         })
         .collect();
+    if let Some(organization) = crate::organizations::paid_by(pool, user_id).await? {
+        blockers.push(Blocker::PaysForOrganization {
+            name: organization.name,
+        });
+    }
     let orders: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE user_id = ? AND status <> 'pending'")
             .bind(user_id)

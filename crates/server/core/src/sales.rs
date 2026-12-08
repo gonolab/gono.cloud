@@ -540,7 +540,8 @@ struct DueRow {
 }
 
 /// The entitlements to `products` that end soon ([`ends_soon`]) and whose account is enabled
-/// and was not reminded of that end: at most `limit`, the soonest first.
+/// and was not reminded of that end: at most `limit`, the soonest first. An organization's
+/// ([`crate::organizations`]) are told to its payer: `username` and `email` are the payer's.
 pub async fn due_reminders(
     pool: &Pool,
     products: &[&str],
@@ -556,7 +557,8 @@ pub async fn due_reminders(
          (SELECT COUNT(*) FROM entitlement_periods p WHERE p.user_id = e.user_id \
           AND p.product = e.product AND p.ends_at = e.paid_until AND p.source = 'trial') \
          AS trials, e.perpetual_tier AS perpetual \
-         FROM entitlements e JOIN users u ON u.id = e.user_id \
+         FROM entitlements e JOIN users u ON u.id = COALESCE((SELECT o.payer_id \
+          FROM organizations o WHERE o.holder_id = e.user_id), e.user_id) \
          WHERE e.product IN ({marks}) AND e.paid_until > ? AND e.paid_until <= ? \
          AND u.enabled = 1 AND (e.reminded_until IS NULL OR e.reminded_until <> e.paid_until) \
          ORDER BY e.paid_until, e.user_id LIMIT ?"

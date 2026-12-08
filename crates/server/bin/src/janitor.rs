@@ -63,13 +63,15 @@
 //! **Services that entitlements grant** follow their time lines apart from the passes too, every
 //! [`service_grants::JOB_SECS`] ([`ServiceGrants`]), under the lease `service-grants`: the
 //! accounts whose granted services change by now get their rows of `service_grants` again.
+//! The same job frees the seats of organizations beyond what their entitlements have now
+//! ([`organizations::trim`]), and removes their invitations a month after they expired.
 
 use std::{sync::Arc, time::Duration};
 
 use gono_server_core::{
     audit::{self, Actor},
     credits, db, devices, direct_downloads, email, events, identities, leases, login_flows,
-    metering, orders, plugin_store,
+    metering, orders, organizations, plugin_store,
     products::Products,
     quota::{self, Quotas},
     sales, service_grants, sign_in_codes,
@@ -616,6 +618,12 @@ impl ServiceGrants {
         let secs = service_grants::JOB_SECS as i64 * 2;
         if !holds(&self.db, "service-grants", secs, now).await {
             return 0;
+        }
+        // Organizations' seats beyond what their entitlements have now go with them.
+        match organizations::trim(&self.db, &self.products, now).await {
+            Ok(0) => {}
+            Ok(freed) => tracing::info!(freed, "freed seats organizations no longer have"),
+            Err(err) => tracing::warn!(error = %err, "cannot free the seats organizations lost"),
         }
         match service_grants::refresh_due(&self.db, &self.products, now, SERVICE_GRANTS_PER_PASS)
             .await

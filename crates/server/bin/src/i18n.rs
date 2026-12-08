@@ -804,6 +804,7 @@ texts! {
     buy_credits_amount: "{} of credits for metered usage", "{} 额度，用于按量计费";
     pay_credits: "It adds {} to this account's credits, which metered usage spends. Credits are kept in {} only and end with the account.", "将为本账号增加 {} 额度，按量计费的用量从中扣除。额度只以 {} 计，随账号注销而作废。";
     pay_err_currency: "Your credits are in another currency: top them up in that one.", "你的额度使用另一种币种，请用该币种充值。";
+    pay_err_organization: "Organizations buy plans and seats of products sold to organizations, not codes or credits.", "组织只能购买面向组织销售的产品的方案和席位，不能购买激活码或额度。";
     notice_trial_started: "Your free trial started.", "免费试用已开始。";
     product_trial: "{} (free trial)", "{}（免费试用）";
     product_extra_seats: "{} add-on seats until {}", "加购 {} 个席位，至 {}";
@@ -977,6 +978,7 @@ texts! {
     ending_credits: "Its credits ({}) are forfeited, without a refund.", "它的剩余额度（{}）作废，不退款。";
     ending_unbilled_usage: "Its usage not yet billed this month ({}) is not charged.", "本月尚未出账的用量（{}）不再收费。";
     blocker_unpaid_bill: "Bill {} ({}) is to be paid first.", "需要先支付账单 {}（{}）。";
+    blocker_pays_for_organization: "This account pays for the organization {}: hand it to another payer or dissolve it first.", "此账户是组织 {} 的付款人：请先把组织转交给其他付款人，或解散组织。";
     ending_records: "Its orders ({}) are kept for the books, without the account, for {} years, then deleted.", "它的订单（{} 笔）会去除账号信息后保留 {} 年用于记账，然后删除。";
     ending_auto_renewal: "Auto-renewal of {} through {} is cancelled: nothing more is charged.", "{}的自动续费（{}）将被取消，之后不再扣费。";
     delete_confirm_name: "Type the username to confirm", "输入用户名确认";

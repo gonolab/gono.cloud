@@ -23,9 +23,11 @@
 //!
 //! **Effective services.** An account may use a service when its switch is on **or** it is
 //! granted: an entitlement grants the services of the tier whose period runs (template T3,
-//! [`crate::service_grants`], [`entitlement_grant!`]), and metered usage grants the metered
-//! product's services while the account's credits or postpaid terms pay for them
-//! ([`metering_grant!`]); an overdue bill takes both grants away again ([`overdue_bill!`]).
+//! [`crate::service_grants`], [`entitlement_grant!`]), its own or, through a seat, its
+//! organization's ([`seat_grant!`], [`crate::organizations`]), and metered usage grants the
+//! metered product's services while the account's credits or postpaid terms pay for them, or
+//! its postpaid organization's ([`metering_grant!`], [`billed_to!`]); an overdue bill of the
+//! account or of its organization takes both grants away again ([`overdue_bill!`]).
 //! Every check reads that one SQL expression, [`effective!`] (and [`EFFECTIVE_USER_COLUMNS`],
 //! [`Service::effective_sql`]): the request paths, the relay's directory and the quota review.
 //! The admin UI and the CLI show and change the switches; they show the grants beside them.
@@ -163,25 +165,62 @@ pub const USER_COLUMNS: &str =
 
 /// SQL, for a query that joins `users` as `u`: whether an entitlement grants account `u` the
 /// service `$service` (`"files"`, `"webdav"`, `"s3"`, `"direct"` or `"relay"`) now, through the
-/// services of the tier whose period runs (template T3, [`crate::service_grants`]).
+/// services of the tier whose period runs (template T3, [`crate::service_grants`]): its own, or
+/// that of an organization whose seat of the product it holds ([`seat_grant!`]).
 macro_rules! entitlement_grant {
     ($service:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM service_grants sg WHERE sg.user_id = u.id AND sg.service = '",
+            "(EXISTS (SELECT 1 FROM service_grants sg WHERE sg.user_id = u.id AND sg.service = '",
             $service,
-            "')"
+            "') OR ",
+            crate::services::seat_grant!($service),
+            ")"
         )
     };
 }
 pub(crate) use entitlement_grant;
 
+/// SQL, for a query that joins `users` as `u`: whether a seat of an organization's entitlement
+/// grants account `u` the service `$service` now ([`crate::organizations`]): the organization's
+/// holder has the grant (`service_grants`) of a product whose seat `u` holds.
+macro_rules! seat_grant {
+    ($service:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM organization_seats sts \
+             JOIN organizations sto ON sto.id = sts.org_id \
+             JOIN service_grants stg ON stg.user_id = sto.holder_id AND stg.product = sts.product \
+             WHERE sts.user_id = u.id AND stg.service = '",
+            $service,
+            "')"
+        )
+    };
+}
+pub(crate) use seat_grant;
+
+/// SQL, for a query that joins `users` as `u`: the id of the account whose billing pays for the
+/// metered usage of `u`: the holder of its organization while that organization is postpaid
+/// (its members' usage goes on its bills, [`crate::organizations`]), else `u` itself.
+macro_rules! billed_to {
+    () => {
+        "COALESCE((SELECT bto.holder_id FROM organization_members btm \
+         JOIN organizations bto ON bto.id = btm.org_id \
+         JOIN billing_accounts btb ON btb.user_id = bto.holder_id \
+         WHERE btm.user_id = u.id AND btb.postpaid = 1), u.id)"
+    };
+}
+pub(crate) use billed_to;
+
 /// SQL, for a query that joins `users` as `u`: whether metered usage pays for account `u` now
-/// ([`crate::credits`]): it has a billing account that is not limited (its credits ran out, its
-/// cap is reached or a bill is overdue) and is postpaid or holds credits.
+/// ([`crate::credits`]): the billing account that pays for it ([`billed_to!`], its own or its
+/// postpaid organization's) is not limited (its credits ran out, its cap is reached or a bill is
+/// overdue) and is postpaid or holds credits.
 macro_rules! metering_funded {
     () => {
-        "EXISTS (SELECT 1 FROM billing_accounts mf WHERE mf.user_id = u.id \
-         AND mf.limited_since IS NULL AND (mf.postpaid = 1 OR mf.balance > 0))"
+        concat!(
+            "EXISTS (SELECT 1 FROM billing_accounts mf WHERE mf.user_id = ",
+            crate::services::billed_to!(),
+            " AND mf.limited_since IS NULL AND (mf.postpaid = 1 OR mf.balance > 0))"
+        )
     };
 }
 pub(crate) use metering_funded;
@@ -194,8 +233,12 @@ pub(crate) use metering_funded;
 /// has a billing account.
 macro_rules! metering_grant {
     ("direct") => {
-        "EXISTS (SELECT 1 FROM billing_accounts mg JOIN metered_services ms \
-         ON ms.service = 'direct' WHERE mg.user_id = u.id)"
+        concat!(
+            "EXISTS (SELECT 1 FROM billing_accounts mg JOIN metered_services ms \
+             ON ms.service = 'direct' WHERE mg.user_id = ",
+            crate::services::billed_to!(),
+            ")"
+        )
     };
     ($service:literal) => {
         concat!(
@@ -209,13 +252,15 @@ macro_rules! metering_grant {
 }
 pub(crate) use metering_grant;
 
-/// SQL, for a query that joins `users` as `u`: whether account `u` has an overdue bill (D15),
-/// which takes its metered services down to their free tier, whatever grants them; only an
-/// admin's switch keeps them.
+/// SQL, for a query that joins `users` as `u`: whether account `u`, or the organization it
+/// belongs to, has an overdue bill (D15), which takes its metered services down to their free
+/// tier, whatever grants them; only an admin's switch keeps them.
 macro_rules! overdue_bill {
     () => {
-        "EXISTS (SELECT 1 FROM billing_accounts ob WHERE ob.user_id = u.id \
-         AND ob.limited_reason = 'overdue')"
+        "EXISTS (SELECT 1 FROM billing_accounts ob WHERE ob.limited_reason = 'overdue' \
+         AND (ob.user_id = u.id OR ob.user_id IN (SELECT obo.holder_id \
+         FROM organization_members obm JOIN organizations obo ON obo.id = obm.org_id \
+         WHERE obm.user_id = u.id)))"
     };
 }
 pub(crate) use overdue_bill;

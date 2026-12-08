@@ -21,6 +21,10 @@
 //!   next run, and charges the account: its credit balance, or the month's bill when an admin
 //!   let it pay afterwards. Accounts without credits or postpaid are not charged: their counts
 //!   are only kept, for the admin UI.
+//! - **Organizations** ([`crate::organizations`]): while an admin lets an organization pay
+//!   afterwards, its members' usage is charged on the organization's account (its holder's)
+//!   instead of their own: onto its monthly bills, with the allowance of its own entitlement of
+//!   the metered product, shared by the members, and its cap.
 //! - **Services** ([`keep_services`], [`crate::services::metering_grant!`]): while its credits
 //!   or postpaid terms pay for it, an account may use the metered product's services
 //!   (`[products.<slug>] services`) without an admin's switch. When they stop paying (no
@@ -420,15 +424,22 @@ pub async fn flush(pool: &Pool, instance: &str, hour: i64, counts: &[Count]) -> 
 /// hour and account. Returns how many accounts were sampled.
 pub async fn sample_storage(pool: &Pool, hour: i64) -> Result<u64> {
     let mut tx = db::begin_immediate(pool).await?;
+    // The account that pays: its own, or its postpaid organization's (`billed_to!`).
     let sql = tx.backend().pick(
-        "INSERT OR IGNORE INTO usage_counters (user_id, meter, hour, instance, amount) \
-         SELECT s.user_id, 'storage_gb_days', ?, ?, s.file_bytes FROM storage_usage s \
-         JOIN billing_accounts b ON b.user_id = s.user_id \
-         WHERE s.file_bytes > 0 AND b.limited_since IS NULL",
-        "INSERT IGNORE INTO usage_counters (user_id, meter, hour, instance, amount) \
-         SELECT s.user_id, 'storage_gb_days', ?, ?, s.file_bytes FROM storage_usage s \
-         JOIN billing_accounts b ON b.user_id = s.user_id \
-         WHERE s.file_bytes > 0 AND b.limited_since IS NULL",
+        concat!(
+            "INSERT OR IGNORE INTO usage_counters (user_id, meter, hour, instance, amount) \
+             SELECT s.user_id, 'storage_gb_days', ?, ?, s.file_bytes FROM storage_usage s \
+             JOIN users u ON u.id = s.user_id JOIN billing_accounts b ON b.user_id = ",
+            crate::services::billed_to!(),
+            " WHERE s.file_bytes > 0 AND b.limited_since IS NULL"
+        ),
+        concat!(
+            "INSERT IGNORE INTO usage_counters (user_id, meter, hour, instance, amount) \
+             SELECT s.user_id, 'storage_gb_days', ?, ?, s.file_bytes FROM storage_usage s \
+             JOIN users u ON u.id = s.user_id JOIN billing_accounts b ON b.user_id = ",
+            crate::services::billed_to!(),
+            " WHERE s.file_bytes > 0 AND b.limited_since IS NULL"
+        ),
     );
     let sampled = sqlx::query(sql)
         .bind(hour)
@@ -531,7 +542,9 @@ async fn charge_account(
             }),
         }
     }
-    let account = credits::get_in(&mut tx, user_id).await?;
+    // A member of a postpaid organization is charged on the organization's account.
+    let payer = crate::organizations::billed_to_in(&mut tx, user_id).await?;
+    let account = credits::get_in(&mut tx, payer).await?;
     let limited = match (account, products.metered()) {
         (Some(account), Some(product)) if !used.is_empty() => {
             charge_in(&mut tx, product, &account, &used, now).await?

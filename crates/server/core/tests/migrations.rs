@@ -94,6 +94,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         "6d291e89c99ab23f91270f895b9df17cbc4da0f26d28f52cfe2952312e83a2221772a3073b73723b6c2e2f965d287b6e",
     ),
     (
+        55,
+        "723da06459dab583515edff2287aefd36f8ad16b3e64176d65bb1d7654d76554efc417c11fd532baba9759958da51a0c",
+    ),
+    (
         60,
         "c02fafe36d901e3caa23f2bdb8cdc8694bfa2cd4203672ef5144f625a38e7f21d56d63f620828ab906908eaf834beb89",
     ),
@@ -171,6 +175,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         "534cc3c8f4d1b0b256aad1e1ba5d8471e63ed35b8370211f7fa1bb893bea7361e51cc4215d162cbb598d59873081fc30",
     ),
     (
+        55,
+        "0326298dc3a7898bf99b8ba3b22f17a2c21f9b60909e0f0c51035b195da29bc103ac0f510ddee0a9b0312d2876f48a03",
+    ),
+    (
         60,
         "22c96758abbf1ba8ec31d3fe4c388270f5a8512741951a17ca10a9e0af8d44f0f36fd0057de8e7507070432da47a0952",
     ),
@@ -213,6 +221,10 @@ const TABLES: &[&str] = &[
     "object_meta",
     "object_parts",
     "orders",
+    "organization_invitations",
+    "organization_members",
+    "organization_seats",
+    "organizations",
     "payment_mandates",
     "payment_receipts",
     "payment_refunds",

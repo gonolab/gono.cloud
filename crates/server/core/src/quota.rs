@@ -505,11 +505,21 @@ async fn running_tiers(
     let mut tiers: HashMap<i64, Vec<(String, String)>> = HashMap::new();
     for chunk in users.chunks(PAGE) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
+        // Its own time lines, and those of the organizations whose seats it holds
+        // (`crate::organizations`).
         let sql = format!(
             "SELECT user_id, product, tier FROM entitlement_periods \
-             WHERE user_id IN ({placeholders}) AND starts_at <= ? AND ends_at > ?"
+             WHERE user_id IN ({placeholders}) AND starts_at <= ? AND ends_at > ? \
+             UNION ALL SELECT s.user_id, p.product, p.tier FROM organization_seats s \
+             JOIN organizations o ON o.id = s.org_id \
+             JOIN entitlement_periods p ON p.user_id = o.holder_id AND p.product = s.product \
+             WHERE s.user_id IN ({placeholders}) AND p.starts_at <= ? AND p.ends_at > ?"
         );
         let mut query = sqlx::query_as::<_, (i64, Text, Text)>(sqlx::AssertSqlSafe(sql));
+        for user in chunk {
+            query = query.bind(user);
+        }
+        query = query.bind(now).bind(now);
         for user in chunk {
             query = query.bind(user);
         }
@@ -911,15 +921,28 @@ async fn closed_services(
         let placeholders = vec!["?"; chunk.len()].join(", ");
         // No file service now, by the expression every check reads: neither a switch nor a
         // grant (`service_grants`, funded metered usage) opens one.
-        let sql = format!(
-            "SELECT DISTINCT p.user_id, p.product, p.tier FROM entitlement_periods p \
-             JOIN users u ON u.id = p.user_id WHERE p.user_id IN ({placeholders}) \
-             AND p.ends_at <= ? AND NOT {} AND NOT {} AND NOT {}",
+        // A tier of its own, or of an organization whose seat it holds, ran before.
+        let closed_now = format!(
+            "NOT {} AND NOT {} AND NOT {}",
             crate::services::effective!("files"),
             crate::services::effective!("webdav"),
             crate::services::effective!("s3"),
         );
+        let sql = format!(
+            "SELECT DISTINCT p.user_id, p.product, p.tier FROM entitlement_periods p \
+             JOIN users u ON u.id = p.user_id WHERE p.user_id IN ({placeholders}) \
+             AND p.ends_at <= ? AND {closed_now} \
+             UNION SELECT DISTINCT u.id, p.product, p.tier FROM organization_seats s \
+             JOIN organizations o ON o.id = s.org_id \
+             JOIN entitlement_periods p ON p.user_id = o.holder_id AND p.product = s.product \
+             JOIN users u ON u.id = s.user_id WHERE s.user_id IN ({placeholders}) \
+             AND p.ends_at <= ? AND {closed_now}"
+        );
         let mut query = sqlx::query_as::<_, (i64, Text, Text)>(sqlx::AssertSqlSafe(sql));
+        for user in chunk {
+            query = query.bind(user);
+        }
+        query = query.bind(now);
         for user in chunk {
             query = query.bind(user);
         }

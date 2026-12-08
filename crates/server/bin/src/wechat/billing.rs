@@ -54,6 +54,7 @@ pub fn blocker_json(blocker: &Blocker) -> Value {
             amount,
             currency,
         } => json!({ "number": number, "amount": amount, "currency": currency }),
+        Blocker::PaysForOrganization { name } => json!({ "organization": name }),
         #[allow(unreachable_patterns)]
         _ => json!({}),
     };

@@ -236,6 +236,20 @@ pub enum Error {
     #[error("invalid batch: {0}")]
     InvalidBatch(&'static str),
 
+    /// An organization cannot change as asked: it does not exist, or its holder cannot be made.
+    #[error("invalid organization: {0}")]
+    InvalidOrganization(&'static str),
+
+    /// The account pays for an organization: an admin changes its payer, or its payer hands it
+    /// over or dissolves it, before the account can be deleted (D19).
+    #[error("{0} pays for the organization {1:?}: change its payer or dissolve it first")]
+    PaysForOrganization(Username, String),
+
+    /// The account is an organization's holder, which goes only when the organization is
+    /// dissolved.
+    #[error("{0} holds what the organization {1:?} buys: dissolve the organization instead")]
+    OrganizationHolder(Username, String),
+
     /// Coupons cannot be made as asked: a malformed or taken batch name, a product not on
     /// sale, or terms out of range.
     #[error("invalid coupon: {0}")]

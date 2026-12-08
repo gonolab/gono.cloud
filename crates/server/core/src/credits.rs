@@ -222,14 +222,22 @@ pub async fn unfunded_among(pool: &Pool, users: &[i64]) -> Result<Vec<i64>> {
     let mut unfunded = Vec::new();
     for chunk in users.chunks(db::MAX_LIST) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
+        // The billing account that pays for it (its own, or its postpaid organization's) is
+        // limited and metering gave file services, or a bill of its own or of its organization
+        // is overdue and an entitlement (its own or a seat) gave them.
         let sql = format!(
-            "SELECT u.id FROM users u JOIN billing_accounts b ON b.user_id = u.id \
-             WHERE u.id IN ({placeholders}) AND b.limited_since IS NOT NULL \
-             AND (EXISTS (SELECT 1 FROM metered_services ms \
-                          WHERE ms.service IN ('files', 'webdav', 's3')) \
-                  OR (b.limited_reason = 'overdue' AND EXISTS (SELECT 1 FROM service_grants sg \
-                      WHERE sg.user_id = u.id AND sg.service IN ('files', 'webdav', 's3')))) \
+            "SELECT u.id FROM users u WHERE u.id IN ({placeholders}) \
+             AND ((EXISTS (SELECT 1 FROM billing_accounts b WHERE b.user_id = {} \
+                           AND b.limited_since IS NOT NULL) \
+                   AND EXISTS (SELECT 1 FROM metered_services ms \
+                               WHERE ms.service IN ('files', 'webdav', 's3'))) \
+                  OR ({} AND ({} OR {} OR {}))) \
              AND NOT {} AND NOT {} AND NOT {}",
+            crate::services::billed_to!(),
+            crate::services::overdue_bill!(),
+            crate::services::entitlement_grant!("files"),
+            crate::services::entitlement_grant!("webdav"),
+            crate::services::entitlement_grant!("s3"),
             crate::services::effective!("files"),
             crate::services::effective!("webdav"),
             crate::services::effective!("s3"),

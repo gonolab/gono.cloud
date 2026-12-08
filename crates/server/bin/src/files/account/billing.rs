@@ -8,6 +8,9 @@
 //! | `GET /account/billing/bills/<number>` | One bill: its lines and, while it is to be paid, how to pay it ([`bill_page`]). |
 //! | `POST /account/billing/bills/<number>/pay` | Places the order that pays it and starts paying it ([`pay`]); on to the channel or the order's page. |
 //!
+//! The payer of an organization sees and pays the organization's bills on the same pages; the
+//! organization tab lists them.
+//!
 //! Credits are topped up on the purchase page of the metered product, whose credits plans are
 //! listed there with its other plans.
 
@@ -26,6 +29,7 @@ use gono_server_core::{
     db,
     metering::{self, Meter},
     orders::Kind,
+    organizations,
     products::Product,
     quotes::Ask,
 };
@@ -272,15 +276,21 @@ fn included_text(t: &Text, product: &Product, meter: Meter) -> String {
     }
 }
 
-/// A bill of the visitor's account.
+/// A bill of the visitor's account, or of the organization it pays for
+/// ([`organizations::acts_for`]).
 async fn own_bill(
     state: &AppState,
     visitor: &Visitor,
     number: &str,
 ) -> Result<Option<Bill>, gono_server_core::Error> {
-    Ok(bills::by_number(&state.db, number)
-        .await?
-        .filter(|bill| bill.user_id == visitor.user.user_id))
+    let Some(bill) = bills::by_number(&state.db, number).await? else {
+        return Ok(None);
+    };
+    Ok(
+        organizations::acts_for(&state.db, visitor.user.user_id, bill.user_id)
+            .await?
+            .then_some(bill),
+    )
 }
 
 /// `GET /account/billing`: the tab.
@@ -566,8 +576,9 @@ pub async fn pay(
         )
         .await;
     };
+    // The bill's account buys: the visitor's own, or the organization's it pays for.
     let purchase = Purchase {
-        user_id: visitor.user.user_id,
+        user_id: bill.user_id,
         ask: Ask {
             product: &product.slug,
             kind: Kind::Plan,

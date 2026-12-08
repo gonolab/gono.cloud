@@ -447,6 +447,7 @@ pub(crate) fn refusal_text(t: &Text, refusal: quotes::Refusal) -> &'static str {
         }
         quotes::Refusal::Coupon(_) => t.buy_coupon_not_for,
         quotes::Refusal::Currency => t.pay_err_currency,
+        quotes::Refusal::Organization => t.pay_err_organization,
     }
 }
 
