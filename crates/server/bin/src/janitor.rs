@@ -21,7 +21,8 @@
 //!   is on;
 //! - the accounts whose cooling-off period after asking for their deletion ended
 //!   ([`users::due_deletions`]): deleted as an administrator's deletion would, their files
-//!   moved to `deleted/`;
+//!   moved to `deleted/`; one with an unpaid bill or an organization it pays for
+//!   ([`deletion::blockers`], D19) waits another cooling-off period, told by mail;
 //! - the trees in `deleted/` older than `storage.deleted_retention_days`
 //!   ([`DataLayout::purge_deleted`]), whoever deleted their account;
 //! - audit records older than 180 days ([`audit::RETENTION_SECS`]), the device event log
@@ -70,8 +71,10 @@ use std::{sync::Arc, time::Duration};
 
 use gono_server_core::{
     audit::{self, Actor},
-    credits, db, devices, direct_downloads, email, events, identities, leases, login_flows,
-    metering, orders, organizations, plugin_store,
+    credits, db,
+    deletion::{self, Blocker},
+    devices, direct_downloads, email, events, identities, leases, login_flows, metering, orders,
+    organizations, plugin_store,
     products::Products,
     quota::{self, Quotas},
     sales, service_grants, sign_in_codes,
@@ -143,6 +146,19 @@ pub struct Janitor {
     pub reminders: Option<Reminders>,
     /// The grace periods of accounts over their quota, when quotas are enforced.
     pub quota: Option<QuotaReview>,
+    /// Who is told by mail that the deletion of an account waits, when mail is on.
+    pub deletions: Option<DeletionNotices>,
+}
+
+/// What telling an account that its deletion waits needs ([`Janitor`]).
+#[derive(Debug, Clone)]
+pub struct DeletionNotices {
+    /// The mail server.
+    pub mailer: Arc<dyn Mailer>,
+    /// `server.base_url`, for the link to sign in.
+    pub base_url: Url,
+    /// The offset from UTC the notices give times in, in seconds east.
+    pub utc_offset: i64,
 }
 
 /// The offset from UTC, in seconds east, that notices of quotas give times in: the sales', else
@@ -274,7 +290,9 @@ impl Janitor {
         }
     }
 
-    /// Deletes the accounts whose deletion is due at `now`.
+    /// Deletes the accounts whose deletion is due at `now`. One that something still refuses
+    /// (a bill issued during its cooling-off period and not paid, an organization it pays for;
+    /// D19) waits another cooling-off period instead, and is told by mail.
     async fn delete_due_accounts(&self, now: i64) {
         let due = match users::due_deletions(&self.db, now).await {
             Ok(due) => due,
@@ -284,6 +302,17 @@ impl Janitor {
             }
         };
         for user in due {
+            match deletion::blockers(&self.db, user.id).await {
+                Ok(blockers) if blockers.is_empty() => {}
+                Ok(blockers) => {
+                    self.postpone_deletion(&user, &blockers, now).await;
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(user = %user.username, error = %err, "cannot check what refuses the deletion of an account");
+                    continue;
+                }
+            }
             match users::delete(&self.db, &user.username, Actor::Server, None).await {
                 Ok(deleted) => {
                     match self
@@ -302,6 +331,59 @@ impl Janitor {
                     tracing::warn!(user = %user.username, error = %err, "cannot delete an account whose deletion is due");
                 }
             }
+        }
+    }
+
+    /// Postpones the due deletion of `user` by [`users::DELETION_DELAY_SECS`] because of
+    /// `blockers`, and tells it by mail if it has an address.
+    async fn postpone_deletion(&self, user: &users::User, blockers: &[Blocker], now: i64) {
+        let until = now.saturating_add(users::DELETION_DELAY_SECS);
+        let details: Vec<serde_json::Value> = blockers
+            .iter()
+            .map(|blocker| match blocker {
+                Blocker::UnpaidBill { number, .. } => {
+                    serde_json::json!({ "code": blocker.as_str(), "bill": number })
+                }
+                Blocker::PaysForOrganization { name } => {
+                    serde_json::json!({ "code": blocker.as_str(), "organization": name })
+                }
+                _ => serde_json::json!({ "code": blocker.as_str() }),
+            })
+            .collect();
+        match users::postpone_deletion(&self.db, user.id, until, details.into(), now).await {
+            Ok(true) => {
+                tracing::info!(user = %user.username, until, "deletion postponed: something still refuses it");
+            }
+            Ok(false) => return,
+            Err(err) => {
+                tracing::warn!(user = %user.username, error = %err, "cannot postpone the deletion of an account");
+                return;
+            }
+        }
+        let Some(notices) = &self.deletions else {
+            return;
+        };
+        let address = match email::address(&self.db, user.id).await {
+            Ok(Some(address)) => address,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(user = %user.username, error = %err, "cannot read an address");
+                return;
+            }
+        };
+        let message = mail::deletion_postponed(
+            &notices.base_url,
+            user.username.as_str(),
+            blockers,
+            until,
+            notices.utc_offset,
+        );
+        if let Err(err) = notices
+            .mailer
+            .send(&address, &message.subject, &message.text)
+            .await
+        {
+            tracing::warn!(user = %user.username, error = %err, "cannot tell an account that its deletion waits");
         }
     }
 

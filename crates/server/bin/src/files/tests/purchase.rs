@@ -383,6 +383,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
             plugins: f.state.plugins.clone(),
         }),
         quota: None,
+        deletions: None,
     };
     let reminded_until = || async {
         sqlx::query_scalar::<_, Option<i64>>(

@@ -1047,6 +1047,7 @@ async fn the_reminder_before_a_renewal_says_what_is_charged() {
             plugins: f.state.plugins.clone(),
         }),
         quota: None,
+        deletions: None,
     };
     janitor.run_once().await;
     let sent = mails(&mailer, 1).await;

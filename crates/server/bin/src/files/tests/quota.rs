@@ -101,6 +101,7 @@ async fn the_account_page_and_the_janitor_tell_of_the_grace_period() {
             base_url: ORIGIN.parse().unwrap(),
             utc_offset: 8 * 3600,
         }),
+        deletions: None,
     };
     janitor.run_once().await;
     let sent = mailer.sent();

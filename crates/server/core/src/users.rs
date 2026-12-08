@@ -1219,6 +1219,44 @@ pub async fn cancel_deletion(
     Ok(cancelled)
 }
 
+/// Postpones the deletion of account `user_id`, due at `now`, to `until`: something still
+/// refuses it (an unpaid bill, an organization it pays for; D19), described by `blockers` (the
+/// codes and details for the audit record). The account stays disabled and may still undo its
+/// request by signing in. Records `account.deletion_postponed` by the server. Returns `false`
+/// if it waits for no deletion that is due (nothing changed).
+pub async fn postpone_deletion(
+    pool: &Pool,
+    user_id: i64,
+    until: i64,
+    blockers: serde_json::Value,
+    now: i64,
+) -> Result<bool> {
+    let mut tx = db::begin_immediate(pool).await?;
+    let postponed = sqlx::query(
+        "UPDATE users SET deleting_at = ?, updated_at = ? WHERE id = ? \
+         AND deleting_at IS NOT NULL AND deleting_at <= ?",
+    )
+    .bind(until)
+    .bind(now)
+    .bind(user_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if postponed {
+        audit::record_in(
+            &mut tx,
+            &Record::new(user_id, "account.deletion_postponed", Actor::Server)
+                .details(serde_json::json!({ "at": until, "blockers": blockers })),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(postponed)
+}
+
 /// The accounts whose deletion is due at `now`.
 pub async fn due_deletions(pool: &Pool, now: i64) -> Result<Vec<User>> {
     let sql = format!(

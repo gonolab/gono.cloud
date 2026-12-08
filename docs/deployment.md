@@ -358,7 +358,10 @@ account without one, may also ask for its own deletion on the account page or in
 program, after confirming it is its user; admins and the accounts an admin or the CLI made with
 a password may not. Such an account is disabled at once; signing in within 7 days, with a bound
 identity or the password, leads to a page that undoes it; then the server deletes it as an
-administrator would. What goes and what stays:
+administrator would. If by then a bill issued in those days is unpaid, or the account pays for
+an organization, the deletion waits another 7 days (audited as `account.deletion_postponed`)
+and the account is told by mail to sign in, undo the request, settle and ask again. What goes
+and what stays:
 
 | What | When it goes |
 |---|---|

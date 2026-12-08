@@ -181,6 +181,25 @@ pub async fn review(
             currency: bill.currency,
         });
     }
+    let blockers = blockers(pool, user_id).await?;
+    let orders: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE user_id = ? AND status <> 'pending'")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await?;
+    if orders > 0 {
+        endings.push(Ending::Records {
+            orders,
+            years: retention_years,
+        });
+    }
+    Ok(Review { blockers, endings })
+}
+
+/// What refuses the deletion of account `user_id` now ([`Blocker`]): its unpaid bills, oldest
+/// first, and the organization it pays for. The janitor postpones a deletion that is due while
+/// there is one (D19).
+pub async fn blockers(pool: &Pool, user_id: i64) -> Result<Vec<Blocker>> {
     let mut blockers: Vec<Blocker> = bills::unpaid(pool, user_id)
         .await?
         .into_iter()
@@ -195,16 +214,5 @@ pub async fn review(
             name: organization.name,
         });
     }
-    let orders: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE user_id = ? AND status <> 'pending'")
-            .bind(user_id)
-            .fetch_one(pool)
-            .await?;
-    if orders > 0 {
-        endings.push(Ending::Records {
-            orders,
-            years: retention_years,
-        });
-    }
-    Ok(Review { blockers, endings })
+    Ok(blockers)
 }

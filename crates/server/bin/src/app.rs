@@ -2484,6 +2484,7 @@ mod tests {
             billing_retention_years: 10,
             reminders: None,
             quota: None,
+            deletions: None,
         }
         .run_once()
         .await;

@@ -331,3 +331,92 @@ async fn a_postpaid_bill_is_paid_on_its_page() {
         .await;
     assert_eq!(again.location(), href);
 }
+
+/// D19: a deletion that comes due while a bill issued during the cooling-off period is unpaid
+/// waits another cooling-off period, and the account is told; once the bill is paid, the
+/// janitor deletes it.
+#[tokio::test]
+async fn a_due_deletion_waits_for_an_unpaid_bill() {
+    use crate::{
+        janitor::{DeletionNotices, Janitor},
+        mail::MemoryMailer,
+    };
+
+    let f = fixture().await;
+    let db = &f.state.db;
+    let alice = users::get(db, &Username::new("alice").unwrap())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET email = 'alice@example.com' WHERE id = ?")
+        .bind(alice.id)
+        .execute(db)
+        .await
+        .unwrap();
+    let now = db::unix_now();
+    let asked = now - users::DELETION_DELAY_SECS - 60;
+    // Asked a week ago (an account an admin made cannot ask itself).
+    let due = |at: i64| {
+        sqlx::query("UPDATE users SET enabled = 0, deleting_at = ? WHERE id = ?")
+            .bind(at)
+            .bind(alice.id)
+            .execute(db)
+    };
+    due(now - 60).await.unwrap();
+    sqlx::query(
+        "INSERT INTO bills (id, number, user_id, currency, period_start, period_end, amount, \
+         state, issued_at, due_at, created_at, updated_at) \
+         VALUES (1, 'B1ABCDEFGH', ?, 'CNY', ?, ?, 1000, 'issued', ?, ?, ?, ?)",
+    )
+    .bind(alice.id)
+    .bind(asked)
+    .bind(asked + HOUR)
+    .bind(asked + HOUR)
+    .bind(now + 86_400)
+    .bind(asked)
+    .bind(asked)
+    .execute(db)
+    .await
+    .unwrap();
+    let mailer = Arc::new(MemoryMailer::default());
+    let janitor = Janitor {
+        db: db.clone(),
+        uploads: f.state.uploads.clone(),
+        s3: None,
+        layout: f.state.dav.fs().layout().clone(),
+        deleted_retention_secs: 7 * 86_400,
+        billing_retention_years: 10,
+        reminders: None,
+        quota: None,
+        deletions: Some(DeletionNotices {
+            mailer: mailer.clone(),
+            base_url: super::ORIGIN.parse().unwrap(),
+            utc_offset: 8 * 3600,
+        }),
+    };
+    janitor.run_once().await;
+    let waiting = users::by_id(db, alice.id).await.unwrap().unwrap();
+    assert!(!waiting.enabled);
+    let until = waiting.deleting_at.unwrap();
+    assert!(until >= now + users::DELETION_DELAY_SECS, "{until}");
+    let sent = mailer.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "alice@example.com");
+    assert!(sent[0].text.contains("B1ABCDEFGH"), "{}", sent[0].text);
+    assert!(sent[0].text.contains("¥10.00"), "{}", sent[0].text);
+    // It may still undo its request by signing in.
+    assert!(
+        users::cancel_deletion(db, alice.id, Actor::User, None, now)
+            .await
+            .unwrap()
+    );
+    // Paid, it asks again, and the deletion goes ahead when it is due.
+    sqlx::query("UPDATE bills SET state = 'paid', paid_at = ? WHERE id = 1")
+        .bind(now)
+        .execute(db)
+        .await
+        .unwrap();
+    due(now - 60).await.unwrap();
+    janitor.run_once().await;
+    assert!(users::by_id(db, alice.id).await.unwrap().is_none());
+    assert_eq!(mailer.sent().len(), 1);
+}

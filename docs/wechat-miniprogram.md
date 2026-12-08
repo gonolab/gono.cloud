@@ -1056,7 +1056,7 @@ With `wechat.allow_signup` (off by default), `session` answers a WeChat bound to
 - `POST /gono/v1/wechat/account/delete {"code", "platform", "confirm"}` (Bearer, a fresh code of
   the session's WeChat, `confirm` the username) asks for the deletion of an account whose
   `can_delete` is true: `204`. The account is disabled at once, its sessions end, and the server
-  deletes it 7 days later. Until then `session` answers `409 {"error": "deletion_pending",
+  deletes it 7 days later (7 more while a bill issued meanwhile is unpaid). Until then `session` answers `409 {"error": "deletion_pending",
   "until"}`. `not_permitted` (403) for an account whose `can_delete` is false, or another WeChat's
   code; `409 deletion_blocked` while `account/deletion` lists blockers. Deleting it deletes its
   devices, entitlements and files (these after `storage.deleted_retention_days`); its audit

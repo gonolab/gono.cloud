@@ -30,7 +30,7 @@ use crate::{
     app::{self, AppState},
     auth::Authenticator,
     files::Files,
-    janitor::{EventDelivery, Janitor, QuotaReview, Reminders, ServiceGrants},
+    janitor::{DeletionNotices, EventDelivery, Janitor, QuotaReview, Reminders, ServiceGrants},
     logging::{self, Destination},
     mail::{Mailer, SmtpMailer},
     oauth::OAuth,
@@ -408,6 +408,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         quota: Some(QuotaReview {
             quotas,
             mailer: mailer.as_ref().map(|(_, mailer)| mailer.clone()),
+            base_url: config.server.base_url.clone(),
+            utc_offset: crate::janitor::notice_offset(&products),
+        }),
+        deletions: mailer.as_ref().map(|(_, mailer)| DeletionNotices {
+            mailer: mailer.clone(),
             base_url: config.server.base_url.clone(),
             utc_offset: crate::janitor::notice_offset(&products),
         }),

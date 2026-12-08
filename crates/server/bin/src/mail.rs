@@ -426,6 +426,53 @@ pub fn quota_cleaned(
     })
 }
 
+/// The notice that the deletion of `username`, due after its cooling-off period, is postponed
+/// to `until` (in `utc_offset`, seconds east of UTC) because of `blockers` (D19).
+pub fn deletion_postponed(
+    base_url: &Url,
+    username: &str,
+    blockers: &[gono_server_core::deletion::Blocker],
+    until: i64,
+    utc_offset: i64,
+) -> Composed {
+    use gono_server_core::deletion::Blocker;
+
+    let origin = origin(base_url);
+    let link = format!("{}/login", base_url.as_str().trim_end_matches('/'));
+    bilingual(|lang| {
+        let t = lang.t();
+        let reasons: Vec<String> = blockers
+            .iter()
+            .map(|blocker| match blocker {
+                Blocker::UnpaidBill {
+                    number,
+                    amount,
+                    currency,
+                } => fill(
+                    t.mail_postponed_bill,
+                    &[
+                        number,
+                        &crate::files::account::purchase::money(*amount, currency),
+                    ],
+                ),
+                Blocker::PaysForOrganization { name } => {
+                    fill(t.mail_postponed_organization, &[name])
+                }
+                _ => String::new(),
+            })
+            .filter(|line| !line.is_empty())
+            .collect();
+        let until = crate::files::view::zoned(lang, until, utc_offset);
+        (
+            t.mail_postponed_subject.to_owned(),
+            fill(
+                t.mail_postponed_text,
+                &[username, &origin, &reasons.join("\n"), &until, &link],
+            ),
+        )
+    })
+}
+
 /// What the mails of an auto-renewal of `username` to `product` share: the account, the
 /// product, the end of the time paid (in `utc_offset`, seconds east of UTC) and the link to
 /// the product's purchase page, where auto-renewal is managed.
