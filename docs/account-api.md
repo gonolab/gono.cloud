@@ -543,7 +543,8 @@ their last change, as transaction records must, and its audit records 180 days
 A server sells the licence-only products that have a `[products.<slug>.sale]` table
 (`docs/deployment.md`, "Licences"): list prices per currency for the plans it sells, and
 optionally a launch offer, lower prices per currency for plans bought between two times. The
-purchase page shows the first currency of the configuration.
+purchase page shows the currency of `?currency=` when the sale has prices in it, else the first
+one a payment channel of the sale charges, else the first of the configuration.
 
 - **What an account pays** for a plan is the lowest of its list price, its offer price while the
   offer runs, the price the account keeps for the plan, and the price with a coupon typed at

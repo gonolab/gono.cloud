@@ -281,8 +281,8 @@ pub struct QuoteQuery {
 }
 
 /// `GET /gono/v1/wechat/products/<product>/quote?kind=&plan=&quantity=&currency=&coupon=`: one
-/// quote (`kind` `plan`, `upgrade`, `seats` or `codes`; the sale's first currency unless
-/// given), or `409 {"error": <refusal>}` (`not_sold`, `nothing_to_upgrade`, `coupon_used_up`,
+/// quote (`kind` `plan`, `upgrade`, `seats` or `codes`; unless given, the first currency a
+/// payment channel of the sale charges), or `409 {"error": <refusal>}` (`not_sold`, `nothing_to_upgrade`, `coupon_used_up`,
 /// ...). With `organization=true`, for the organization the account pays for.
 pub async fn quote(
     State(state): State<AppState>,

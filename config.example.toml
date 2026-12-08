@@ -265,7 +265,8 @@ allowed_endpoints = []
 #
 # [products.example-app.sale]
 # The purchase page of a licence-only product (/account/purchase/example-app), with prices in
-# minor units' decimals per currency. The page shows the first currency. Needs [licence].
+# minor units' decimals per currency. The page shows ?currency=, else the first currency a
+# payment channel of the sale charges, else the first. Needs [licence].
 # terms_url = "https://example.com/terms"
 # utc_offset = "+08:00"           # the time zone of the offer's end and of reminders
 # [products.example-app.sale.prices.CNY]

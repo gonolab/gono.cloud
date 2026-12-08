@@ -645,8 +645,8 @@ unless the buyer chooses auto-renewal (`renewal` below). Each call takes
 the currency's minor unit (fen), times in UNIX seconds.
 
 **`GET /gono/v1/wechat/products/<product>/prices?coupon=<typed>&currency=<code>`**: what the
-account pays now, in `currency` if the sale has it and a channel charges it, else in the first
-such currency (the sale's first without channels).
+account pays now, in `currency` if the sale has prices in it, else in the first currency a
+payment channel of the sale charges (the sale's first when none does).
 
 ```json
 {
@@ -697,7 +697,7 @@ such currency (the sale's first without channels).
 
 **`GET /gono/v1/wechat/products/<product>/quote?kind=&plan=&quantity=&currency=&coupon=`**: one
 quote as above. `kind` is `plan`, `upgrade`, `seats` (`quantity` seats) or `codes`
-(`quantity` codes of `plan` to give, at most 100); `currency` defaults to the sale's first.
+(`quantity` codes of `plan` to give, at most 100); `currency` defaults as in `prices`.
 `409` with the reason: `not_sold` (no price for that plan or currency, a trial plan),
 `nothing_to_upgrade` (no time of a lower tier), `perpetual` (an upgrade to a perpetual plan:
 it is bought as a plan), `no_seats` (no time, or the tier sells no seats), `bad_quantity`, or
@@ -714,7 +714,7 @@ product's plugin refuses it (show `message` as it is). The session alone is enou
 `{"kind", "plan", "quantity", "currency", "coupon", "pay"}`: places an order at its quote (as
 `quote` gives it) and starts paying it. `pay` is a `methods[].pay`, or `free` for an order that
 costs nothing (a coupon or an upgrade's credit covers it); `quantity` defaults to 1 and
-`currency` to the sale's first. `201`:
+`currency` as in `prices`. `201`:
 
 ```json
 {

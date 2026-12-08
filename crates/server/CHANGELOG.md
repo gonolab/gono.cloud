@@ -33,7 +33,8 @@ compatible within a major version: released clients keep working with newer serv
 - A paid order grants its plan and locks its offer price in one transaction; an order whose
   account was deleted while the payment was under way is kept as paid, for a refund.
 - The purchase page of a product on sale, `/account/purchase/<product>`: the account's
-  subscription, and each plan with what the account pays in the sale's first currency, the list
+  subscription, and each plan with what the account pays in the page's currency (`?currency=`,
+  else the first a payment channel of the sale charges, else the sale's first), the list
   price struck through beside a lower price, and until when the subscription is paid if the plan
   is bought now. Without a payment channel the page says that payment is not open. Inside
   WeChat's own browser it asks the user to open it in their browser. The products

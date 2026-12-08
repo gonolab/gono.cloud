@@ -1568,8 +1568,9 @@ sudo systemctl restart gono-cloud
 - **Selling.** A `[products.<slug>.sale]` table puts a product on sale: its purchase page
   `/account/purchase/<product>` lists the plans with their prices, and the products tab links
   to it. Prices are lists per currency, of plan IDs and strings with at most two decimals, so
-  that none is rounded; a plan without a price is not sold. The page shows the first currency
-  of the configuration. The optional offer has lower prices for plans bought from `starts`
+  that none is rounded; a plan without a price is not sold. The page shows the currency of
+  `?currency=` when the sale has prices in it, else the first one a payment channel of the
+  sale charges, else the first of the configuration. The optional offer has lower prices for plans bought from `starts`
   until `ends`, both with their offset, per currency too:
 
   ```toml
