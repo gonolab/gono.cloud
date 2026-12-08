@@ -1,0 +1,12 @@
+Keys for the fixtures of the WeChat Pay plugin only, made with openssl for the tests (the
+certificate is valid until 2126). They belong to no merchant and to WeChat Pay in no way: never
+use them anywhere else.
+
+- merchant.pem, merchant-public.pem: the merchant's API key (`keys.merchant`).
+- platform-private.pem: signs the recorded answers and notifications, as WeChat Pay would;
+  platform.pem is its public key (`keys.platform`, public-key mode) and
+  platform-certificate.pem a certificate of it (serial 5157F09E...; certificate mode).
+- api_v3.key: the APIv3 key (`keys.api_v3`) that encrypts notifications and certificates.
+
+`cargo test -p gono-server-plugins --test channels` checks that the fixtures are what these
+keys make; with GONO_WRITE_FIXTURES=1 it writes them again.

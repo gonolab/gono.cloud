@@ -1,0 +1,449 @@
+{
+  "calls": [
+    {
+      "call": "methods",
+      "client": "browser",
+      "expect": [
+        {
+          "id": "page",
+          "kind": "redirect",
+          "label": "支付宝"
+        }
+      ],
+      "language": "zh"
+    },
+    {
+      "call": "methods",
+      "client": "mobile-browser",
+      "expect": [
+        {
+          "id": "wap",
+          "kind": "redirect",
+          "label": "Alipay"
+        }
+      ],
+      "language": "en"
+    },
+    {
+      "call": "methods",
+      "client": "wechat-browser",
+      "expect": [],
+      "language": "zh"
+    },
+    {
+      "call": "methods",
+      "client": "mini-program",
+      "expect": [],
+      "language": "zh"
+    },
+    {
+      "call": "create",
+      "method": "page",
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "browser",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": null
+      },
+      "return-url": "https://cloud.example.com/account/orders/1?check=1"
+    },
+    {
+      "call": "create",
+      "method": "wap",
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "payer": {
+        "client": "mobile-browser",
+        "ip": "203.0.113.7",
+        "language": "zh",
+        "openid": null
+      },
+      "return-url": "https://cloud.example.com/account/orders/1?check=1"
+    },
+    {
+      "call": "notification",
+      "expect": {
+        "answer": {
+          "body": "success",
+          "status": 200
+        },
+        "reports": [
+          {
+            "amount": {
+              "amount": 9800,
+              "currency": "CNY"
+            },
+            "at": 1796696970,
+            "channel-ref": "2026120822001400000000000001",
+            "kind": "paid",
+            "order": "G1ABCDEFGH"
+          }
+        ]
+      },
+      "request": {
+        "body": "gmt_create=2026-12-08+10%3A29%3A00&charset=utf-8&seller_email=seller%40example.com&subject=Example+App+%C2%B7+Yearly&buyer_id=2088000000000001&invoice_amount=98.00&notify_id=2026120800222102930000000001&fund_bill_list=%5B%7B%22amount%22%3A%2298.00%22%2C%22fundChannel%22%3A%22ALIPAYACCOUNT%22%7D%5D&notify_type=trade_status_sync&trade_status=TRADE_SUCCESS&receipt_amount=98.00&app_id=2021000000000001&buyer_pay_amount=98.00&seller_id=2088000000000002&gmt_payment=2026-12-08+10%3A29%3A30&notify_time=2026-12-08+10%3A29%3A31&version=1.0&out_trade_no=G1ABCDEFGH&total_amount=98.00&trade_no=2026120822001400000000000001&auth_app_id=2021000000000001&point_amount=0.00&sign_type=RSA2&sign=sSw5vvlHA63shqONqzFn3BmqARFuw9TT%2Fr3hCcJ9aH%2B6vbv4qkC%2FxsaEU9UHI3U%2FLNt7g6cyNRIX2YRZ1472MQZWSiib5naFo9ByIw%2BmcAzyjYU4EbI0w8ffgRZw1FlAUbXj%2BVP9nBM0RkU%2FxTlWAazqFM2DX9f1wfoDF%2FOlALCIhq9JFxCi9R5V2nL8j2OgllIJvRkDfY6usEqRf9TZ1MYmV%2BQCYnqClzUL4k1cIwpf7irL1XOuCm69PrU7w0xlNwpXQetx9UAkcWXZHgzTAlJisma8NJA7nxG87nNSv%2F1MgokIcPJnx9aVlwQ0nQ5L8PEhN76DWMtIsaoGyGK0rQ%3D%3D",
+        "headers": [
+          [
+            "content-type",
+            "application/x-www-form-urlencoded; charset=utf-8"
+          ]
+        ],
+        "query": ""
+      }
+    },
+    {
+      "call": "notification",
+      "expect": {
+        "answer": {
+          "body": "fail",
+          "status": 400
+        },
+        "reports": []
+      },
+      "request": {
+        "body": "gmt_create=2026-12-08+10%3A29%3A00&charset=utf-8&seller_email=seller%40example.com&subject=Example+App+%C2%B7+Yearly&buyer_id=2088000000000001&invoice_amount=98.00&notify_id=2026120800222102930000000001&fund_bill_list=%5B%7B%22amount%22%3A%2298.00%22%2C%22fundChannel%22%3A%22ALIPAYACCOUNT%22%7D%5D&notify_type=trade_status_sync&trade_status=TRADE_SUCCESS&receipt_amount=98.00&app_id=2021000000000001&buyer_pay_amount=98.00&seller_id=2088000000000002&gmt_payment=2026-12-08+10%3A29%3A30&notify_time=2026-12-08+10%3A29%3A31&version=1.0&out_trade_no=G1ABCDEFGH&total_amount=98.00&trade_no=2026120822001400000000000001&auth_app_id=2021000000000001&point_amount=0.00&sign_type=RSA2&sign=TJ5bGaflFwE55A2jVsaDJD0%2FTSWZGz2pvi%2B77PRNz6tBeawPyEG8CmBLd%2FkRGbOLiNhsmXi0YKLPaA1PL%2B7FPzEcNqmvu6g%2BW%2F7ojG90A3PK0s7u%2F%2BTku%2FHoBavDzBiIUsq3S2RSzF7Y2v9AlXBFSesTnzlCcC09YuX%2F2vhmEfiOjlP3LCg2kPW9i6R%2BaI5YFJxo55F%2FBWjPEfuhh%2FA0xzWIyvcf5J%2B91m1A2HSIZaVt3Xx8JJWPLq4nQOB5I9xDijGxLDyebwhmbbIAkhnTu7lASR9xzv%2FsNhZzGMzc8Lvv9qglrxK%2Bm07f%2FASguy9cvBySyzNBd0ZN%2Fupz4%2Fa8Bg%3D%3D",
+        "headers": [
+          [
+            "content-type",
+            "application/x-www-form-urlencoded; charset=utf-8"
+          ]
+        ],
+        "query": ""
+      }
+    },
+    {
+      "call": "notification",
+      "expect": {
+        "answer": {
+          "body": "success",
+          "status": 200
+        },
+        "reports": [
+          {
+            "amount": null,
+            "channel-ref": "2026120822001400000000000001/R1ABCDEFGH",
+            "kind": "refunded",
+            "order": "G1ABCDEFGH",
+            "refund": "R1ABCDEFGH"
+          }
+        ]
+      },
+      "request": {
+        "body": "gmt_create=2026-12-08+10%3A29%3A00&charset=utf-8&seller_email=seller%40example.com&subject=Example+App+%C2%B7+Yearly&buyer_id=2088000000000001&invoice_amount=98.00&fund_bill_list=%5B%7B%22amount%22%3A%2298.00%22%2C%22fundChannel%22%3A%22ALIPAYACCOUNT%22%7D%5D&notify_type=trade_status_sync&trade_status=TRADE_SUCCESS&receipt_amount=98.00&app_id=2021000000000001&buyer_pay_amount=98.00&seller_id=2088000000000002&gmt_payment=2026-12-08+10%3A29%3A30&notify_time=2026-12-08+10%3A29%3A31&version=1.0&out_trade_no=G1ABCDEFGH&total_amount=98.00&trade_no=2026120822001400000000000001&auth_app_id=2021000000000001&point_amount=0.00&notify_id=2026120800222103100000000002&out_biz_no=R1ABCDEFGH&refund_fee=1.00&gmt_refund=2026-12-08+10%3A31%3A00.000&sign_type=RSA2&sign=QBVAJHlVhHWhZfwqsNfOAz%2FMCqVutRiHjfbaos5D8wxat0Ia3lf3YG1Ukl6kQJMjRq1TlBSpwwZRlLsNQYatqKpijcD6P53Mw9EqXNA8bSj8iD0%2FPe8vpjXdUi5HL4WKI72CcGunxuyu1WPTzEooD9TmrtQEZKlGUCIu19giBdlI1Aff2uRns30nnV6AvWby3ahxYhyrWwb90XE4b%2B1tV8f1Ugh9cMK%2Fu9q1obP%2BBI41%2B0bD8Ecrxe%2BdduWfRY2ElX7mD1jXaoCps%2BvTdpp%2BLm5WDE8cLeXhTX%2BiI8fJrOOORh%2BS%2Bcci21sbqYazDRRgENvjkDMZxMuEHFVWTpZvNw%3D%3D",
+        "headers": [
+          [
+            "content-type",
+            "application/x-www-form-urlencoded; charset=utf-8"
+          ]
+        ],
+        "query": ""
+      }
+    },
+    {
+      "call": "query",
+      "expect": {
+        "ok": {
+          "amount": {
+            "amount": 9800,
+            "currency": "CNY"
+          },
+          "at": 1796696970,
+          "channel-ref": "2026120822001400000000000001",
+          "kind": "paid"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "query",
+      "expect": {
+        "ok": {
+          "kind": "pending"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "query",
+      "expect": {
+        "err": {
+          "failed": "the signature does not verify"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "close",
+      "expect": {
+        "ok": null
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "refund",
+      "expect": {
+        "ok": {
+          "amount": {
+            "amount": 100,
+            "currency": "CNY"
+          },
+          "at": 1796697060,
+          "channel-ref": "2026120822001400000000000001/R1ABCDEFGH",
+          "kind": "refunded",
+          "refund": "R1ABCDEFGH"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "refund": {
+        "amount": {
+          "amount": 100,
+          "currency": "CNY"
+        },
+        "number": "R1ABCDEFGH",
+        "reason": "asked by the buyer"
+      }
+    },
+    {
+      "call": "refund",
+      "expect": {
+        "err": {
+          "refused": {
+            "code": "ACQ.TRADE_STATUS_ERROR"
+          }
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      },
+      "refund": {
+        "amount": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "number": "R2ABCDEFGH",
+        "reason": "again"
+      }
+    }
+  ],
+  "http": [
+    {
+      "request": {
+        "method": "post",
+        "url": "https://openapi.alipay.com/gateway.do"
+      },
+      "response": {
+        "body": "{\"alipay_trade_query_response\":{\"buyer_logon_id\":\"tes***@example.com\",\"buyer_pay_amount\":\"98.00\",\"buyer_user_id\":\"2088000000000001\",\"code\":\"10000\",\"invoice_amount\":\"98.00\",\"msg\":\"Success\",\"out_trade_no\":\"G1ABCDEFGH\",\"point_amount\":\"0.00\",\"receipt_amount\":\"98.00\",\"send_pay_date\":\"2026-12-08 10:29:30\",\"total_amount\":\"98.00\",\"trade_no\":\"2026120822001400000000000001\",\"trade_status\":\"TRADE_SUCCESS\"},\"sign\":\"ykJHcm6C6xL3frgBFdLflVevQAst1jwf2orNpXqXK1Zr5pAJjCouryChKe3NixCOdhUZBn7pvskU6cgFP4ylybtC3ba2PYVPM4EZed4sC1XehfKfMWvfo9YkT3b8fjOpqv/TA0WJwo/FlJWlQY+6iQr5eImXcVBcRsao6eGgkB2vtLmaUkupI1DF6vDbYHn/Xinswz087hVChqwE6tVQpQ6I95bYocyEdFR2+9P6sDT6/7hadaGOuhDyQGGAC6e5gJYzdwJfH2CrEpcDnzbvuKGOVDNjYC1uWyVVfYUfXCkLVJu2FC3XBhMuaR5EUM9nFVjUCmyfFQPL9li9Eza3aQ==\"}",
+        "headers": [
+          [
+            "content-type",
+            "text/html;charset=utf-8"
+          ]
+        ],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://openapi.alipay.com/gateway.do"
+      },
+      "response": {
+        "body": "{\"alipay_trade_query_response\":{\"code\":\"40004\",\"msg\":\"Business Failed\",\"sub_code\":\"ACQ.TRADE_NOT_EXIST\",\"sub_msg\":\"交易不存在\",\"out_trade_no\":\"G1ABCDEFGH\"},\"sign\":\"W9fD0HOvAOSKEP6ABoD3Gv5oXaE2cIbqtEZqPgR/GKty/tNJbuIrgbATg7Do73pwYI0QlzahT8m3iomM90FMuN3Dh1WvoWm7lsteE2JZEjLObu9/NiI7hC5hF3v9X1PTDL/7Tfgg+A70rYNs0WbddNwIPbkjmaUbGJhBqQB9R9Y7ObqhHNkuAl460itybaSoCABnV6rL/sfpsJimJ8Fko0GB6Q/thEjwbedlOsIKlzG+9XP9qz5A0ggtv+Mi2uIjeppy3P/Q30szcqnxdt4p/BCtqkEjKHVZ1vx5QIGrmKPdEf9ycToIYSeHi43Q/3lPuzI/mkut/1lSzFB6gUGWYA==\"}",
+        "headers": [
+          [
+            "content-type",
+            "text/html;charset=utf-8"
+          ]
+        ],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://openapi.alipay.com/gateway.do"
+      },
+      "response": {
+        "body": "{\"alipay_trade_query_response\":{\"buyer_logon_id\":\"tes***@example.com\",\"buyer_pay_amount\":\"98.00\",\"buyer_user_id\":\"2088000000000001\",\"code\":\"10000\",\"invoice_amount\":\"98.00\",\"msg\":\"Success\",\"out_trade_no\":\"G1ABCDEFGH\",\"point_amount\":\"0.00\",\"receipt_amount\":\"98.00\",\"send_pay_date\":\"2026-12-08 10:29:30\",\"total_amount\":\"98.00\",\"trade_no\":\"2026120822001400000000000001\",\"trade_status\":\"TRADE_SUCCESS\"},\"sign\":\"AwEYo/3v365oKef/+EspBJOXt+Gxd8udRDgLOx+rgLRUDi6695OkjKxndk3dBk5FA2k6R0IVUSlO5N/cuawPqec/Uk3+SXllZYf9wr4FNls1BBjwvIcfK4Zx4/iwpMQm3Eb2gFcdiykspPBtXRn+uYh0xYwm9xttExr6vnAVXCSYIwtvBOh/56JlRReLMTSSoYu3APyvyr013W7oLPy279rG6n6sV2DKbf+KDcoXVTM6vJdQYFUreF9tFTqC47eWY5q7QG3ngqSNTdFsZMKisH+d7aKkTriarS4OX3QbggfO9Xi5gYTYOEQnAsSMdjfR2R65KYxeYFqWqyfAgTFb1w==\"}",
+        "headers": [
+          [
+            "content-type",
+            "text/html;charset=utf-8"
+          ]
+        ],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://openapi.alipay.com/gateway.do"
+      },
+      "response": {
+        "body": "{\"alipay_trade_close_response\":{\"code\":\"10000\",\"msg\":\"Success\",\"out_trade_no\":\"G1ABCDEFGH\",\"trade_no\":\"2026120822001400000000000001\"},\"sign\":\"S42e00Gxyy7bxhaG6VBH/7V3UjLs9guJj0JWk2Fq8MW8gzz1df9o8Icgfhv5KDxzLg0lbwbfMlc41scRmjp7qU8VXJEEDBESs6HTAHabCDJgrH6h3DKiI72ZjFzJ0vu/zcFLe37Eb+YlPP1kgOndMdkzY3BxMJCpcUl5+b+mf/BoEPrgNrxXVk73QoLvJBuUTMz4B5umih5DvvZvvip1ebwYnXK9YLm+4dAlYupthwUFmrJ87wjV7QjoG4qitu+AQrzlMfy9O8tQPwFWNvj7e9Xzt/ilpyl0sd6mm2H1VEk0O49jjDhp8BUxirG5Pxk7s9q+qS9mzAqeSbswhrDV7w==\"}",
+        "headers": [
+          [
+            "content-type",
+            "text/html;charset=utf-8"
+          ]
+        ],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://openapi.alipay.com/gateway.do"
+      },
+      "response": {
+        "body": "{\"alipay_trade_refund_response\":{\"code\":\"10000\",\"msg\":\"Success\",\"buyer_logon_id\":\"tes***@example.com\",\"fund_change\":\"Y\",\"gmt_refund_pay\":\"2026-12-08 10:31:00\",\"out_trade_no\":\"G1ABCDEFGH\",\"refund_fee\":\"1.00\",\"trade_no\":\"2026120822001400000000000001\"},\"sign\":\"D/33Zv4XmjzqThWSTNcmk/FqpEYWC7LH8Pl3TRvcYFPU6tz16z8e/PTGfuuXtcBw8ihmWedsokUfQsC3F7LQhExBED6AtSRuku2JjWuQBKHXL7sk4jpohV0jK4sn7gpIp+HtkDUs8jbaOH5rfGYS26D6di6F9u5LWyKUToj9sZnNALv4mMya0ouEMaCYU7oZBya6Eb//5PERiX+nhoRIB9PGnpAKWwcgvz11aK4xfTJvryxyqkMG4xUlRzPJtpk1ZN6GJ0tBRupo3yKMqeduQ4k4p6FNQy7l0aAPYTZAXtIL9xlRtGYwvJ984SXJ1R9ghwdU7KSGKiZbKXR6dD48Pg==\"}",
+        "headers": [
+          [
+            "content-type",
+            "text/html;charset=utf-8"
+          ]
+        ],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://openapi.alipay.com/gateway.do"
+      },
+      "response": {
+        "body": "{\"alipay_trade_refund_response\":{\"code\":\"40004\",\"msg\":\"Business Failed\",\"sub_code\":\"ACQ.TRADE_STATUS_ERROR\",\"sub_msg\":\"交易状态不合法\"},\"sign\":\"rlBYi0d+YjIg3xMHoK/hBcZxTWIJNVbqETZEz0A+EdknA9gHBBPWV366yr/OdS2Y7G+3ZRxG6wm6lD4oSTiQcLl3Ewr48bcgZxa4rkdAwIePI3G5mP2hlk77cO/NFkLWmclLT8VK0d1ogaKLUb5L64HUjtm9jrF4l6wOr/c+R+FrMcjzjQukv7H+yIKVD3NYKVumXoEnFQRiHCYKY5X6UU06f/VnSv4cvePEntgbhDFJpXQJ2MdNqphQeXSxEekwhhVx5N+fSqYxj5G7Kq5lzOFuk6lnxy9OtaSJoSgLO5G3py4PPJBEb99F7hTry+TmH9fY3Zfi26PVxVnEmjaNKg==\"}",
+        "headers": [
+          [
+            "content-type",
+            "text/html;charset=utf-8"
+          ]
+        ],
+        "status": 200
+      }
+    }
+  ],
+  "http-hosts": [
+    "openapi.alipay.com"
+  ],
+  "id": "alipay",
+  "keys": {
+    "alipay": "keys/alipay.pem",
+    "app": "keys/app.pem"
+  },
+  "now": 1796697000,
+  "settings": {
+    "app_id": "2021000000000001"
+  },
+  "world": "payment"
+}

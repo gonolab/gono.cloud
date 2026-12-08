@@ -1742,6 +1742,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gono-plugin-alipay"
+version = "3.3.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gono-plugin-example-product"
 version = "3.3.0"
 dependencies = [
@@ -1769,6 +1778,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gono-plugin-wechat-pay"
+version = "3.3.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gono-protocol"
 version = "3.3.0"
 dependencies = [
@@ -1785,6 +1803,7 @@ version = "3.3.0"
 dependencies = [
  "anyhow",
  "askama",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "clap",

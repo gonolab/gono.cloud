@@ -412,6 +412,9 @@ pub struct Set {
     pub products: BTreeMap<String, Arc<dyn Product>>,
     /// What each plugin is, by world and ID.
     pub inspections: BTreeMap<(World, String), Inspection>,
+    /// The currencies each payment channel charges (`[payments.<id>] currencies`), so that a
+    /// reload changes them with the plugins.
+    pub currencies: BTreeMap<String, Vec<String>>,
 }
 
 impl Set {
@@ -427,6 +430,15 @@ impl Set {
         }
         self.inspections
             .insert((world, id.to_owned()), loaded.inspection);
+    }
+
+    /// Whether payment channel `id` is loaded and charges `currency`.
+    pub fn charges(&self, id: &str, currency: &str) -> bool {
+        self.payments.contains_key(id)
+            && self
+                .currencies
+                .get(id)
+                .is_some_and(|currencies| currencies.iter().any(|c| c == currency))
     }
 }
 
@@ -484,7 +496,10 @@ pub async fn load_payments(
     let mut errors = Vec::new();
     for (id, config) in payments {
         match host.load(&Spec::payment(id, config, base_url)).await {
-            Ok(loaded) => set.insert(id, loaded),
+            Ok(loaded) => {
+                set.insert(id, loaded);
+                set.currencies.insert(id.clone(), config.currencies.clone());
+            }
             Err(error) => errors.push((id.clone(), error)),
         }
     }
