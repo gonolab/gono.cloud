@@ -38,6 +38,7 @@
 pub mod account;
 mod ops;
 pub(crate) mod pages;
+pub(crate) mod plugin_pages;
 mod upload;
 pub(crate) mod view;
 mod zip;
@@ -180,6 +181,14 @@ pub fn routes() -> Router<AppState> {
             post(account::purchase::start_trial),
         )
         .route(&format!("{}/{{product}}", pages::PREFIX), get(pages::home))
+        .route(
+            &format!("{}/{{product}}/x/", pages::PREFIX),
+            get(plugin_pages::web).post(plugin_pages::web),
+        )
+        .route(
+            &format!("{}/{{product}}/x/{{*path}}", pages::PREFIX),
+            get(plugin_pages::web).post(plugin_pages::web),
+        )
         .route(
             &format!("{}/{{product}}/{{page}}", pages::PREFIX),
             get(pages::page),

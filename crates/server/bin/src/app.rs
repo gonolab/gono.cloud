@@ -307,6 +307,20 @@ pub fn router(state: AppState) -> Router {
         use gono_protocol::connect::paths;
         router = router.route(paths::WEBSOCKET, get(connect::websocket));
     }
+    // The endpoints of product plugins for the products' apps (`files::plugin_pages`).
+    {
+        use crate::files::plugin_pages::{self, API_PREFIX, MAX_BODY_BYTES};
+        let limit = axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES);
+        router = router
+            .route(
+                &format!("{API_PREFIX}{{product}}/x/"),
+                any(plugin_pages::api).layer(limit),
+            )
+            .route(
+                &format!("{API_PREFIX}{{product}}/x/{{*path}}"),
+                any(plugin_pages::api).layer(limit),
+            );
+    }
     if let Some(admin) = &state.admin {
         router = router.merge(admin::routes(admin.prefix()));
     }

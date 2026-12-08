@@ -1,0 +1,60 @@
+{%- extends "layout.html" -%}
+{%- block title %}{{ title }}{% endblock -%}
+{%- block head %}
+{%- if let Some((url, seconds)) = poll %}
+<noscript><meta http-equiv="refresh" content="{{ seconds }}"></noscript>
+{%- endif %}
+{%- endblock -%}
+{%- block body -%}
+<main class="container site-main" id="main" tabindex="-1">
+<article class="panel"><div class="panel-body prose plugin-page"{% if let Some((url, seconds)) = poll %} data-plugin-poll="{{ url }}" data-plugin-poll-seconds="{{ seconds }}"{% endif %}>
+<h1>{{ title }}</h1>
+{%- for block in blocks %}
+{%- match block %}
+{%- when Shown::Html(html) %}
+{{ html|safe }}
+{%- when Shown::Link { label, href, class } %}
+<p class="actions"><a class="{{ class }}" href="{{ href }}">{{ label }}</a></p>
+{%- when Shown::Post { label, action, class } %}
+<form method="post" action="{{ action }}" class="actions"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="{{ class }}" type="submit">{{ label }}</button></form>
+{%- when Shown::Form { action, fields, submit } %}
+<form method="post" action="{{ action }}" class="plugin-form">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+{%- for field in fields %}
+{%- if field.kind == "checkbox" %}
+<label class="check" for="{{ field.id }}"><input id="{{ field.id }}" type="checkbox" name="{{ field.name }}" value="on"{% if field.required %} required{% endif %}><span><b>{{ field.label }}</b>{% if let Some(help) = field.help %}<span class="muted small">{{ help }}</span>{% endif %}</span></label>
+{%- else %}
+<label class="field" for="{{ field.id }}"><span>{{ field.label }}</span>
+{%- if field.kind == "textarea" %}<textarea id="{{ field.id }}" name="{{ field.name }}" rows="4"{% if field.required %} required{% endif %}>{{ field.value }}</textarea>
+{%- else if field.kind == "select" %}<select id="{{ field.id }}" name="{{ field.name }}"{% if field.required %} required{% endif %}>{% for (value, label, chosen) in field.choices %}<option value="{{ value }}"{% if *chosen %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+{%- else if field.kind == "number" %}<input id="{{ field.id }}" type="number" name="{{ field.name }}" value="{{ field.value }}"{% if let Some(min) = field.min %} min="{{ min }}"{% endif %}{% if let Some(max) = field.max %} max="{{ max }}"{% endif %}{% if field.required %} required{% endif %}>
+{%- else %}<input id="{{ field.id }}" type="text" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+{%- endif %}
+{%- if let Some(help) = field.help %}<small>{{ help }}</small>{% endif %}
+{%- if let Some(error) = field.error %}<small class="field-error" role="alert">{{ error }}</small>{% endif %}
+</label>
+{%- endif %}
+{%- endfor %}
+<button class="btn primary" type="submit">{{ submit }}</button>
+</form>
+{%- when Shown::Qr { svg, caption } %}
+<figure class="plugin-qr">{{ svg|safe }}{% if let Some(caption) = caption %}<figcaption class="muted small">{{ caption }}</figcaption>{% endif %}</figure>
+{%- when Shown::Notice { class, role, text } %}
+<div class="{{ class }}" role="{{ role }}">{{ text }}</div>
+{%- when Shown::Table { head, rows } %}
+<div class="table-wrap"><table>
+{%- if !head.is_empty() %}<thead><tr>{% for cell in head %}<th>{{ cell }}</th>{% endfor %}</tr></thead>{% endif %}
+<tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table></div>
+{%- when Shown::Price { amount, list } %}
+<p class="plugin-price"><b>{{ amount }}</b>{% if let Some(list) = list %} <s class="muted"><span class="sr-only">{{ chrome.t.buy_standard_price }} </span>{{ list }}</s>{% endif %}</p>
+{%- endmatch %}
+{%- endfor %}
+</div></article>
+{%- if let Some(footer) = footer %}
+<footer class="product-footer prose small muted">
+{{ footer|safe }}
+</footer>
+{%- endif %}
+</main>
+{%- endblock -%}

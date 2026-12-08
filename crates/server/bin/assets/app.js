@@ -563,8 +563,40 @@
     window.setTimeout(poll, 2000);
   }
 
+  /**
+   * A page of a product plugin that waits: ask its poll path every few seconds and reload
+   * once it answers `{"done": true}`.
+   */
+  function setupPluginPoll() {
+    const page = document.querySelector("[data-plugin-poll]");
+    if (!page) return;
+    const url = page.getAttribute("data-plugin-poll");
+    const seconds = Math.max(2, Number(page.getAttribute("data-plugin-poll-seconds")) || 2);
+    const poll = async () => {
+      try {
+        const response = await fetch(url, {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        });
+        if (response.ok) {
+          const body = await response.json();
+          if (body && body.done === true) {
+            window.location.reload();
+            return;
+          }
+        }
+      } catch (_) {
+        // The next poll tries again.
+      }
+      window.setTimeout(poll, seconds * 1000);
+    };
+    window.setTimeout(poll, seconds * 1000);
+  }
+
   function start() {
     setupWeChatSignIn();
+    setupPluginPoll();
     setupTheme();
     setupTimes();
     setupMenus();

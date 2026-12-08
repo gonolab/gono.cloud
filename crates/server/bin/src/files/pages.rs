@@ -172,7 +172,7 @@ async fn read_file(path: &FsPath) -> Option<String> {
 }
 
 /// The title (the text of the first level-1 heading) and the HTML of `markdown`.
-fn render(markdown: &str) -> (Option<String>, String) {
+pub(crate) fn render(markdown: &str) -> (Option<String>, String) {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let mut title: Option<String> = None;
     let mut in_title = false;
