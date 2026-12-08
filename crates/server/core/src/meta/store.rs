@@ -627,20 +627,28 @@ impl MetaStore {
     /// This happens for the root of a new tree, after a crash between a file system change and
     /// its metadata update, and for changes made behind the server's back. Adoption is
     /// discovery, not a change: it neither bumps ancestor ETags nor writes the change log
-    /// (that is `rescan`'s job). Existing rows are left untouched.
+    /// (that is `rescan`'s job). Existing rows are left untouched. The bytes of the files it
+    /// adopts count for the owner's quota at once (`storage_usage`, [`crate::quota`]).
     pub async fn adopt(&self, owner: i64, entries: &[(RelPath, DiskStat)]) -> Result<Vec<FileRow>> {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
         let mut tx = db::begin_immediate(&self.pool).await?;
         let mut rows = Vec::with_capacity(entries.len());
+        let mut adopted = 0_i64;
         for (rel, stat) in entries {
             let row = match select(&mut tx, owner, rel).await? {
                 Some(row) => row,
-                None => insert(&mut tx, owner, rel, *stat, Etag::Derived, None).await?,
+                None => {
+                    if !stat.is_dir {
+                        adopted = adopted.saturating_add(to_db_size(stat.size));
+                    }
+                    insert(&mut tx, owner, rel, *stat, Etag::Derived, None).await?
+                }
             };
             rows.push(row);
         }
+        crate::quota::add_file_bytes(&mut tx, owner, adopted).await?;
         tx.commit().await?;
         Ok(rows)
     }

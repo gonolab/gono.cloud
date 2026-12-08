@@ -9,6 +9,7 @@ use gono_server_core::{
         Checksum, DeadProp, DiskStat, ListEntry, MetaStore, ObjectListing, ObjectMeta, ObjectPart,
         ObjectQuery, PropChange,
     },
+    quota,
     users::{self, NewUser},
 };
 use sqlx::Row as _;
@@ -708,6 +709,11 @@ async fn adoption_creates_rows_without_signalling_a_change() {
         .unwrap();
     assert_eq!(again[0], rows[0], "existing rows are kept as they are");
     assert!(f.changes().await.is_empty());
+    // The adopted file counts for the owner's quota at once, once.
+    assert_eq!(
+        quota::usage(f.store.pool(), f.owner).await.unwrap().files,
+        4
+    );
 
     let many = f
         .store
