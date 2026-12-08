@@ -440,8 +440,11 @@ key_file = "two-factor.key"
 
 # [payments.<id>]
 # A payment channel: a plugin of the world `payment` (docs/plugins.md). The id names it in
-# orders and URLs. `serve` loads the plugins at start; `gono-cloud plugin reload` (or SIGHUP)
-# loads them again. The engine does not call them yet. Default: none.
+# orders and URLs; its notifications come to <base_url>/gono/v1/payments/<id>/notify. A sale
+# takes it when its `channels` names it (docs/deployment.md, "Payments"). `serve` loads the
+# plugins at start; `gono-cloud plugin reload` (or SIGHUP) loads them again. The official
+# channels are builtin:wechat-pay and builtin:alipay, whose settings and keys are in
+# docs/plugins.md, "Official channels". Default: none.
 # [payments.wechat-pay]
 # The plugin: `builtin:<name>`, or the path of a component file, which needs its SHA-256
 # (`gono-cloud plugin check <file>` prints it) in plugin_sha256.
@@ -451,7 +454,7 @@ key_file = "two-factor.key"
 # The only hosts the plugin may send HTTPS requests to.
 # http_hosts = ["api.mch.weixin.qq.com"]
 # Handed to the plugin as JSON. No secrets: those are key files.
-# settings = { mchid = "1900000000" }
+# settings = { mchid = "1900000000", serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1", appid = "wx0000000000000000", platform_key_id = "PUB_KEY_ID_0000000000000000000000000000" }
 # Key files by name (relative paths start in this file's directory); the plugin names them and
 # never sees their bytes. Keep them 0600 or 0640.
-# keys = { merchant = "keys/wechatpay/apiclient_key.pem" }
+# keys = { merchant = "keys/wechatpay/apiclient_key.pem", platform = "keys/wechatpay/pub_key.pem", api_v3 = "keys/wechatpay/api_v3.key" }

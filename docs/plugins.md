@@ -15,15 +15,17 @@ the operator's, pinned by its SHA-256. A plugin sees only what its imports give 
 no sockets, no environment, HTTPS only to the hosts the operator allowed, and keys only by
 name.
 
-> **Status.** The server loads the payment plugins of `[payments.<id>]`, checks them and keeps
-> them current, but the commerce engine does not call them yet: purchases, the payment routes
-> and the product hooks are wired in a later release, and so is `[products.<slug>] plugin`.
-> The WIT, the SDK, `plugin check` and `plugin test` are complete, so plugins can be written
-> and tested now.
+> **Status.** The commerce engine pays orders through the payment plugins of
+> `[payments.<id>]`: the purchase pages and the mini program start payments, the notify route
+> and the watcher take their reports, and refunds go through them
+> ([deployment.md, Payments](deployment.md#payments)). Store receipts and auto-renewal (the
+> `receipts` and `mandates` exports) and the product hooks (`[products.<slug>] plugin`) are
+> wired in a later release; plugins with them can be written and tested now.
 
 ## Contents
 
 - [Configuration](#configuration)
+- [Official channels](#official-channels)
 - [Writing a plugin in Rust](#writing-a-plugin-in-rust)
 - [The WIT](#the-wit)
 - [Imports and limits](#imports-and-limits)
@@ -40,9 +42,12 @@ currencies = ["CNY"]
 http_hosts = ["api.mch.weixin.qq.com"]
 [payments.wechat-pay.settings]          # handed to the plugin as JSON: no secrets here
 mchid = "1900000000"
+serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1"
+appid = "wx0000000000000000"
+platform_key_id = "PUB_KEY_ID_0000000000000000000000000000"
 [payments.wechat-pay.keys]              # files the server reads; the plugin names them
 merchant = "keys/wechatpay/apiclient_key.pem"
-platform = "keys/wechatpay/platform_cert.pem"
+platform = "keys/wechatpay/pub_key.pem"
 api_v3 = "keys/wechatpay/api_v3.key"
 
 [payments.huawei-iap]                   # a store channel, from a file
@@ -71,6 +76,103 @@ plugin's.
 Key files are PEM (private keys, public keys, certificates) or raw bytes (symmetric keys such
 as HMAC or AES keys). A symmetric key file that is UTF-8 text loses one trailing line break, so
 `echo secret > notify.key` gives the key `secret`.
+
+## Official channels
+
+Two channels are built in. Both take one-time payments in CNY and start no auto-renewal. Their
+notifications come to `<base_url>/gono/v1/payments/<id>/notify`, so `[server] base_url` must be
+the public HTTPS address the channel can reach. Their tests run against fixtures made from the
+channels' documented samples with test keys (`crates/plugins/<name>/fixtures`); no fixture
+holds a real merchant key.
+
+### WeChat Pay
+
+`builtin:wechat-pay`: WeChat Pay API v3 (微信支付 APIv3), as a directly connected merchant
+(直连商户).
+
+| Client | Method | |
+| --- | --- | --- |
+| Computer browser | `native` (QR code) | Scanned with WeChat. Needs `appid`. |
+| Phone browser | `h5` (redirect), or `native` | H5 with `h5 = true`, for merchants that have H5 payments; otherwise the QR code. |
+| Mini program | `jsapi` (`wx.requestPayment`) | Needs `mini_program_appid`, and the payer's openid, which the mini program's session has. |
+| WeChat's browser | none | JSAPI there needs a 公众号's openid, which accounts do not have: the page says to open it in the phone's browser. |
+
+```toml
+[payments.wechat-pay]
+plugin = "builtin:wechat-pay"
+currencies = ["CNY"]
+http_hosts = ["api.mch.weixin.qq.com"]
+[payments.wechat-pay.settings]
+mchid = "1900000000"
+serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1"
+appid = "wx0000000000000000"
+mini_program_appid = "wx1111111111111111"
+platform_key_id = "PUB_KEY_ID_0000000000000000000000000000"
+[payments.wechat-pay.keys]
+merchant = "keys/wechatpay/apiclient_key.pem"
+platform = "keys/wechatpay/pub_key.pem"
+api_v3 = "keys/wechatpay/api_v3.key"
+```
+
+| Setting | |
+| --- | --- |
+| `mchid` | The merchant number (商户号). |
+| `serial_no` | The serial number of the merchant's API certificate (商户 API 证书序列号), in hex. |
+| `appid` | The AppID that Native and H5 payments are made for: a 公众号, 网站应用 or app bound to the merchant. Without it, browsers get no WeChat Pay method. |
+| `mini_program_appid` | The mini program's AppID (`[wechat] appid`), bound to the merchant. Without it, the mini program gets no method. |
+| `platform_key_id` | The ID of WeChat Pay's public key (`PUB_KEY_ID_...`, 微信支付公钥模式). Leave it out for merchants that verify with platform certificates (平台证书模式): the plugin then fetches them from `/v3/certificates`, checks their signature, and keeps them for 12 hours in its store. |
+| `h5` | `true` when the merchant has H5 payments (H5 支付): phones' browsers get WeChat's page instead of the QR code. |
+
+| Key | |
+| --- | --- |
+| `merchant` | The merchant's API private key (`apiclient_key.pem`), which signs requests. |
+| `platform` | WeChat Pay's public key (`pub_key.pem`), with `platform_key_id`. |
+| `api_v3` | The APIv3 key (APIv3 密钥): a file of its 32 characters. It decrypts notifications and platform certificates. |
+
+The notification's signature, its time (within 5 minutes of the server's) and its merchant are
+checked before its resource is decrypted; the plugin answers `204` to what it took and `4xx`
+with `{"code":"FAIL"}` to what it did not, so WeChat Pay sends it again. Refunds go to
+`/v3/refund/domestic/refunds` with the engine's refund number as `out_refund_no`; their
+results come back in notifications too.
+
+### Alipay
+
+`builtin:alipay`: Alipay's open platform (支付宝开放平台), with RSA2 keys.
+
+| Client | Method | |
+| --- | --- | --- |
+| Computer browser | `page` (redirect) | 电脑网站支付, `alipay.trade.page.pay`. |
+| Phone browser | `wap` (redirect) | 手机网站支付, `alipay.trade.wap.pay`. |
+| WeChat's browser, mini program | none | Alipay does not open there. |
+
+```toml
+[payments.alipay]
+plugin = "builtin:alipay"
+currencies = ["CNY"]
+http_hosts = ["openapi.alipay.com"]
+[payments.alipay.settings]
+app_id = "2021000000000000"
+[payments.alipay.keys]
+app = "keys/alipay/app_private_key.pem"
+alipay = "keys/alipay/alipay_public_key.pem"
+```
+
+| Setting | |
+| --- | --- |
+| `app_id` | The application's APPID. |
+| `app_cert_sn`, `alipay_root_cert_sn` | Certificate mode (公钥证书模式) only: the SN of the application's public-key certificate (`appCertPublicKey_<APPID>.crt`) and of Alipay's root certificate (`alipayRootCert.crt`). Alipay's server SDKs compute both (the MD5 of a certificate's issuer and serial number; for the root, of each of its RSA certificates, joined with `_`); they change only when the certificates are renewed. |
+| `gateway` | Alipay's gateway, `https://openapi.alipay.com/gateway.do` by default. For the sandbox, `https://openapi-sandbox.dl.alipaydev.com/gateway.do`, with its host in `http_hosts`. |
+
+| Key | |
+| --- | --- |
+| `app` | The application's private key (应用私钥), PKCS#8 or PKCS#1 PEM. Alipay's tool writes it as bare Base64: wrap it in `-----BEGIN PRIVATE KEY-----` lines. |
+| `alipay` | Alipay's public key (支付宝公钥) as PEM in public-key mode; Alipay's public-key certificate (`alipayCertPublicKey_RSA2.crt`) in certificate mode. |
+
+The buyer pays on Alipay's page and comes back to the order's page, which asks Alipay where the
+order stands; Alipay's notification (`trade_status` `TRADE_SUCCESS` or `TRADE_FINISHED`) does
+the same. The plugin answers `success` to what verifies and `fail` to what does not. Refunds
+use `alipay.trade.refund` with the engine's refund number as `out_request_no`, and are
+confirmed in the answer.
 
 ## Writing a plugin in Rust
 
@@ -228,6 +330,23 @@ transaction not seen before) and acts once. A notification that does not verify 
 reports and the answer the channel expects for a failure. `Error::Failed` is for the channel
 failing, `Error::Refused` for a refusal the buyer reads, and `Error::Unsupported` for what the
 channel cannot do.
+
+What the engine expects of a channel:
+
+- `create` charges `order.price` (the order's amount after coupons and credit), names the
+  order by `order.number` at the channel, and lets the payment expire at `order.expires`. A
+  `qr` action is the QR code's text (the server draws it), a `redirect` an HTTPS URL, a
+  `client-call` the JSON the client passes on (the mini program's `wx.requestPayment`).
+  Methods of kind `client-call` are offered in the mini program only, the others on the web
+  only.
+- `query` answers `pending` for an order the channel does not know yet, and a `paid` report
+  with the channel's transaction id and the amount; `close` succeeds for an order the channel
+  does not know, and is refused for one it has the money of.
+- `refund` is idempotent on `refund.number`: the watcher asks again with the same number until
+  the channel says `refunded` (with the channel's id of the refund) or refuses. A refund that
+  takes time answers `refund-pending`.
+- A report of a refund carries `refund`, the number the engine asked with, when there is one;
+  a refund made in the channel's own console comes without it and is recorded as reported.
 
 ### The product world
 

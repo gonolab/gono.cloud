@@ -26,8 +26,10 @@ other's way.
 │   │                       export macros, the imports as functions); docs/plugins.md
 │   ├── plugins/            Plugins, which the server's build compiles for wasm32-wasip2
 │   │                       (crates/server/plugins/build.rs) and embeds as `builtin:<name>`
-│   │                       when their manifest says so: test-plugin (`builtin:test`, which
-│   │                       the host's tests drive) and example-product (a file)
+│   │                       when their manifest says so: the official channels wechat-pay
+│   │                       (`builtin:wechat-pay`) and alipay (`builtin:alipay`), with their
+│   │                       fixtures; test-plugin (`builtin:test`, which the host's tests
+│   │                       drive); example-product (a file)
 │   ├── protocol/           gono-protocol: wire types shared by server and clients (today the
 │   │                       connect protocol of docs/connect-protocol.md). Its default feature
 │   │                       `iroh` checks device keys and signs and opens statements with
