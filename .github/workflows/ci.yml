@@ -45,6 +45,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # The server without plugins (its `plugins` feature off), and the plugin host without its
+      # `runtime`: the API they keep must build, with every target, on its own.
+      - name: Clippy without plugins
+        run: |
+          cargo clippy -p gono-server --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p gono-server-plugins --no-default-features --all-targets --locked -- -D warnings
+
       # gono-account as a product without iroh builds it: default features off, so
       # gono-protocol comes without its `iroh` feature (the workspace build above unifies it on).
       - name: gono-account without iroh
@@ -54,6 +61,9 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Test without plugins
+        run: cargo test -p gono-server --no-default-features --locked
 
   # The same tests on MySQL: 5.7.44, the oldest release the server supports, and 8.4, the
   # current long-term release, which unlike 5.7 enforces CHECK constraints (and refuses some

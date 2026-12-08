@@ -7,6 +7,7 @@
 //! writes them again. Then it runs them as `gono-cloud plugin test` does and checks what a
 //! fixture cannot: the signatures of the redirects and of the mini program's parameters.
 
+#![cfg(feature = "runtime")]
 #![recursion_limit = "512"]
 
 use std::path::{Path, PathBuf};
