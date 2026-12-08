@@ -321,12 +321,12 @@ admin's own included. A running server applies a change to the next request; ope
 channels and relay connections follow at once after a change in the admin UI, and within 30
 seconds after one made with the command line.
 
-An account may also use a service it is **granted**. An entitlement grants services while its
-time runs ([Service grants](#service-grants)), and metered usage grants the services of the
-metered product while the account's credits or postpaid terms pay for them ("Metered usage");
-an overdue bill takes the metered grant down to the free tier and leaves what entitlements
-grant. An admin's switch always holds, whatever the account owes. The switches stay the admin's and never record a grant:
-`user services` and the admin UI show and change them, and show beside each service which
+An account may also use a service it is **granted**. An entitlement grants services while its time
+runs ([Service grants](#service-grants)), and metered usage grants the services of the metered
+product while the account's credits or postpaid terms pay for them ("Metered usage"); an overdue
+bill takes the metered grant down to the free tier and leaves what entitlements grant. An admin's
+switch always holds, whatever the account owes. The switches stay the admin's and never record a
+grant: `user services` and the admin UI show and change them, and show beside each service which
 entitlement grants it.
 
 Run as root (`sudo gono-cloud ...`), the commands refuse to touch an installation that belongs to
@@ -547,15 +547,15 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   connections, with the relay at the limited rate, when the product's services include the
   relay or direct connections. The server reads the product's services when it starts.
 - **Prepaid credits.** A paid order of a plan with `credits = true` adds its list price to the
-  account's credits; such plans have no offer price, give no time and never renew
-  automatically. Usage spends the credits hour by hour, and the ledger on the account page lists
-  every top-up, charge, adjustment and refund. When the credits fall below a fifth of the last top-up the account is told once (a
-  mail and the `credits-low` event). Once they are spent, its **metered services fall to their
-  free tier**: the relay carries its devices at the limited rate, and the file services (web
-  files, WebDAV, S3) are closed, with the grace period and notices of storage quotas for its
-  files (reason "not paid for"). A top-up, or an admin's adjustment, lifts it at once. Services
-  an admin switched on stay on. Refunding a top-up takes its
-  credits back, even below zero.
+  account's credits; such plans have no offer price, give no time and never renew automatically.
+  Usage spends the credits hour by hour, and the ledger on the account page lists every top-up,
+  charge, adjustment and refund. When the credits fall below a fifth of the last top-up the
+  account is told once (a mail and the `credits-low` event). Once they are spent, its **metered
+  services fall to their free tier**: the relay carries its devices at the limited rate, and the
+  file services (web files, WebDAV, S3) are closed, with the grace period and notices of storage
+  quotas for its files (reason "not paid for"). A top-up, or an admin's adjustment, lifts it at
+  once. Services an admin switched on stay on. Refunding a top-up takes its credits back, even
+  below zero.
 - **Postpaid bills.** On an account's page in the admin UI, an admin lets it pay afterwards,
   with an optional cap a month. Its usage then goes on the bill of the month. When the month
   ends the bill is issued (a mail, `bill-issued`), due `due_days` later, with a reminder a day
@@ -967,8 +967,8 @@ What users see:
   sessions as well; otherwise a session ends 30 days after its last use.
 - Neither changes the web login: browser sessions, app passwords and two-step verification stay.
   The audit log records `identity.bound` (`how: "mini_program"`) and `identity.unbound` (`how`:
-  `account_page`, `mini_program`, `admin` or `cli`) with the AppID, never the openid. The admin UI lists each
-  account's identities with when they were bound and last used, and unbinds them; so do
+  `account_page`, `mini_program`, `admin` or `cli`) with the AppID, never the openid. The admin UI
+  lists each account's identities with when they were bound and last used, and unbinds them; so do
   `gono-cloud user identities` and `user unlink`.
 - **Signing in on the web** (`web_sign_in`). The sign-in page shows a QR code for this browser,
   valid for 2 minutes and renewed while the page is open; it reloads every 3 seconds without
@@ -1055,16 +1055,16 @@ What users see:
 - **The admin UI** takes the same sign-ins; only admin accounts get a session.
 - **Sign-up** (`allow_signup = true` in a provider's table, off by default). An identity bound to
   no account may then create one ("Create an account"): a generated username (`gg` or `gh` and 8
-  random letters and digits, changeable on the account page until a device or app signs in, once
-  a day), the provider's name as the display name, no web login password and no service, like
-  every account. A network signs up 5 accounts a day at most, the server 200. With
-  `[sign_in] terms_url`, the page links the terms and asks to accept them. The new account goes
-  on to the page its sign-in started from (a device's consent page, for one), or else to the
-  account page. The admin UI marks such accounts ("Self-service: Google") and lists them under "Self-service"; administrators get
-  no notice. Such an account deletes itself on the account page, with or without a password
-  ("Deleted accounts"): it is disabled at once, a sign-in within 7 days undoes it, and then the
-  server deletes it with its files and devices as an administrator would. The admin UI shows the
-  pending deletion and undoes it or deletes at once.
+  random letters and digits, changeable on the account page until a device or app signs in, once a
+  day), the provider's name as the display name, no web login password and no service, like every
+  account. A network signs up 5 accounts a day at most, the server 200. With `[sign_in]
+  terms_url`, the page links the terms and asks to accept them. The new account goes on to the
+  page its sign-in started from (a device's consent page, for one), or else to the account page.
+  The admin UI marks such accounts ("Self-service: Google") and lists them under "Self-service";
+  administrators get no notice. Such an account deletes itself on the account page, with or
+  without a password ("Deleted accounts"): it is disabled at once, a sign-in within 7 days undoes
+  it, and then the server deletes it with its files and devices as an administrator would. The
+  admin UI shows the pending deletion and undoes it or deletes at once.
 
 ```toml
 [oauth.google]
@@ -1326,8 +1326,8 @@ protocol is [connect-protocol.md](connect-protocol.md), and
 
 `gono-cloud relay` runs only the relay, without the file server: no database and no data
 directory. It cannot read the device directory, so it admits only the devices of
-`relay.allowed_endpoints`. It reads the same configuration file, which still needs the required keys of
-`[server]`, `[storage]` and `[db]`, and `relay.enabled = true`. Run it with a copy of the
+`relay.allowed_endpoints`. It reads the same configuration file, which still needs the required
+keys of `[server]`, `[storage]` and `[db]`, and `relay.enabled = true`. Run it with a copy of the
 systemd unit whose `ExecStart` is `/usr/local/bin/gono-cloud relay`, and do not run `serve` with
 the same `[relay]` on that host.
 
@@ -1571,12 +1571,12 @@ sudo systemctl restart gono-cloud
   the account page or in the mini program frees its seat at once, and keeps working until its
   token expires.
 - **Selling.** A `[products.<slug>.sale]` table puts a product on sale: its purchase page
-  `/account/purchase/<product>` lists the plans with their prices, and the products tab links
-  to it. Prices are lists per currency, of plan IDs and strings with at most two decimals, so
-  that none is rounded; a plan without a price is not sold. The page shows the currency of
-  `?currency=` when the sale has prices in it, else the first one a payment channel of the
-  sale charges, else the first of the configuration. The optional offer has lower prices for plans bought from `starts`
-  until `ends`, both with their offset, per currency too:
+  `/account/purchase/<product>` lists the plans with their prices, and the products tab links to
+  it. Prices are lists per currency, of plan IDs and strings with at most two decimals, so that
+  none is rounded; a plan without a price is not sold. The page shows the currency of `?currency=`
+  when the sale has prices in it, else the first one a payment channel of the sale charges, else
+  the first of the configuration. The optional offer has lower prices for plans bought from
+  `starts` until `ends`, both with their offset, per currency too:
 
   ```toml
   [products.example-app.sale]
@@ -1688,32 +1688,32 @@ sudo systemctl restart gono-cloud
 - **Codes to give.** An order may buy activation codes of a plan (up to 100) instead of time:
   once paid, the codes are on the order's page (`/account/orders/<id>`) for the buyer to hand
   out, and redeem as any code.
-- **Orders and refunds.** The products tab lists the account's orders, each with its page.
-  The admin UI's Sales tab lists every order and refunds one on its page; so does the CLI. A
-  refund of an order paid through a channel the server runs goes through that channel and is
-  recorded once the channel confirms it ([Payments](#payments)); "only record" (`--record-only`)
-  records money given back some other way and moves none. `full` takes back what the order
-  gave (its time, its seats, the price it kept, its unredeemed codes; refunding an upgrade
-  gives the lower tier's time back), `keep` leaves it, `shrink` shortens a plan or an upgrade
-  in proportion to the money given back. An order whose time a later upgrade took over as
-  credit is refunded, whatever the effect, only after that upgrade is refunded in full. Without an amount, the refund is what the payment has
-  left:
+- **Orders and refunds.** The products tab lists the account's orders, each with its page. The
+  admin UI's Sales tab lists every order and refunds one on its page; so does the CLI. A refund of
+  an order paid through a channel the server runs goes through that channel and is recorded once
+  the channel confirms it ([Payments](#payments)); "only record" (`--record-only`) records money
+  given back some other way and moves none. `full` takes back what the order gave (its time, its
+  seats, the price it kept, its unredeemed codes; refunding an upgrade gives the lower tier's time
+  back), `keep` leaves it, `shrink` shortens a plan or an upgrade in proportion to the money given
+  back. An order whose time a later upgrade took over as credit is refunded, whatever the effect,
+  only after that upgrade is refunded in full. Without an amount, the refund is what the payment
+  has left:
 
   ```sh
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml orders list --status paid
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml orders show 42
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml orders refund 42 --effect full --reason "asked within 7 days"
   ```
-- **Renewal reminders.** Five days before a subscription to a product on sale ends (a free
-  trial too, which the mail names as such), its account is told once per end: the products tab and the purchase page say so, and the server
-  mails the account's address (in Chinese and English, the end given in the sale's
-  `utc_offset`, with the link to the purchase page). For a perpetual licence the mail says that
-  its updates end soon instead; the licence itself does not end. The mail needs `[smtp]` and is sent by the
-  background cleanup, at most 100 messages every ten minutes; a message that cannot be sent is
-  tried again ten minutes later. Accounts without an address are told on their pages only. For a
-  subscription that renews automatically, a WeChat that accepted `renewal_reminder` (or
-  `renewal_price`, while a higher price waits for consent) gets the reminder in the mini program
-  too, with or without `[smtp]`.
+- **Renewal reminders.** Five days before a subscription to a product on sale ends (a free trial
+  too, which the mail names as such), its account is told once per end: the products tab and the
+  purchase page say so, and the server mails the account's address (in Chinese and English, the
+  end given in the sale's `utc_offset`, with the link to the purchase page). For a perpetual
+  licence the mail says that its updates end soon instead; the licence itself does not end. The
+  mail needs `[smtp]` and is sent by the background cleanup, at most 100 messages every ten
+  minutes; a message that cannot be sent is tried again ten minutes later. Accounts without an
+  address are told on their pages only. For a subscription that renews automatically, a WeChat
+  that accepted `renewal_reminder` (or `renewal_price`, while a higher price waits for consent)
+  gets the reminder in the mini program too, with or without `[smtp]`.
 
 ## Payments
 

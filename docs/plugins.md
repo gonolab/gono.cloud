@@ -517,14 +517,14 @@ answers. Its grant must be a plan of its own product; the engine grants it with 
 in `store` (`store.add`) so that each is used once. A refusal is shown as `code_refused`
 (`account-api.md`).
 
-**`commerce`** reads the product's entitlements and orders (newest first; `number` is the
-order's number that the buyer and the payment channel see, `G` and digits and letters). With `allow_grant`, `grant` grants a plan as an admin would, `set-seats` sets the
-base seats of an entitlement (1 to 50; devices that hold a seat keep it) and `revoke` takes
-back what a paid order granted, as a full refund without money does. Each is recorded in the
-account's audit log with the actor `plugin`, and `adjust-grant` is asked for `grant` too.
-**`accounts`** gives an account's name, age, whether it has an email address and its language:
-`zh` for accounts made in the mini program, `en` otherwise (the server keeps no language per
-account).
+**`commerce`** reads the product's entitlements and orders (newest first; `number` is the order's
+number that the buyer and the payment channel see, `G` and digits and letters). With
+`allow_grant`, `grant` grants a plan as an admin would, `set-seats` sets the base seats of an
+entitlement (1 to 50; devices that hold a seat keep it) and `revoke` takes back what a paid order
+granted, as a full refund without money does. Each is recorded in the account's audit log with the
+actor `plugin`, and `adjust-grant` is asked for `grant` too. **`accounts`** gives an account's
+name, age, whether it has an email address and its language: `zh` for accounts made in the mini
+program, `en` otherwise (the server keeps no language per account).
 
 ### Endpoints
 
@@ -599,14 +599,14 @@ both are in the account's audit log. Several instances share the work: one deliv
 An event's `id` stays the same when it is delivered again, so a plugin that must act once per
 event keeps the ids it handled (`store.add` with an expiry of a few weeks).
 
-**Organizations** (`docs/deployment.md`, "Organizations"; template T6). What an organization
-buys belongs to an account of its own, its holder, so the hooks and events of its orders and
-grants (`may-buy`, `adjust-grant`, `order-paid`, `entitlement-granted`, ...) carry the
-holder's account: `accounts.get` names it `org-<id>-...`, and `commerce` lists its
-entitlements and orders like any account's. A member with a seat holds tokens as itself, so
-`licence-claims` is asked with the member's own account; the organization's entitlement is
-the holder's. Seats and members send no events: joining, leaving, assigning and taking back a seat are only
-in the audit log (`organization.*`).
+**Organizations** (`docs/deployment.md`, "Organizations"; template T6). What an organization buys
+belongs to an account of its own, its holder, so the hooks and events of its orders and grants
+(`may-buy`, `adjust-grant`, `order-paid`, `entitlement-granted`, ...) carry the holder's account:
+`accounts.get` names it `org-<id>-...`, and `commerce` lists its entitlements and orders like any
+account's. A member with a seat holds tokens as itself, so `licence-claims` is asked with the
+member's own account; the organization's entitlement is the holder's. Seats and members send no
+events: joining, leaving, assigning and taking back a seat are only in the audit log
+(`organization.*`).
 
 ### Template T1
 

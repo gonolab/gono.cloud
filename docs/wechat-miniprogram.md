@@ -1063,13 +1063,13 @@ With `wechat.allow_signup` (off by default), `session` answers a WeChat bound to
 - `POST /gono/v1/wechat/account/delete {"code", "platform", "confirm"}` (Bearer, a fresh code of
   the session's WeChat, `confirm` the username) asks for the deletion of an account whose
   `can_delete` is true: `204`. The account is disabled at once, its sessions end, and the server
-  deletes it 7 days later (7 more while a bill issued meanwhile is unpaid). Until then `session` answers `409 {"error": "deletion_pending",
-  "until"}`. `not_permitted` (403) for an account whose `can_delete` is false, or another WeChat's
-  code; `409 deletion_blocked` while `account/deletion` lists blockers. Deleting it deletes its
-  devices, entitlements and files (these after `storage.deleted_retention_days`); its audit
-  records stay 180 days and its orders, without the account, `[billing] retention_years` (10 by
-  default), as the law asks (`docs/deployment.md`, "Deleted accounts"). Show what
-  `account/deletion` lists before asking to confirm.
+  deletes it 7 days later (7 more while a bill issued meanwhile is unpaid). Until then `session`
+  answers `409 {"error": "deletion_pending", "until"}`. `not_permitted` (403) for an account whose
+  `can_delete` is false, or another WeChat's code; `409 deletion_blocked` while `account/deletion`
+  lists blockers. Deleting it deletes its devices, entitlements and files (these after
+  `storage.deleted_retention_days`); its audit records stay 180 days and its orders, without the
+  account, `[billing] retention_years` (10 by default), as the law asks (`docs/deployment.md`,
+  "Deleted accounts"). Show what `account/deletion` lists before asking to confirm.
 - `POST /gono/v1/wechat/account/restore {"code", "platform"}` (no session: the code names the
   WeChat) undoes it within the 7 days and opens a session: `{"session", "expires_at",
   "account"}`; `not_pending` (409) when nothing waits.
@@ -1261,14 +1261,14 @@ are limited like `bind`.
 | `rate_limited` | 429 | Too many requests; `Retry-After` says how many seconds to wait. |
 | `unavailable` | 503 | WeChat could not be reached or failed, or the server's database did; `Retry-After: 30`. |
 
-**Rate limits.** Each client address (IPv6: each `/64`) has a bucket of 20 failures that
-refills by one every 10 seconds, as the server's sign-in pages do. A `session`, `bind` or
-`bind/preview` that does not succeed takes one (so do the other calls that sign in or act), and
-while the bucket is empty they answer `rate_limited` without doing anything. Successful ones cost nothing, so that many users behind one address (a
-carrier's NAT) do not lock each other out. `account` and `logout` take one only for a bearer
-token that is no session, and are refused only for those. Each account may also act 10 times a
-minute ([Actions on the account](#actions-on-the-account)). When WeChat's own limit refuses the
-server (its 45011), `session` answers `rate_limited` with `Retry-After: 60`.
+**Rate limits.** Each client address (IPv6: each `/64`) has a bucket of 20 failures that refills
+by one every 10 seconds, as the server's sign-in pages do. A `session`, `bind` or `bind/preview`
+that does not succeed takes one (so do the other calls that sign in or act), and while the bucket
+is empty they answer `rate_limited` without doing anything. Successful ones cost nothing, so that
+many users behind one address (a carrier's NAT) do not lock each other out. `account` and `logout`
+take one only for a bearer token that is no session, and are refused only for those. Each account
+may also act 10 times a minute ([Actions on the account](#actions-on-the-account)). When WeChat's
+own limit refuses the server (its 45011), `session` answers `rate_limited` with `Retry-After: 60`.
 
 ## Sessions
 

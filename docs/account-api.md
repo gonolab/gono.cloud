@@ -281,16 +281,16 @@ it back (8).
 time runs, beside the switches an admin sets (`docs/deployment.md`, "Service grants"); the
 entitlement's `services` (2.1) lists them.
 
-**Organizations.** A product with `organizations = true` may be bought by an organization,
-whose payer assigns its seats to members (`docs/deployment.md`, "Organizations"). A member with
-a seat holds the product as if the organization's entitlement were its own: 2.1 shows the
-organization's plan, tier and time with `organization` set, its tokens are issued for up to
-`member_devices` devices (`seats.limit`), and they carry the member's own account ID
-(`account`), never the organization's. When the member also holds an entitlement of the product itself, the better one
-counts at each moment (active first, then the higher tier, then the later end; its own at a
-tie). A member that leaves or loses its seat keeps the tokens its devices hold until they
-expire, and then gets `403 not_entitled` like any lapsed account. Nothing changes on the
-device's side: the verifier's rule (5.2) is the same.
+**Organizations.** A product with `organizations = true` may be bought by an organization, whose
+payer assigns its seats to members (`docs/deployment.md`, "Organizations"). A member with a seat
+holds the product as if the organization's entitlement were its own: 2.1 shows the organization's
+plan, tier and time with `organization` set, its tokens are issued for up to `member_devices`
+devices (`seats.limit`), and they carry the member's own account ID (`account`), never the
+organization's. When the member also holds an entitlement of the product itself, the better one
+counts at each moment (active first, then the higher tier, then the later end; its own at a tie).
+A member that leaves or loses its seat keeps the tokens its devices hold until they expire, and
+then gets `403 not_entitled` like any lapsed account. Nothing changes on the device's side: the
+verifier's rule (5.2) is the same.
 
 **Administration.** While the server issues licences, the admin UI's page of an account shows
 each licence-only product with its entitlement, seats and grants, and grants a plan or sets the
