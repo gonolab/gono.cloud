@@ -53,14 +53,16 @@ settings are set in `[products.my-drive.settings]`:
 
 | Setting | What it does |
 | --- | --- |
-| `sizes_gb` | The size of each plan in GB, by the plan's id. An account whose larger plan runs cannot buy a smaller one (`smaller-size`) until the last `smaller_window_days` days of its time; the refusal says from when. Buyers who take a smaller plan for a switch would pay for months that start only later, and find the account read-only then if it stores more than the smaller size; near the end it is the renewal it is meant to be. The same size (another period) and larger sizes (upgrades) are never held back, nor plans it does not list. |
+| `sizes_gb` | The size of each tier in GB, by the tier's id. An account whose larger tier runs cannot buy a plan of a smaller one (`smaller-size`) until the last `smaller_window_days` days of the larger tier's time; the refusal says from when. Buyers who take a smaller plan for a switch would pay for months that start only later, and find the account read-only then if it stores more than the smaller size; near the end it is the renewal it is meant to be. The same size (another period) and larger sizes (upgrades) are never held back, nor tiers it does not list. |
 | `smaller_window_days` | Those last days; 0 to wait for the end itself. |
 
-The sizes are the plugin's own setting because `may-buy` gets the plan, not its tier, and
-neither tier ranks nor quotas: keep them in step with the tiers' `quota`. The time it compares
-with is the account's whole paid time, smaller plans already bought included. There is no hook
-on quotas or on what an account stores; the engine keeps both, with its own notices. The
-plugin keeps no state.
+`may-buy` gets the tier of the plan bought, and the account's entitlement the tier that runs and,
+when a smaller tier bought before waits behind it, when it gives way (`tier-until`): the window
+is that of the larger tier's own time. The sizes are the plugin's own setting because a plugin
+reads neither tier ranks nor quotas: keep them in step with the tiers' `quota`. The engine keeps
+quotas and grace periods with its own notices; a plugin with rules of its own on them reads what
+an account stores, its quota and its grace period with `accounts.get-storage`. The plugin keeps
+no state.
 
 To use it, build it and check what it exports:
 
@@ -94,7 +96,7 @@ repository loads the built component with fake services in
    release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
    "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
    `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. Give
-   `sizes_gb` your plans' sizes.
+   `sizes_gb` your tiers' sizes.
 
 For more rules (a webhook of every event, a first-order bonus), the plugin of
 [subscription-licence](../subscription-licence/) (T1) shows how; its hooks combine with this one's

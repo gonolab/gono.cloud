@@ -12,25 +12,24 @@ const WASM: &str = env!("GONO_PLUGIN_WASM_GONO_TEMPLATE_STORAGE_PLANS");
 
 fn settings() -> Value {
     json!({
-        "sizes_gb": {
-            "s50-month": 50,
-            "s50-year": 50,
-            "s200-month": 200,
-            "s200-year": 200,
-            "t1-year": 1000,
-        },
+        "sizes_gb": {"s50": 50, "s200": 200, "t1": 1000},
         "smaller_window_days": 30,
     })
 }
 
 /// Account 1 (reading Chinese) has 1 TB for 100 days more; account 2 has 200 GB for 10 days
-/// more; account 3's 1 TB ended yesterday; account 4 never bought.
+/// more; account 3's 1 TB ended yesterday; account 4 never bought; account 5 has 1 TB for 10
+/// days more, then 50 GB for a year.
 async fn plugin(settings: Value) -> std::sync::Arc<dyn Product> {
     let mut setup = Setup::new(WASM, "my-drive", settings);
+    let mut queued = entitlement("t1-year", "t1", NOW + 375 * DAY);
+    queued.tier_until = Some(NOW + 10 * DAY);
+    queued.next_tier = Some("s50".into());
     setup.entitlements = BTreeMap::from([
         (1, entitlement("t1-year", "t1", NOW + 100 * DAY)),
         (2, entitlement("s200-year", "s200", NOW + 10 * DAY)),
         (3, entitlement("t1-year", "t1", NOW - DAY)),
+        (5, queued),
     ]);
     setup.accounts = FakeAccounts {
         accounts: BTreeMap::from([(1, account(1, "li", "", true, true))]),
@@ -85,7 +84,7 @@ async fn a_smaller_size_waits_until_the_last_days_of_the_larger() {
     }
 
     for (account, plan) in [
-        // The same size again (a renewal), or a plan the settings do not size.
+        // The same size again (a renewal), or a tier the settings do not size.
         (1, "t1-year"),
         (1, "s5-month"),
         // A larger size is an upgrade.
@@ -95,6 +94,9 @@ async fn a_smaller_size_waits_until_the_last_days_of_the_larger() {
         // Nothing runs, or never did.
         (3, "s50-month"),
         (4, "s50-month"),
+        // 1 TB gives way to 50 GB within 30 days: more of it extends what follows.
+        (5, "s50-month"),
+        (5, "s200-month"),
     ] {
         assert_eq!(
             plugin

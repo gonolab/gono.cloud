@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use gono_server_plugins::product_types::GrantSource;
+use gono_server_plugins::services::Entitlement;
 use gono_server_plugins::{Hooks, Product};
 use serde_json::{Value, json};
 
@@ -19,14 +20,29 @@ fn settings(launch_until: &str) -> Value {
     })
 }
 
+/// A licence of `tier` whose updates run until `updates_until`, paid until `paid_until`.
+fn licence(tier: &str, updates_until: i64, paid_until: i64) -> Entitlement {
+    Entitlement {
+        perpetual: true,
+        updates_until: Some(updates_until),
+        ..entitlement(tier, tier, paid_until)
+    }
+}
+
 /// Account 1's Standard licence has a month of updates left; account 2's updates ended
-/// yesterday; account 3 has none; account 4 tries Pro while holding the Standard licence.
+/// yesterday; account 3 has none; account 4 tries Pro while holding the Standard licence;
+/// account 5's Pro updates ended yesterday, but time of a Standard subscription runs on.
 async fn plugin(settings: Value) -> std::sync::Arc<dyn Product> {
     let mut setup = Setup::new(WASM, "my-tool", settings);
+    let mut trial = licence("standard", NOW + 30 * DAY, NOW + 30 * DAY);
+    trial.plan = "trial".into();
+    trial.tier = "pro".into();
+    trial.trial = true;
     setup.entitlements = BTreeMap::from([
-        (1, entitlement("standard", "standard", NOW + 30 * DAY)),
-        (2, entitlement("standard", "standard", NOW - DAY)),
-        (4, entitlement("trial", "pro", NOW + 5 * DAY)),
+        (1, licence("standard", NOW + 30 * DAY, NOW + 30 * DAY)),
+        (2, licence("standard", NOW - DAY, NOW - DAY)),
+        (4, trial),
+        (5, licence("pro", NOW - DAY, NOW + 20 * DAY)),
     ]);
     setup.load().await
 }
@@ -80,6 +96,8 @@ async fn renewing_on_time_and_buying_in_the_launch_add_months() {
     assert_eq!(months(3, "pro", GrantSource::Order).await, launch);
     // A Pro trial runs: the entitlement shows the trial, so buying Pro is no renewal.
     assert_eq!(months(4, "pro", GrantSource::Order).await, launch);
+    // The Pro updates ended: the Standard time after them does not make it on time.
+    assert_eq!(months(5, "pro", GrantSource::Order).await, launch);
     // Codes, trials and admins give what the plan says.
     for source in [GrantSource::Code, GrantSource::Trial, GrantSource::Admin] {
         assert_eq!(months(1, "standard", source).await, (12, None));

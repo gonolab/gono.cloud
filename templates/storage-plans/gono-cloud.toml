@@ -28,16 +28,14 @@ class = "licence-only"            # sold on the account pages; no devices of its
 # plugin = "plugins/my-drive.wasm"  # relative to this file
 # plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-drive.wasm` prints>"
 
-# The plugin's settings: a smaller plan than the one running may be bought only in the last
-# 30 days of its time. The sizes are those of the tiers below, by plan.
+# The plugin's settings: a smaller tier than the one running may be bought only in the last
+# 30 days of its time. The sizes are those of the tiers below, by tier.
 # [products.my-drive.settings]
 # smaller_window_days = 30
 # [products.my-drive.settings.sizes_gb]
-# s50-month = 50
-# s50-year = 50
-# s200-month = 200
-# s200-year = 200
-# t1-year = 1000
+# s50 = 50
+# s200 = 200
+# t1 = 1000
 
 [products.my-drive.tiers.s50]
 rank = 1

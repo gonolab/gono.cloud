@@ -67,9 +67,12 @@ the plan says), each rule off until its setting is set in `[products.my-tool.set
 | `launch_months`, `launch_until` | Every licence, renewal or upgrade paid before `launch_until` (RFC 3339, such as `2027-03-31T23:59:59+08:00`) gets that many months more. |
 
 Both add up, and the audit log notes each grant they lengthened. The plugin keeps no state: the
-account's entitlement tells whether a purchase renews the licence it holds. It shows the plan
-that runs now, which is the licence's unless a period of a tier as high runs, such as a trial of
-Pro: a holder that buys Pro during that trial is not taken for renewing.
+account's entitlement tells whether a purchase renews the licence it holds: a perpetual licence
+(`perpetual`) of the tier bought whose update time (`updates-until`) still runs. Time of a lower
+tier never lengthens the update time, so a subscription beside the licence does not make a late
+renewal an early one. The entitlement names the tier that runs now, which is the licence's
+unless time of a higher tier runs, such as a trial of Pro: a holder that buys Pro during that
+trial is not taken for renewing.
 
 To use it, build it and check what it exports:
 

@@ -15,11 +15,12 @@
 //! rules would lengthen those too, so check `grant.plan` first.
 //!
 //! The plugin keeps no state: the account's entitlement tells whether a purchase renews a licence
-//! whose updates still run. Copy the directory, rename the crate, change what your product needs,
+//! whose updates still run, by the licence's tier and its update time. Copy the directory, rename the crate, change what your product needs,
 //! then build it with `cargo build --release --target wasm32-wasip2` and pin the component in the
 //! configuration (`gono-cloud plugin check` prints its SHA-256). `docs/plugins.md` explains every
 //! hook.
 
+use gono_plugin_sdk::product::commerce::Entitlement;
 use gono_plugin_sdk::product::{Grant, GrantSource, Product, commerce};
 use gono_plugin_sdk::{now, settings, time};
 use serde::Deserialize;
@@ -60,14 +61,22 @@ fn load() -> Settings {
     }
 }
 
-/// Whether buying `plan` renews the updates of a licence whose updates still run at `now`: the
-/// account's entitlement is of that plan (`held_plan`) and runs until after now.
+/// Whether a licence of `tier` bought at `now` renews the updates of the licence the account
+/// holds (its `entitlement` before the grant): a perpetual licence of the same tier whose update
+/// time (`updates-until`) runs until after now. Time of a lower tier, such as a subscription
+/// beside the licence, lengthens its paid time but not its update time.
 ///
-/// The entitlement names the plan that runs now, which is the licence's while no period of a
-/// tier as high runs (such as a free trial of a higher tier); a holder in such a trial is not
-/// seen as renewing.
-pub fn renews_early(held_plan: &str, updates_until: i64, plan: &str, now: i64) -> bool {
-    held_plan == plan && updates_until > now
+/// The entitlement names the tier that runs now, which is the licence's unless time of a higher
+/// tier runs, such as a free trial: a holder in such a trial is not seen as renewing. A product
+/// that also sold periods of a higher tier would compare with the tier the licence holds,
+/// which the entitlement does not name then.
+pub fn renews_early(entitlement: &Entitlement, tier: &str, now: i64) -> bool {
+    entitlement.perpetual
+        && !entitlement.trial
+        && entitlement.tier == tier
+        && entitlement
+            .updates_until
+            .is_some_and(|updates_until| updates_until > now)
 }
 
 /// The months of updates the rules add to a paid order at `now`, and the note for the audit
@@ -107,9 +116,8 @@ impl Product for PerpetualLicence {
         let now = now();
         // The entitlement before this grant: the licence being renewed, if any.
         let renewing = settings.early_renewal_months > 0
-            && commerce::get_entitlement(grant.account).is_some_and(|entitlement| {
-                renews_early(&entitlement.plan, entitlement.paid_until, &grant.plan, now)
-            });
+            && commerce::get_entitlement(grant.account)
+                .is_some_and(|entitlement| renews_early(&entitlement, &grant.tier, now));
         let (months, note) = extra_months(&settings, renewing, now);
         if months > 0 {
             // A perpetual plan's grant is its months of updates.
@@ -129,11 +137,49 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
 
+    /// A Standard licence whose updates run until `updates_until`.
+    fn licence(updates_until: i64) -> Entitlement {
+        Entitlement {
+            plan: "standard".into(),
+            tier: "standard".into(),
+            paid_until: updates_until,
+            tier_until: None,
+            next_tier: None,
+            trial: false,
+            seats: 3,
+            perpetual: true,
+            updates_until: Some(updates_until),
+        }
+    }
+
     #[test]
-    fn only_a_running_licence_of_the_same_plan_is_renewed_early() {
-        assert!(renews_early("pro", NOW + 1, "pro", NOW));
-        assert!(!renews_early("pro", NOW, "pro", NOW));
-        assert!(!renews_early("standard", NOW + 1, "pro", NOW));
+    fn only_running_updates_of_a_licence_of_the_same_tier_are_renewed_early() {
+        assert!(renews_early(&licence(NOW + 1), "standard", NOW));
+        assert!(!renews_early(&licence(NOW), "standard", NOW));
+        // An upgrade.
+        assert!(!renews_early(&licence(NOW + 1), "pro", NOW));
+        // A subscription without a licence.
+        let subscription = Entitlement {
+            perpetual: false,
+            updates_until: None,
+            ..licence(NOW + 1)
+        };
+        assert!(!renews_early(&subscription, "standard", NOW));
+        // Paid time of a lower tier runs on; the updates ended.
+        let beside = Entitlement {
+            paid_until: NOW + 30,
+            updates_until: Some(NOW - 1),
+            ..licence(NOW - 1)
+        };
+        assert!(!renews_early(&beside, "standard", NOW));
+        // A trial of Pro runs over the Standard licence.
+        let trial = Entitlement {
+            plan: "trial".into(),
+            tier: "pro".into(),
+            trial: true,
+            ..licence(NOW + 1)
+        };
+        assert!(!renews_early(&trial, "pro", NOW));
     }
 
     #[test]

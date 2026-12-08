@@ -29,9 +29,10 @@ services = ["files", "webdav"]
 # http_hosts = ["team.example.com"]                    # the directory's host, and only that one
 # keys = { directory = "keys/my-team-directory.key" }  # signs its posts (X-Gono-Signature); 0600
 
-# The plugin's settings: the organization in members' tokens, and the directory of the app's own
-# server.
+# The plugin's settings: organizations only, the organization in members' tokens, and the
+# directory of the app's own server.
 # [products.my-team.settings]
+# organizations_only = true         # a person's account cannot buy it or start its trial
 # seat_claims = true                # the tokens of members with a seat name their organization
 # directory_url = "https://team.example.com/gono/directory"
 

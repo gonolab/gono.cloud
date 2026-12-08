@@ -1,5 +1,6 @@
-//! Template T6, the team seats (templates/team-seats/plugin): the organization in the tokens of
-//! members with a seat, and a directory of members and seats for the app's own server.
+//! Template T6, the team seats (templates/team-seats/plugin): organizations only, the
+//! organization in the tokens of members with a seat, and a directory of members and seats for
+//! the app's own server.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,11 +10,11 @@ use gono_server_plugins::events::{
     Event, EventKind, MemberEvent, MemberReason, SeatEvent, SeatReason,
 };
 use gono_server_plugins::product_types::Device;
-use gono_server_plugins::services::{KeyValue, MemoryStore, Refused};
+use gono_server_plugins::services::{KeyValue, MemoryStore, Organization, Refused};
 use gono_server_plugins::{Hooks, Product};
 use serde_json::{Value, json};
 
-use super::{FakeAccounts, NOW, Recorder, Setup, account, key, sample_with_plugin};
+use super::{FakeAccounts, NOW, Recorder, Setup, account, key, purchase, sample_with_plugin};
 
 const WASM: &str = env!("GONO_PLUGIN_WASM_GONO_TEMPLATE_TEAM_SEATS");
 
@@ -115,7 +116,7 @@ async fn without_settings_the_template_changes_nothing() {
     assert_eq!(
         plugin.hooks(),
         Hooks {
-            may_buy: false,
+            may_buy: true,
             adjust_grant: false,
             licence_claims: true,
             redeem: false,
@@ -134,6 +135,32 @@ async fn without_settings_the_template_changes_nothing() {
     );
     assert!(claims(&plugin, 3).await.is_empty());
     assert!(http.sent.lock().unwrap().is_empty());
+    assert_eq!(
+        plugin
+            .may_buy(&purchase(3, "team-month", "alipay"))
+            .await
+            .unwrap(),
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn only_organizations_may_buy_when_set() {
+    let plugin = plugin(json!({"organizations_only": true})).await;
+    // Dave reads Chinese.
+    let refusal = plugin
+        .may_buy(&purchase(4, "team-year", "alipay"))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.code, "organizations-only");
+    assert!(refusal.message.contains("组织"), "{refusal:?}");
+    let mut holder = purchase(9, "team-year", "alipay");
+    holder.organization = Some(Organization {
+        id: 7,
+        name: "Acme".into(),
+    });
+    assert_eq!(plugin.may_buy(&holder).await.unwrap(), Ok(()));
 }
 
 #[tokio::test]
@@ -373,4 +400,10 @@ async fn the_sample_configuration_turns_the_plugin_on() {
         http.sent.lock().unwrap()[0].url,
         "https://team.example.com/gono/directory"
     );
+    let refusal = plugin
+        .may_buy(&purchase(3, "team-month", "alipay"))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.code, "organizations-only");
 }

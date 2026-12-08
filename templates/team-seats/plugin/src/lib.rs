@@ -2,9 +2,12 @@
 //! organization's payer buys them and assigns them to its members, who get licences and services.
 //! The engine does all of that from the configuration (`gono-cloud.toml` next to this crate), so
 //! the plugin is optional. This sample follows the organization's members and seats through
-//! their events (`member-joined`, `member-left`, `seat-assigned`, `seat-removed`), driven by
-//! `[products.<slug>.settings]` and off unless set:
+//! their events (`member-joined`, `member-left`, `seat-assigned`, `seat-removed`), and may keep
+//! the product for organizations, driven by `[products.<slug>.settings]` and off unless set:
 //!
+//! - **Organizations only** (`may-buy`): with `organizations_only`, a person's account cannot
+//!   buy the product or start its trial; an organization's payer buys for the organization,
+//!   whose purchases name it (`purchase.organization`).
 //! - **The team in the token** (`on-event`, `licence-claims`): with `seat_claims`, the licence
 //!   tokens of a member with a seat carry `organization` (the organization's id) and
 //!   `organization_name`, so the app knows offline which team's shared data to open. The plugin
@@ -24,10 +27,10 @@
 
 use gono_plugin_sdk::encoding::hex_encode;
 use gono_plugin_sdk::product::{
-    Claim, Device, Event, EventKind, MemberEvent, MemberReason, Product, SeatEvent, SeatReason,
-    accounts,
+    Claim, Device, Event, EventKind, MemberEvent, MemberReason, Product, Purchase, SeatEvent,
+    SeatReason, accounts,
 };
-use gono_plugin_sdk::types::{AccountId, Method};
+use gono_plugin_sdk::types::{AccountId, Method, Refusal};
 use gono_plugin_sdk::{crypto, http, settings, store};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +38,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    /// Whether only organizations may buy the product: a person's account is refused.
+    pub organizations_only: bool,
     /// Whether the tokens of a member with a seat name its organization.
     pub seat_claims: bool,
     /// Where the members and seats are posted, if anywhere: an `https://` URL whose host is in
@@ -49,6 +54,20 @@ fn load() -> Settings {
             gono_plugin_sdk::warn!("the settings are not what the template reads: {error}");
             Settings::default()
         }
+    }
+}
+
+/// The refusal of a purchase by a person's account, in its language.
+pub fn organizations_only(zh: bool) -> Refusal {
+    let message = if zh {
+        "这个产品只卖给组织：请由组织的付款人为组织购买。"
+    } else {
+        "This product is sold to organizations only: an organization's payer buys it for the \
+         organization."
+    };
+    Refusal {
+        code: "organizations-only".into(),
+        message: message.into(),
     }
 }
 
@@ -221,6 +240,14 @@ fn post(url: String, event: &Event) -> Result<(), String> {
 struct TeamSeats;
 
 impl Product for TeamSeats {
+    fn may_buy(purchase: Purchase) -> Result<(), Refusal> {
+        if purchase.organization.is_some() || !load().organizations_only {
+            return Ok(());
+        }
+        let zh = accounts::get(purchase.account).is_some_and(|account| account.language == "zh");
+        Err(organizations_only(zh))
+    }
+
     fn on_event(event: Event) -> Result<(), String> {
         follow_seat(&event);
         match load().directory_url {
@@ -244,7 +271,7 @@ impl Product for TeamSeats {
 
 // The hooks it overrides: the server calls only these, and queues the product's events because
 // `on_event` is one of them.
-gono_plugin_sdk::export_product!(TeamSeats, hooks: [licence_claims, on_event]);
+gono_plugin_sdk::export_product!(TeamSeats, hooks: [may_buy, licence_claims, on_event]);
 
 #[cfg(test)]
 mod tests {
@@ -319,6 +346,12 @@ mod tests {
         assert_eq!(body["reason"], "invited");
         assert_eq!(body["account"]["username"], serde_json::Value::Null);
         assert!(directory_json(&event(EventKind::AccountDeleted), None).is_none());
+    }
+
+    #[test]
+    fn persons_are_told_who_buys() {
+        assert_eq!(organizations_only(false).code, "organizations-only");
+        assert!(organizations_only(true).message.contains("组织的付款人"));
     }
 
     #[test]

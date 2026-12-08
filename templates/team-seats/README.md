@@ -64,12 +64,14 @@ team-seats/
 
 `plugin/` holds a sample product plugin (Rust, wasm32-wasip2). It is optional: without it the
 template works as described above, and its app learns the organization only from the account
-API. With it, `on-event` follows the organization events (`member-joined`, `member-left`,
-`seat-assigned`, `seat-removed`, with the member's account) and `licence-claims` adds to the
-tokens, each part off until its setting is set in `[products.my-team.settings]`:
+API. With it, `may-buy` may keep the product for organizations, `on-event` follows the
+organization events (`member-joined`, `member-left`, `seat-assigned`, `seat-removed`, with the
+member's account) and `licence-claims` adds to the tokens, each part off until its setting is set
+in `[products.my-team.settings]`:
 
 | Setting | What it does |
 | --- | --- |
+| `organizations_only` | A person's account cannot buy the product or start its trial (`organizations-only`, in the account's language): an organization's payer buys for the organization, whose purchases name it. Without it anyone may buy it, as `organizations = true` lets organizations do besides. |
 | `seat_claims` | The licence tokens of a member with a seat carry `organization` (the organization's id) and `organization_name`, so the app knows offline which team's shared data to open (`Licence::claims`). The plugin keeps who holds a seat in its store, one key per member with a seat: up to 10 000 (the store's limit; beyond it a new seat's tokens go without the two fields, and the server log says so). It keeps them from the moment it is loaded, set or not, so turning the setting on later covers those seats; a seat assigned before the plugin was loaded counts from its next event. |
 | `directory_url` | The four events are posted there as JSON, so the app's own server can add and remove members and seats: `{"id", "at", "kind", "organization": {"id", "name"}, "reason", "account": {"id", "username", "display_name"}}`, and `tier` for seats. `kind` is `member.joined`, `member.left`, `seat.assigned` or `seat.removed`; `username` and `display_name` are `null` once the account is gone. Its host goes in `http_hosts`; posts are signed with HMAC-SHA256 under the key `directory` when the product has it (`X-Gono-Signature`, hex; `X-Gono-Event` is the `id`). A failure is tried again later, for up to 7 days. |
 

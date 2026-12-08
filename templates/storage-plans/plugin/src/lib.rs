@@ -4,18 +4,20 @@
 //! the plugin is optional. This sample adds a rule before a plan is bought (`may-buy`), driven by
 //! `[products.<slug>.settings]` and off unless set:
 //!
-//! - **A smaller size waits for the larger one's end**: with `sizes_gb` (the size of each plan),
-//!   an account whose larger plan runs cannot buy a smaller plan until the last
-//!   `smaller_window_days` days of its time. The engine runs a smaller plan only after the larger
-//!   one ends, so a buyer who takes it for a switch pays for months that start later, and finds
-//!   the account read-only over the smaller size then; inside the window it is the renewal it is
-//!   meant to be. The same size (another period) and larger sizes (upgrades) are not held back.
+//! - **A smaller size waits for the larger one's end**: with `sizes_gb` (the size of each tier),
+//!   an account whose larger tier runs cannot buy a smaller one until the last
+//!   `smaller_window_days` days of the larger tier's time. The engine runs a smaller tier only
+//!   after the larger one ends, so a buyer who takes it for a switch pays for months that start
+//!   later, and finds the account read-only over the smaller size then; inside the window it is
+//!   the renewal it is meant to be. The same size (another period) and larger sizes (upgrades)
+//!   are not held back.
 //!
-//! The plan's size comes from the settings because a purchase names its plan, not its tier.
-//! The plugin keeps no state. Copy the directory, rename the crate, change what your product
-//! needs, then build it with `cargo build --release --target wasm32-wasip2` and pin the
-//! component in the configuration (`gono-cloud plugin check` prints its SHA-256).
-//! `docs/plugins.md` explains every hook.
+//! A purchase and the entitlement name their tiers, and the entitlement says when the tier that
+//! runs gives way to a smaller one already bought (`tier-until`); the sizes come from the
+//! settings because a plugin reads no tier's quota. The plugin keeps no state. Copy the
+//! directory, rename the crate, change what your product needs, then build it with
+//! `cargo build --release --target wasm32-wasip2` and pin the component in the configuration
+//! (`gono-cloud plugin check` prints its SHA-256). `docs/plugins.md` explains every hook.
 
 use std::collections::BTreeMap;
 
@@ -31,9 +33,9 @@ const DAY: i64 = 86_400;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    /// The size of each plan, in GB, by the plan's id. Plans left out are never held back.
+    /// The size of each tier, in GB, by the tier's id. Tiers left out are never held back.
     pub sizes_gb: BTreeMap<String, u64>,
-    /// The days before the end of a larger plan's time in which a smaller plan may be bought.
+    /// The days before the end of a larger tier's time in which a smaller tier may be bought.
     pub smaller_window_days: u32,
 }
 
@@ -47,15 +49,15 @@ fn load() -> Settings {
     }
 }
 
-/// Whether buying `plan` at `now` is held back: the account's plan `held` runs until
-/// `paid_until`, is larger, and ends after the window. The sizes of both must be known.
-pub fn waits(settings: &Settings, held: &str, paid_until: i64, plan: &str, now: i64) -> bool {
-    let (Some(held_size), Some(size)) = (settings.sizes_gb.get(held), settings.sizes_gb.get(plan))
+/// Whether buying a plan of `tier` at `now` is held back: the account's tier `held` runs until
+/// `held_until`, is larger, and ends after the window. The sizes of both must be known.
+pub fn waits(settings: &Settings, held: &str, held_until: i64, tier: &str, now: i64) -> bool {
+    let (Some(held_size), Some(size)) = (settings.sizes_gb.get(held), settings.sizes_gb.get(tier))
     else {
         return false;
     };
     let window = i64::from(settings.smaller_window_days) * DAY;
-    size < held_size && paid_until > now.saturating_add(window)
+    size < held_size && held_until > now.saturating_add(window)
 }
 
 /// `YYYY-MM-DD` of UNIX seconds, in UTC.
@@ -73,11 +75,11 @@ pub fn date(secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// The refusal, in the account's language: its `held_gb` plan runs until `paid_until`, and a
+/// The refusal, in the account's language: its `held_gb` plan runs until `held_until`, and a
 /// smaller one may be bought `window_days` before that.
-pub fn smaller_size(zh: bool, held_gb: u64, paid_until: i64, window_days: u32) -> Refusal {
-    let from = date(paid_until.saturating_sub(i64::from(window_days) * DAY));
-    let until = date(paid_until);
+pub fn smaller_size(zh: bool, held_gb: u64, held_until: i64, window_days: u32) -> Refusal {
+    let from = date(held_until.saturating_sub(i64::from(window_days) * DAY));
+    let until = date(held_until);
     let message = if zh {
         format!(
             "当前 {held_gb} GB 套餐到 {until} 结束，较小的套餐要等它结束后才开始。请在 {from} \
@@ -100,27 +102,30 @@ struct StoragePlans;
 impl Product for StoragePlans {
     fn may_buy(purchase: Purchase) -> Result<(), Refusal> {
         let settings = load();
-        if !settings.sizes_gb.contains_key(&purchase.plan) {
+        if !settings.sizes_gb.contains_key(&purchase.tier) {
             return Ok(());
         }
         let Some(entitlement) = commerce::get_entitlement(purchase.account) else {
             return Ok(());
         };
+        // The tier that runs ends when a smaller one bought before follows it, else with the
+        // paid time.
+        let held_until = entitlement.tier_until.unwrap_or(entitlement.paid_until);
         if !waits(
             &settings,
-            &entitlement.plan,
-            entitlement.paid_until,
-            &purchase.plan,
+            &entitlement.tier,
+            held_until,
+            &purchase.tier,
             now(),
         ) {
             return Ok(());
         }
         let zh = accounts::get(purchase.account).is_some_and(|account| account.language == "zh");
-        let held_gb = settings.sizes_gb[&entitlement.plan];
+        let held_gb = settings.sizes_gb[&entitlement.tier];
         Err(smaller_size(
             zh,
             held_gb,
-            entitlement.paid_until,
+            held_until,
             settings.smaller_window_days,
         ))
     }
@@ -137,7 +142,7 @@ mod tests {
 
     fn settings() -> Settings {
         serde_json::from_value(serde_json::json!({
-            "sizes_gb": {"s50-month": 50, "s200-year": 200, "t1-year": 1000},
+            "sizes_gb": {"s50": 50, "s200": 200, "t1": 1000},
             "smaller_window_days": 30,
         }))
         .unwrap()
@@ -147,21 +152,15 @@ mod tests {
     fn a_smaller_plan_waits_for_the_window() {
         let settings = settings();
         let end = NOW + 100 * DAY;
-        assert!(waits(&settings, "t1-year", end, "s50-month", NOW));
-        assert!(!waits(
-            &settings,
-            "t1-year",
-            end,
-            "s50-month",
-            end - 30 * DAY
-        ));
+        assert!(waits(&settings, "t1", end, "s50", NOW));
+        assert!(!waits(&settings, "t1", end, "s50", end - 30 * DAY));
         // Larger, the same, or a size the settings do not know.
-        assert!(!waits(&settings, "s200-year", end, "t1-year", NOW));
-        assert!(!waits(&settings, "s200-year", end, "s200-year", NOW));
-        assert!(!waits(&settings, "s200-year", end, "s5-month", NOW));
-        assert!(!waits(&settings, "trial", end, "s50-month", NOW));
+        assert!(!waits(&settings, "s200", end, "t1", NOW));
+        assert!(!waits(&settings, "s200", end, "s200", NOW));
+        assert!(!waits(&settings, "s200", end, "s5", NOW));
+        assert!(!waits(&settings, "default", end, "s50", NOW));
         // Nothing runs any more.
-        assert!(!waits(&settings, "t1-year", NOW - DAY, "s50-month", NOW));
+        assert!(!waits(&settings, "t1", NOW - DAY, "s50", NOW));
     }
 
     #[test]
