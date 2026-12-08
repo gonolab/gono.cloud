@@ -1,0 +1,6 @@
+store.key is the secret of the example store's fixture only (`keys.store`): it signs the fake
+store's answers and notifications in example-store.json. It belongs to no store: never use it
+anywhere else.
+
+`cargo test -p gono-server-plugins --test host the_example_stores_fixture_passes` runs the
+fixture, as `gono-cloud plugin test` does.

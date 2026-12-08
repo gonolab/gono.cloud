@@ -1,0 +1,236 @@
+{
+  "world": "payment",
+  "id": "example-store",
+  "now": 1796697000,
+  "settings": {
+    "api": "https://store.example.com",
+    "app": "com.example.app"
+  },
+  "keys": {
+    "store": "store.key"
+  },
+  "http-hosts": [
+    "store.example.com"
+  ],
+  "http": [
+    {
+      "request": {
+        "method": "post",
+        "url": "https://store.example.com/v1/receipts/verify",
+        "body": "{\"app\":\"com.example.app\",\"receipt\":\"RkFLRS1SRUNFSVBULTAwMDE=\"}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "x-signature",
+            "d5e04326fe482daadc50846b75ce3f514fbe98bdfd0d8c890f050ef3c9cbfce8"
+          ]
+        ],
+        "body": "{\"status\":\"valid\",\"transactions\":[{\"transaction_id\":\"T1001\",\"original_transaction_id\":\"T1001\",\"product_id\":\"com.example.app.pro.year\",\"price\":9800,\"currency\":\"CNY\",\"purchased_at\":1796696940,\"expires_at\":1828232940,\"revoked_at\":null,\"account_token\":\"42\"},{\"transaction_id\":\"T2001\",\"original_transaction_id\":\"T2001\",\"product_id\":\"com.example.app.pro.year\",\"price\":9800,\"currency\":\"CNY\",\"purchased_at\":1796696970,\"expires_at\":1828232970,\"revoked_at\":null,\"account_token\":\"99\"}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://store.example.com/v1/receipts/verify",
+        "body": "{\"app\":\"com.example.app\",\"receipt\":\"RkFLRS1SRUNFSVBULTAwMDE=\"}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "x-signature",
+            "a4c7a28287fc4e42c60923027faa0636a62185786815d9370e58c4fcb1175e9b"
+          ]
+        ],
+        "body": "{\"status\":\"invalid\",\"reason\":\"The receipt is not the store's.\"}"
+      }
+    },
+    {
+      "request": {
+        "method": "post",
+        "url": "https://store.example.com/v1/receipts/verify",
+        "body": "{\"app\":\"com.example.app\",\"receipt\":\"RkFLRS1SRUNFSVBULTAwMDE=\"}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "x-signature",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        ],
+        "body": "{\"status\":\"valid\",\"transactions\":[{\"transaction_id\":\"T1001\",\"original_transaction_id\":\"T1001\",\"product_id\":\"com.example.app.pro.year\",\"price\":9800,\"currency\":\"CNY\",\"purchased_at\":1796696940,\"expires_at\":1828232940,\"revoked_at\":null,\"account_token\":\"42\"},{\"transaction_id\":\"T2001\",\"original_transaction_id\":\"T2001\",\"product_id\":\"com.example.app.pro.year\",\"price\":9800,\"currency\":\"CNY\",\"purchased_at\":1796696970,\"expires_at\":1828232970,\"revoked_at\":null,\"account_token\":\"99\"}]}"
+      }
+    }
+  ],
+  "calls": [
+    {
+      "call": "supports",
+      "expect": {
+        "receipts": true,
+        "mandates": false
+      }
+    },
+    {
+      "call": "methods",
+      "client": "browser",
+      "language": "zh",
+      "expect": []
+    },
+    {
+      "call": "receipt",
+      "request": {
+        "content-type": "application/octet-stream",
+        "body": "FAKE-RECEIPT-0001",
+        "client": "app"
+      },
+      "account": 42,
+      "expect": {
+        "ok": [
+          {
+            "sku": "com.example.app.pro.year",
+            "channel-ref": "T1001",
+            "original-ref": "T1001",
+            "amount": {
+              "amount": 9800,
+              "currency": "CNY"
+            },
+            "at": 1796696940,
+            "expires": 1828232940,
+            "revoked": false
+          }
+        ]
+      }
+    },
+    {
+      "call": "receipt",
+      "request": {
+        "content-type": "application/octet-stream",
+        "body": "FAKE-RECEIPT-0001",
+        "client": "app"
+      },
+      "account": 42,
+      "expect": {
+        "err": {
+          "code": "invalid_receipt",
+          "message": "The receipt is not the store's."
+        }
+      }
+    },
+    {
+      "call": "receipt",
+      "request": {
+        "content-type": "application/octet-stream",
+        "body": "FAKE-RECEIPT-0001",
+        "client": "app"
+      },
+      "account": 42,
+      "expect": {
+        "err": {
+          "code": "unavailable"
+        }
+      }
+    },
+    {
+      "call": "notification",
+      "request": {
+        "headers": [
+          [
+            "x-signature",
+            "391e60e28696bef3210a9d941be00374eff91b44b9e09c56708fd2f61adee1d6"
+          ]
+        ],
+        "query": "",
+        "body": "{\"type\":\"RENEWED\",\"transaction\":{\"transaction_id\":\"T1002\",\"original_transaction_id\":\"T1001\",\"product_id\":\"com.example.app.pro.year\",\"price\":9800,\"currency\":\"CNY\",\"purchased_at\":1796697000,\"expires_at\":1828233000,\"revoked_at\":null,\"account_token\":null}}"
+      },
+      "expect": {
+        "purchases": [
+          {
+            "sku": "com.example.app.pro.year",
+            "channel-ref": "T1002",
+            "original-ref": "T1001",
+            "revoked": false
+          }
+        ],
+        "answer": {
+          "status": 200
+        }
+      }
+    },
+    {
+      "call": "notification",
+      "request": {
+        "headers": [
+          [
+            "x-signature",
+            "4b327f6fce69c8b295f4fc47d873808807b135c0b4e2ebbd50b3fee79f8b11ef"
+          ]
+        ],
+        "query": "",
+        "body": "{\"type\":\"REVOKED\",\"transaction\":{\"transaction_id\":\"T1001\",\"original_transaction_id\":\"T1001\",\"product_id\":\"com.example.app.pro.year\",\"price\":9800,\"currency\":\"CNY\",\"purchased_at\":1796696940,\"expires_at\":1828232940,\"revoked_at\":1796697000,\"account_token\":null}}"
+      },
+      "expect": {
+        "purchases": [
+          {
+            "channel-ref": "T1001",
+            "revoked": true
+          }
+        ],
+        "answer": {
+          "status": 200
+        }
+      }
+    },
+    {
+      "call": "notification",
+      "request": {
+        "headers": [
+          [
+            "x-signature",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        ],
+        "query": "",
+        "body": "{\"type\":\"RENEWED\",\"transaction\":{\"transaction_id\":\"T1002\",\"original_transaction_id\":\"T1001\",\"product_id\":\"com.example.app.pro.year\",\"price\":9800,\"currency\":\"CNY\",\"purchased_at\":1796697000,\"expires_at\":1828233000,\"revoked_at\":null,\"account_token\":null}}"
+      },
+      "expect": {
+        "purchases": [],
+        "answer": {
+          "status": 401
+        }
+      }
+    },
+    {
+      "call": "create",
+      "order": {
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "account": 42,
+        "product": "example-app",
+        "plan": "pro-year",
+        "description": "x",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "created": 1796697000,
+        "expires": 1796698800,
+        "channel-ref": null,
+        "mandate": null
+      },
+      "method": "x",
+      "return-url": "https://cloud.example.com/",
+      "payer": {
+        "client": "browser",
+        "ip": "203.0.113.7",
+        "openid": null,
+        "language": "zh"
+      },
+      "expect": {
+        "err": "unsupported"
+      }
+    }
+  ]
+}
