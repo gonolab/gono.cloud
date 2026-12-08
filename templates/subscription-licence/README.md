@@ -36,22 +36,26 @@ A webhook's body:
 
 ```json
 {"id": 41, "account": 2, "at": 1800000000, "kind": "entitlement.granted",
- "facts": {"plan": "pro-year", "tier": "pro", "reference": "B1",
+ "facts": {"plan": "pro-year", "tier": "pro", "reference": "17",
            "paid_until": 1831536000, "seats": 5}}
 ```
 
-`kind` is one of `order.paid`, `order.refunded`, `entitlement.granted`, `entitlement.ending`,
-`entitlement.lapsed`, `mandate.created`, `mandate.cancelled`, `mandate.charge_failed`,
-`device.registered`, `device.removed`, `account.deleting` and `account.deleted`. An event may come
-twice (after a failure the server could not see): `X-Gono-Event` (the same as `id`) tells.
+`reference` is what the grant came from: the order's id for an order (`order` in the facts of its
+`order.paid`), the batch's name for a code. `kind` is one of `order.paid`, `order.refunded`,
+`entitlement.granted`, `entitlement.ending`, `entitlement.lapsed`, `mandate.created`,
+`mandate.cancelled`, `mandate.charge_failed`, `device.registered`, `device.removed`,
+`account.deleting`, `account.deleted`, `credits.low`, `bill.issued` and `bill.overdue`. An event
+may come twice (after a failure the server could not see): `X-Gono-Event` (the same as `id`)
+tells.
 
 ## Making it yours
 
 1. Copy the directory out of the repository and rename the product: `my-app` in
    `gono-cloud.toml`, the folder `pages/my-app` and the links in its pages.
-2. Rename the crate in `plugin/Cargo.toml`, and give it the SDK of the server's version instead of
-   the workspace's: `gono-plugin-sdk = { version = "3", features = ["product"] }`, `serde` and
-   `serde_json` by version, and drop `[lints]` and the `.workspace` keys.
+2. Rename the crate in `plugin/Cargo.toml`, and give it the SDK of the server's release instead of
+   the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
+   "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
+   `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys.
 3. Change the plugin where your product differs: its texts, its page, another rule in `may_buy`,
    a hook more (`redeem` and `redeem-foreign` keep their defaults here; the example product in
    `crates/plugins/example-product` has partner codes). The server calls only the hooks listed

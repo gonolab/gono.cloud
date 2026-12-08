@@ -251,7 +251,7 @@ impl Product for SubscriptionLicence {
         // The order being paid is pending still: any other paid one makes this not the first.
         let paid_before = commerce::orders(grant.account).iter().any(|order| {
             matches!(order.status, OrderStatus::Paid | OrderStatus::Refunded)
-                && order.number != grant.reference
+                && order.id.to_string() != grant.reference
         });
         if !paid_before {
             grant.days = grant.days.saturating_add(days);

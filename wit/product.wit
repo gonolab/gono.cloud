@@ -42,7 +42,7 @@ interface product-types {
         /// The seats the entitlement has afterwards.
         seats: u32,
         source: grant-source,
-        /// The order's number, the code's batch, the admin's username, the store's
+        /// The order's id in decimal, the code's batch, the admin's username, the store's
         /// transaction id, or the plugin's reference.
         reference: string,
         /// A note kept with the grant in the audit log, at most 200 characters.
