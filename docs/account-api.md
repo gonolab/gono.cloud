@@ -95,8 +95,8 @@ The account as the device's product sees it: what the app shows on its account s
 | Field | Meaning |
 |---|---|
 | `product` | The device's product; everything else is about it |
-| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan that runs now (after a lapse, the last that ran) and `tier` its tier, as the server's configuration names them; `paid_until` is the end of all its time, of any tier (3). `tier_until` is when `tier` ends, and `next_tier` the tier that runs after it, if another does; `trial` is `true` while a free trial runs. `active` is the server's view: `paid_until` plus the grace period has not passed, or the account holds a perpetual licence. `perpetual` is `true` while it holds a perpetual licence of the product, and `updates_until` (only then) is the end of the licence's update period, which is `paid_until` (3). `services` lists the services of the server the entitlement grants now (`files`, `webdav`, `s3`, `direct`, `relay`; `docs/deployment.md`, "Service grants"). The three are left out when not set, and by servers before 3.4 |
-| `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats, add-on seats included (the product's without an entitlement). `extra` and `extra_until`: the add-on seats bought and when they end, while there are any |
+| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan that runs now (after a lapse, the last that ran) and `tier` its tier, as the server's configuration names them; `paid_until` is the end of all its time, of any tier (3). `tier_until` is when `tier` ends, and `next_tier` the tier that runs after it, if another does; `trial` is `true` while a free trial runs. `active` is the server's view: `paid_until` plus the grace period has not passed, or the account holds a perpetual licence. `perpetual` is `true` while it holds a perpetual licence of the product, and `updates_until` (only then) is the end of the licence's update period, which is `paid_until` (3). `services` lists the services of the server the entitlement grants now (`files`, `webdav`, `s3`, `direct`, `relay`; `docs/deployment.md`, "Service grants"). The three are left out when not set, and by servers before 3.4. `organization` names the organization whose seat the account holds the product through (3), and is left out when the entitlement is the account's own |
+| `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats, add-on seats included (the product's without an entitlement; through an organization's seat, the product's `member_devices`). `extra` and `extra_until`: the add-on seats bought and when they end, while there are any |
 | `devices` | The account's registered devices of the product (not signed out, not revoked), this one included. `licensed_until` is set while the device holds a seat |
 | `licence` | This device's latest token while it has not expired, else `null`. An app that lost its stored token gets it back here without taking a seat |
 | `licences_offered` | Whether the server issues licences (`[licence]`) |
@@ -280,6 +280,17 @@ it back (8).
 **Services.** A product or tier with `services` grants those services of the server while its
 time runs, beside the switches an admin sets (`docs/deployment.md`, "Service grants"); the
 entitlement's `services` (2.1) lists them.
+
+**Organizations.** A product with `organizations = true` may be bought by an organization,
+whose payer assigns its seats to members (`docs/deployment.md`, "Organizations"). A member with
+a seat holds the product as if the organization's entitlement were its own: 2.1 shows the
+organization's plan, tier and time with `organization` set, its tokens are issued for up to
+`member_devices` devices (`seats.limit`), and they carry the member's own account ID
+(`account`), never the organization's. When the member also holds an entitlement of the product itself, the better one
+counts at each moment (active first, then the higher tier, then the later end; its own at a
+tie). A member that leaves or loses its seat keeps the tokens its devices hold until they
+expire, and then gets `403 not_entitled` like any lapsed account. Nothing changes on the
+device's side: the verifier's rule (5.2) is the same.
 
 **Administration.** While the server issues licences, the admin UI's page of an account shows
 each licence-only product with its entitlement, seats and grants, and grants a plan or sets the

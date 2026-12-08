@@ -333,6 +333,43 @@ compatible within a major version: released clients keep working with newer serv
   the `product` world: a plugin says which hooks it implements, and the server calls only
   those and queues events only for one that implements `on-event`. `gono-cloud plugin check`
   prints the hooks. Plugins without the export load as before.
+- **Organizations** (`docs/deployment.md`, "Organizations"): an organization has a name, one
+  payer and members who accepted an invitation (a code or a link, for one person, valid 7
+  days). Members may leave, the payer may remove them or hand the organization to another
+  member, and an admin may change its payer. Members share no files and have no roles beyond
+  the payer. What an organization buys belongs to a hidden, disabled holder account, so its
+  orders, entitlements, billing account and bills work as any account's; the payer sees and
+  pays them, and mails about them go to the payer.
+- **Seats** (`[products.<slug>] organizations = true`, `member_devices`): the payer buys plans,
+  upgrades and add-on seats of such products for the organization (one-time payments) and
+  assigns their seats to members. A member with a seat holds the product as if the
+  entitlement were its own: licence tokens for `member_devices` devices, the tier's services
+  and quota. Its own entitlement of the product counts instead when it is better. Leaving or
+  losing the seat keeps the tokens its devices hold until they expire, and the seat goes back
+  to the organization; seats beyond what the organization holds are taken back, latest first.
+- **Organization bills**: an admin may make an organization postpaid, with one currency and an
+  optional cap a month. Its members' metered usage goes on its bill, the payer pays it, and
+  while one is overdue the members' metered services fall to their free tier.
+- An account that pays for an organization is not deleted (`pays_for_organization`) until it
+  hands the organization over or dissolves it; a member's deletion makes it leave. Dissolving
+  deletes the holder, whose orders and bills stay without the account for the books.
+- The account page's **Organization** tab: a member sees its organization and seats and
+  leaves; the payer invites, removes members, assigns and frees seats, buys for the
+  organization, sees its bills and orders, renames it, hands it over or dissolves it. Joining
+  takes the code of an invitation or its link.
+- The admin UI's **Organizations** page creates organizations, changes their payer, removes
+  members, assigns seats and dissolves them; `gono-cloud org list`, `show`, `create`,
+  `rename`, `set-payer`, `remove`, `assign`, `unassign`, `billing` and `dissolve` do the same.
+  Every change is audited (`organization.*`).
+- The account API's and the mini program's entitlements name the organization a seat comes
+  from (`organization`). The mini program gets `GET organization`, `organization/join`,
+  `leave`, `invitations`, `invitations/<id>/withdraw`, `members/<id>/remove`, `seats` and
+  `seats/remove`, buys for the organization with `organization` on `prices`, `quote` and
+  `orders`, and lets the payer read and pay the organization's orders and bills.
+- **Template T6** (`templates/team-seats`): a team product to copy, sold to organizations with
+  add-on seats.
+- Migration 55: `organizations`, `organization_members`, `organization_invitations` and
+  `organization_seats`.
 - Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
 
 ### Changed

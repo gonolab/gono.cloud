@@ -480,7 +480,7 @@ struct SeatRequest {
 /// `POST /gono/v1/wechat/organization/seats` `{product, user_id}`: the payer assigns a seat of
 /// `product` to a member, and the answer is `GET organization`'s. `409` with `not_member`,
 /// `not_for_organizations`, `not_held` (the organization holds no entitlement of the product
-/// that runs), `no_seat` (every seat is assigned), `assigned`, `unpaid_bill`.
+/// that runs), `no_seat` (every seat is assigned), `assigned`.
 pub async fn assign(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

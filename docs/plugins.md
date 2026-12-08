@@ -599,6 +599,15 @@ both are in the account's audit log. Several instances share the work: one deliv
 An event's `id` stays the same when it is delivered again, so a plugin that must act once per
 event keeps the ids it handled (`store.add` with an expiry of a few weeks).
 
+**Organizations** (`docs/deployment.md`, "Organizations"; template T6). What an organization
+buys belongs to an account of its own, its holder, so the hooks and events of its orders and
+grants (`may-buy`, `adjust-grant`, `order-paid`, `entitlement-granted`, ...) carry the
+holder's account: `accounts.get` names it `org-<id>-...`, and `commerce` lists its
+entitlements and orders like any account's. A member with a seat holds tokens as itself, so
+`licence-claims` is asked with the member's own account; the organization's entitlement is
+the holder's. Seats and members send no events: joining, leaving, assigning and taking back a seat are only
+in the audit log (`organization.*`).
+
 ### Template T1
 
 `templates/subscription-licence` is a product to copy: a plugin that adds token fields by tier,

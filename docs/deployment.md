@@ -386,7 +386,9 @@ codes it bought to give that nobody redeemed, which stay valid; its auto-renewal
 deletion cancels at their channels too; its prepaid credits, forfeited; usage of the month not
 billed yet, which is not charged; and its orders, kept for the books. A bill of metered usage
 that is to be paid stops the deletion until it is paid. The admin UI's deletion page lists the
-same, the unpaid bills included, but does not stop at them.
+same, the unpaid bills included, but does not stop at them. An account that pays for an
+organization is not deleted at all, by anyone, until it hands the organization over or
+dissolves it ([Organizations](#organizations)); a member just leaves its organization.
 
 Backups made before keep what they held until they expire themselves, and the journal and the
 reverse proxy keep their logs for as long as they are set to ("Logs").
@@ -1420,6 +1422,75 @@ services = ["s3", "relay"]          # this tier adds these
   grants each service, the account API's entitlements carry `services`
   ([account-api.md](account-api.md) 5.1), and the mini program's `GET account` has `granted`
   ([wechat-miniprogram.md](wechat-miniprogram.md)).
+
+### Organizations
+
+A team buys a product once and hands its seats to its people. An organization has a name, one
+payer (an account) and members, accounts that accepted an invitation; the payer is a member
+too, and an account belongs to one organization at most. Members share no files and have no
+roles beyond the payer: each keeps its own files, devices, quotas and entitlements.
+`templates/team-seats` in the repository is a team product to copy.
+
+```toml
+[products.example-team]
+name = "Example Team"
+class = "licence-only"
+organizations = true      # organizations may buy it. Default: false
+member_devices = 3        # devices of each member with a seat that hold a licence, 1 to 50. Default: 5
+seats = 5                 # on an organization's entitlement: seats for members
+
+[products.example-team.sale.seat_prices.CNY]
+default = "30"            # an add-on seat a month, prorated to the end of the period
+```
+
+- **Creating one.** An admin creates an organization and names its payer, on the admin UI's
+  **Organizations** page or with `gono-cloud org create "Acme" --payer alice`. Each one gets
+  a **holder**: an account of its own (`org-<id>-<random>`) that holds what the organization
+  buys, its orders, its billing account and its bills. Nobody signs in as it: it is disabled,
+  cannot be enabled, has no password and is left out of the lists of accounts; its page in the
+  admin UI shows its entitlements, orders and bills like any account's, and mails about it go
+  to the payer.
+- **Members.** The payer invites on the account page's **Organization** tab (or in the mini
+  program): each invitation is a 12-character code and a link that carries it, for one person,
+  valid 7 days; at most 100 wait at once. An account joins with the code, from the link or
+  typed on the tab. A member may leave; the payer may remove a member; the payer may hand the
+  organization to another member, and an admin may make any account its payer (it joins).
+- **Buying.** The payer buys for the organization from the Organization tab: plans,
+  upgrades and add-on seats of the products with `organizations = true`, through the payment
+  channels as for itself (one-time payments: no auto-renewal, no trial, no credits and no
+  codes to give for an organization). The payer sees and pays the organization's orders and
+  bills on the Orders and Billing tabs. An admin may also grant the holder a plan, as any
+  account.
+- **Seats.** The seats of an organization's entitlement (its tier's `seats`, or the product's,
+  with add-on seats) count members, not devices. The payer assigns them to members, on the
+  tab, in the admin UI or with `gono-cloud org assign`. A member with a seat holds the product
+  as if the entitlement were its own: licence tokens for up to `member_devices` devices, the
+  tier's services and quota. Tokens name the member's own account. When the member leaves or
+  loses the seat, its devices keep the tokens they hold until they expire, services close at
+  once, and the seat goes back to the organization. When an organization has fewer seats than
+  it assigned (add-on seats ended, a tier with fewer seats), the latest assignments are taken
+  back within a minute; a lapsed entitlement keeps its assignments for when it is renewed.
+- **Its own and a seat.** A member that also holds an entitlement of the same product itself
+  uses the better of the two at each moment: the one whose time runs, then the higher tier,
+  then the one that runs longer; at a tie its own. The products tab says when a product comes
+  "Through the organization …", and the account API and the mini program name the
+  organization.
+- **Bills.** An admin may make an organization postpaid, with one currency and an optional
+  cap a month (the holder's page in the admin UI, or `gono-cloud org billing Acme --currency
+  CNY --postpaid on --cap 500`; [Metered usage](#metered-usage)). Its members' metered usage
+  then goes on the organization's monthly bill instead of their own credits or bills, the
+  payer pays it, and while one is overdue every member's metered services fall to their free
+  tier.
+- **Deleting.** A member's deletion makes it leave. The payer's deletion is refused (on the
+  account page, in the mini program, by an admin and by `gono-cloud user delete`) until it
+  hands the organization over or dissolves it. Dissolving (the payer on the tab, an admin, or
+  `gono-cloud org dissolve Acme --yes`) ends the organization's time without a refund and
+  deletes its holder like an account: its orders, refunds and bills stay without the account
+  for `[billing] retention_years`. An organization with a bill to be paid is not dissolved
+  until it is paid.
+- **Audit.** Every change is in the audit log of the accounts it touches (`organization.*`),
+  with the account, the mini program, the admin or the CLI as actor. `gono-cloud org list` and
+  `gono-cloud org show Acme` print the organizations, their members, seats and bills.
 
 ## Licences
 

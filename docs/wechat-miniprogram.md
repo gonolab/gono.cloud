@@ -322,7 +322,10 @@ The session's account. `Authorization: Bearer <session>`.
   are as in [account-api.md](account-api.md) 2.1, left out when they do not apply; so are
   `perpetual` and `updates_until` (a perpetual licence, which stays `active` after its update
   period: show "永久许可，更新期至 …"; `plan_name` of a perpetual plan without a name of its own
-  is "永久许可") and `services` (what the entitlement grants now). It lists every product the
+  is "永久许可") and `services` (what the entitlement grants now). `organization` names the
+  organization whose seat the account holds the product through ("由组织 … 提供",
+  [Organizations](#organizations-organization)); it is left out for the account's own
+  entitlement. It lists every product the
   configuration declares with `class = "licence-only"`, whether the account has an entitlement
   or not; [Products](#get-gonov1wechatproductsproduct) has the devices. `POST account` answers
   it too; the `account` of the answers that hand over a session (`session`, `bind`, `signup`,
@@ -755,7 +758,16 @@ a pending order closes, `pay_method` the channel's method it is paid with.
 **`GET /gono/v1/wechat/orders/<id>`** is one of them with `refunds` (`amount`, `effect`:
 `full`, `keep` or `shrink`, `created_at`) and, for codes bought to give, `codes` (`code`,
 `redeemed_at`) and `codes_disabled` (a refund disabled the unredeemed ones). Another account's
-order is `404 not_found`.
+order is `404 not_found`, but for the payer of an organization, which reads, pays and checks
+the organization's orders as its own.
+
+**For an organization.** The payer of an organization buys for it with `organization=true` on
+`prices` and `quote` and `"organization": true` in the body of `orders`: the quotes are the
+organization's (its plans, upgrades and add-on seats, whose seats count members; no trial),
+and the order is the organization's ([Organizations](#organizations-organization)). Only
+products with `organizations = true` are sold to an organization, and only one-time payments:
+`409 not_for_organizations` otherwise (codes to give and credits too). `403 not_payer` for an
+account that pays for no organization.
 
 ### Auto-renewal: `renewal`, `renewal/check`, `renewal/cancel`, `renewal/accept`
 
@@ -859,8 +871,9 @@ stay valid; `auto_renewal`: an auto-renewal, which the deletion cancels at its c
 credits (`amount`, `currency`), forfeited; `unbilled_usage`: usage of the month not billed yet
 (`amount`, `currency`), not charged. `blockers` lists the codes of what refuses the deletion
 until it is dealt with, and `blocking` the same with their details: `unpaid_bill` (`number`,
-`amount`, `currency`), a bill to pay first (below). While they are not empty, `account/delete`
-answers `409 deletion_blocked`.
+`amount`, `currency`), a bill to pay first (below); `pays_for_organization` (`organization`,
+its name), the account pays for an organization, which it hands over or dissolves on the
+account page first. While they are not empty, `account/delete` answers `409 deletion_blocked`.
 
 ### Billing: `billing`, `bills`
 
@@ -921,7 +934,91 @@ cap left unbilled. **`POST /gono/v1/wechat/bills/<number>/pay`** `{"pay": "<chan
 places the order that pays the bill and answers `201 {"order", "payment"}` as `orders` does;
 the order's `plan` is the bill's number, and `check`, `pay` and `cancel` work on it as on any
 order. `409 not_unpaid` for a bill that is not to be paid, `409 no_method`, `400 bad_pay`; another
-account's bill is `404 not_found`.
+account's bill is `404 not_found`, but for the payer of an organization, which reads and pays
+the organization's bills (from `GET organization`).
+
+### Organizations: `organization`
+
+An organization (`docs/deployment.md`, "Organizations") has a name, one payer and members; the
+payer buys products for it and assigns their seats to members, who then hold the product as if
+it were their own. Each call takes `Authorization: Bearer <session>`; the session alone is
+enough, and each change counts as an action of the account (at most 10 a minute, `429
+rate_limited` beyond). Renaming the organization, handing it to another payer and dissolving it
+happen on the account page (`/account/organization`) only.
+
+**`GET /gono/v1/wechat/organization`**: the account's organization.
+
+```json
+{
+  "organization": { "id": 1, "name": "Acme", "payer": true, "payer_username": "alice",
+                    "payer_display_name": "Alice", "joined_at": 1796428800 },
+  "seats": [ { "product": "team", "name": "团队版", "assigned_at": 1796432400 } ],
+  "offered": true,
+  "members": [
+    { "user_id": 1, "username": "alice", "display_name": "Alice", "joined_at": 1796428800,
+      "payer": true, "seats": ["team"] },
+    { "user_id": 2, "username": "bob", "display_name": "Bob", "joined_at": 1796430000,
+      "payer": false, "seats": [] }
+  ],
+  "invitations": [
+    { "id": 3, "code": "7KQ2-M9XA-4TPB", "link": "https://cloud.example.com/account/organization?code=7KQ2-M9XA-4TPB",
+      "created_at": 1796431000, "expires_at": 1797035800, "open": true }
+  ],
+  "products": [
+    { "product": "team", "name": "团队版",
+      "entitlement": { "plan": "team-year", "tier": "team", "paid_until": 1827964800,
+                       "active": true, "plan_name": "按年" },
+      "active": true, "seats": 5, "member_devices": 3,
+      "assigned": [ { "user_id": 1, "username": "alice", "assigned_at": 1796432400 } ] }
+  ],
+  "account": null,
+  "bills": [],
+  "orders": []
+}
+```
+
+`organization` is `null` (and `seats` empty) while the account belongs to none; `offered` says
+whether the server sells a product to organizations (show 加入组织 only then, or while the
+account belongs to one). `payer` is whether the session's account pays. `seats` are the seats
+the account holds. The payer's answer adds what it manages: `members`; `invitations` waiting
+(`open` is false once expired: withdraw it); `products`, each product sold to organizations
+with the organization's `entitlement` (as in `products` of `GET account`, `null` before it
+buys), its `seats` for members and the `assigned` ones; `account`, the organization's billing
+account (`{currency, balance, postpaid, cap, limited}`, `null` without one); and its latest
+`bills` and `orders`, as `billing` and `orders` list them, which the payer opens and pays with
+`bills/<number>` and `orders/<id>`.
+
+**`POST /gono/v1/wechat/organization/join`** `{"code"}`: joins with an invitation's code
+(dashes, spaces and case do not matter) and answers as `GET organization`. `404 unknown_code`
+(it takes a token of the client's bucket, as a failed sign-in does), `409 expired`, `409 used`,
+`409 in_organization` (the account belongs to one already).
+
+**`POST /gono/v1/wechat/organization/leave`**: leaves the organization and answers as `GET
+organization`. Its seats go back to the organization; its devices keep their licence tokens
+until they expire. `409 payer` for the payer, `409 not_member`.
+
+The payer's calls answer `403 not_payer` for any other account:
+
+**`POST /gono/v1/wechat/organization/invitations`**: a new invitation, for one person, valid 7
+days: `201 {"invitation": {...}}` as `invitations` lists them. Share the `code` (or the
+`link`, which opens the account page). `409 too_many_invitations` while 100 wait.
+
+**`POST /gono/v1/wechat/organization/invitations/<id>/withdraw`**: withdraws one that nobody
+accepted; `404 not_found` otherwise.
+
+**`POST /gono/v1/wechat/organization/members/<user_id>/remove`**: removes a member (its seats
+go back to the organization). `409 not_member`, `409 payer`.
+
+**`POST /gono/v1/wechat/organization/seats`** `{"product", "user_id"}`: assigns a seat of the
+product to a member. `409` with `not_member`, `not_for_organizations`, `not_held` (the
+organization holds no entitlement of the product that runs: buy one first), `no_seat` (every
+seat is assigned: buy add-on seats or free one) or `assigned`.
+
+**`POST /gono/v1/wechat/organization/seats/remove`** `{"product", "user_id"}`: frees it; `404
+not_found` when the member holds no such seat.
+
+The answers of the changes are `GET organization`'s. Each change is in the audit log of the
+accounts it touches with the actor `mini_program`.
 
 ### `POST /gono/v1/wechat/unbind`
 
