@@ -429,12 +429,12 @@ What the engine expects of a channel:
   contract) in a notification (`notified.mandates`) or `mandate-query`, and a cancellation at
   the channel (`cancelled`) the same way.
 - Before each period, the engine calls `mandate-notice` (a few days before the time paid
-  ends; `unsupported` when the channel needs no notice), then `mandate-charge` with an order
-  whose `mandate` is the contract's id, not before the time the notice returned. A charge the
-  channel accepts and decides later answers `pending`; its result comes like any payment's.
-  `refused` fails the charge (tried again with backoff); `failed` asks again with the same
-  order, which the channel charges once. `mandate-cancel` succeeds for a contract the channel
-  no longer has.
+  ends; none, the SDK's default, or `unsupported` when the channel needs no notice), then
+  `mandate-charge` with an order whose `mandate` is the contract's id, not before the time the
+  notice returned. A charge the channel accepts and decides later answers `pending`; its result
+  comes like any payment's. `refused` fails the charge (tried again with backoff); `failed` asks
+  again with the same order, which the channel charges once. `mandate-cancel` succeeds for a
+  contract the channel no longer has.
 
 ### The product world
 
@@ -684,8 +684,9 @@ missing, for work done once.
 - `payment::{json_answer, notified, header}` for notifications;
 - `settings::<T>()` (the settings into a `serde` type), `now()`, and the log macros `debug!`,
   `info!`, `warn!`, `error!`;
-- `encoding` (Base64, Base64url, hex), `form` (URL-encoded forms) and `money` (`28.80` to and
-  from minor units).
+- `encoding` (Base64, Base64url, hex), `form` (URL-encoded forms, `encode_value`), `money`
+  (`28.80` to and from minor units) and `time` (RFC 3339 and plain times at an offset, written
+  and read).
 
 The imports exist only inside the server: in a native build (`cargo test`) calling one panics.
 Test pure helpers natively and the plugin with `plugin test`.
