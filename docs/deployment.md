@@ -2043,6 +2043,10 @@ A complete backup consists of:
   to it, `/etc/gono-cloud/two-factor.key` (keep it apart from copies of the database; it also
   encrypts the secrets of S3 access keys), and the licence key, `/etc/gono-cloud/licence.key`,
   if the server issues licences ("Licences" above);
+- what the configuration names beside it: the secret files (`password_file`, `secret_file` and
+  the like), the key files of payment channels and product plugins (`keys`, for example under
+  `/etc/gono-cloud/keys`), the plugin files pinned by `plugin_sha256`, and the `[pages]`
+  directory. Without them the server does not start, or its channels and pages are gone;
 - the database, `/var/lib/gono-cloud/gono-cloud.db` (or the MySQL database): accounts, app
   passwords, file metadata (ids, ETags, favorites, locks) and the instance id;
 - the data directory, `/var/lib/gono-cloud/data/`: the users' files, and in `deleted/` those of
