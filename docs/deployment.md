@@ -1384,8 +1384,8 @@ name = "Example Remote"
   and `name_zh` say otherwise. A licence-only product without plans can be granted nothing, and
   `config check` warns of it.
 - **Perpetual plans.** `kind = "perpetual"` with `updates_months` (1 to 120) instead of `months`
-  or `days` sells a tier for good, with that many months of updates ([Perpetual
-  licences](#perpetual-licences)). A perpetual plan is no trial, and no trial converts to one.
+  or `days` sells a tier for good, with that many months of updates ("Perpetual licences" in
+  [Licences](#licences)). A perpetual plan is no trial, and no trial converts to one.
 - **Free trials.** `trial = true` makes a plan a free trial: each account may start it once
   per product, from the purchase page or the mini program, while the product is on sale; it
   has no price. A trial with `trial_mandate = true` (and `converts_to`, the plan it turns into)
