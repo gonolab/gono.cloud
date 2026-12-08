@@ -1037,9 +1037,10 @@ sessions, app passwords, devices and two-step verification stay. The WeChat is t
 account: `session` answers it with a signup token, and binding again needs a new QR code of the
 account page.
 
-`409 last_sign_in` when WeChat is the account's last way in: it has no web login password and no
-other identity (Google, GitHub). Nothing changes; the page says to set a password or bind
-another way to sign in on the web first, or to delete the account.
+`409 last_sign_in` when WeChat is the account's last way in: it has no web login password, no
+email address (a mailed code signs in) and no other identity (Google, GitHub). Nothing changes;
+the page says to set a password or bind another way to sign in on the web first, or to delete
+the account.
 
 ### Accounts made in the mini program: `signup`, `POST account`, `account/delete`, `account/restore`
 
@@ -1226,7 +1227,7 @@ are limited like `bind`.
 | `not_found` | 404 | No such endpoint or method, the server does not offer the mini program, or no such device of the account. |
 | `not_permitted` | 403 | A web sign-in this WeChat may not confirm: of the admin UI for a non-admin account, of another account, or locked by another WeChat (`confirm`, `deny`); or an action whose fresh code is of another WeChat than the session's. |
 | `device_revoked` | 409 | The device is revoked: it cannot be signed out or revoked again. |
-| `last_sign_in` | 409 | `unbind`: WeChat is the account's last way in (no web login password, no other identity). |
+| `last_sign_in` | 409 | `unbind`: WeChat is the account's last way in (no web login password, no email address, no other identity). |
 | `account_exists` | 409 | The WeChat is bound to another account. |
 | `ticket_taken` | 409 | Another WeChat scanned the sign-in's QR code first. |
 | `signup_closed` | 403 | The server lets no WeChat sign up (`allow_signup` is off). |

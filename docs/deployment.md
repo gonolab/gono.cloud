@@ -957,8 +957,8 @@ What users see:
   or not the account has direct connections. The audit log names the actor `mini_program`.
 - **Unbinding** ("Unbind" in the same panel) asks to confirm it is you the same way, and signs
   the mini program out on every phone. The mini program unbinds too, with a fresh sign-in of the
-  WeChat on the phone, unless WeChat is the account's last way in (no web login password and no
-  other identity). Disabling or deleting an account ends its mini program
+  WeChat on the phone, unless WeChat is the account's last way in (no web login password, no
+  email address and no other identity). Disabling or deleting an account ends its mini program
   sessions as well; otherwise a session ends 30 days after its last use.
 - Neither changes the web login: browser sessions, app passwords and two-step verification stay.
   The audit log records `identity.bound` (`how: "mini_program"`) and `identity.unbound` (`how`:
