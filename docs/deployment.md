@@ -1779,7 +1779,9 @@ Keep the key files in `/etc/gono-cloud/keys`, owned by root, group `gono-cloud`,
   refund of the order can start. A refund the channel refuses is recorded nowhere, and the
   order's page says why. A refund made in the channel's own console is recorded as the channel
   reports it, with the time kept. An order of a channel the server no longer runs is refunded
-  "only recorded", after giving the money back there.
+  "only recorded", after giving the money back there. The audit log records each refund
+  (`order.refunded`) and each request to a channel (`order.refund_asked`) with the admin's
+  name, also for orders of deleted accounts (as records of no account).
 - **Testing.** The channels' sandboxes take test payments: point the channel at the sandbox
   (Alipay's `gateway` setting) on a test server, never on the one that takes real payments.
   `gono-cloud plugin test` runs a plugin against recorded exchanges ([plugins.md](plugins.md)).

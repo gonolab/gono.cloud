@@ -368,6 +368,7 @@ async fn a_confirmed_refund_that_cannot_be_recorded_is_settled_by_hand() {
             effect: Effect::Full,
             reason: "by hand",
             actor: Actor::Cli,
+            admin: None,
             channel_ref: None,
             client_ip: None,
         },

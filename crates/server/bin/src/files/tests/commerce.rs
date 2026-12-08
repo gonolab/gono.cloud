@@ -280,6 +280,7 @@ async fn the_products_tab_lists_orders_and_an_order_shows_its_codes() {
             effect: Effect::Full,
             reason: "asked",
             actor: gono_server_core::audit::Actor::Cli,
+            admin: None,
             channel_ref: None,
             client_ip: None,
         },

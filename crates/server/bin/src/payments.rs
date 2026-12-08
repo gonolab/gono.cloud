@@ -27,8 +27,9 @@
 //! - **Refunds** ([`Engine::refund`]): a refund of an order paid through a channel is asked of
 //!   the channel first, under a refund number of its own ([`payment_refunds`]); once the
 //!   channel confirms it (its answer, a notification or a check), it is recorded
-//!   ([`refunds::refund`]) with the channel's ID of the refund, once. A refund the channel
-//!   reports that nobody asked for here is recorded as reported.
+//!   ([`refunds::refund`]) with the channel's ID of the refund, once; the audit log records
+//!   who asked at once (`order.refund_asked`). A refund the channel reports that nobody asked
+//!   for here is recorded as reported.
 
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
@@ -278,6 +279,8 @@ pub struct RefundAsk<'a> {
     pub effect: Effect,
     pub reason: &'a str,
     pub actor: Actor,
+    /// The admin who asks, by name, for the audit log.
+    pub admin: Option<&'a str>,
     pub client_ip: Option<IpAddr>,
     /// Only record it: the money was given back outside the channel.
     pub record_only: bool,
@@ -1079,6 +1082,7 @@ impl Engine {
             effect: ask.effect,
             reason: ask.reason,
             actor: ask.actor,
+            admin: ask.admin,
             channel_ref: None,
             client_ip: ask.client_ip,
         };
@@ -1118,6 +1122,22 @@ impl Engine {
             now,
         )
         .await?;
+        // The refund is recorded once the channel made it; who asked for it is recorded now.
+        let mut record = Record::new(order.user_id, "order.refund_asked", ask.actor)
+            .client_ip(ask.client_ip)
+            .details(serde_json::json!({
+                "order": order.id,
+                "product": order.product,
+                "refund": request.number,
+                "amount": request.amount,
+                "currency": request.currency,
+                "effect": new.effect.as_str(),
+                "admin": ask.admin,
+            }));
+        if order.user_id <= 0 {
+            record.user_id = None;
+        }
+        audit::record(&self.db, &record, now).await?;
         let asked = self.ask_refund(plugin.as_ref(), &order, &request).await?;
         Ok(match asked {
             Asked::Done(outcome) => match payment_refunds::get(&self.db, request.id).await? {

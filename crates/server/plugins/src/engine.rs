@@ -535,6 +535,7 @@ impl Commerce for EngineCommerce {
             effect: Effect::Full,
             reason: "revoked by the product's plugin",
             actor: Actor::Plugin,
+            admin: None,
             channel_ref: None,
             client_ip: None,
         };

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use gono_server_core::{
     Username,
-    audit::Actor,
+    audit::{self, Actor},
     codes::{self, Code},
     coupons::{self, Off, Terms},
     db::{self, Pool},
@@ -207,6 +207,7 @@ async fn refund(
             effect,
             reason: "test",
             actor: Actor::Admin,
+            admin: Some("root"),
             channel_ref: None,
             client_ip: None,
         },
@@ -971,6 +972,39 @@ async fn refunds_take_back_all_part_or_nothing() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn refunds_are_audited_with_the_admin_even_after_the_account_is_deleted() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let (month, _) = buy(&pool, alice, &ask(Kind::Plan, "basic-month", 1, None), NOW).await;
+    let (year, _) = buy(&pool, alice, &ask(Kind::Plan, "basic-year", 1, None), NOW).await;
+    refund(&pool, month.id, 100, Effect::Keep, NOW)
+        .await
+        .unwrap();
+    users::delete(&pool, &Username::new("alice").unwrap(), Actor::Admin, None)
+        .await
+        .unwrap();
+    refund(&pool, year.id, 100, Effect::Keep, NOW)
+        .await
+        .unwrap();
+    let refunded: Vec<(Option<i64>, serde_json::Value)> = audit::list(&pool, None, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.kind == "order.refunded")
+        .map(|entry| (entry.user_id, serde_json::from_str(&entry.details).unwrap()))
+        .collect();
+    assert_eq!(refunded.len(), 2, "{refunded:?}");
+    // Newest first: the anonymized order's refund belongs to no account.
+    assert_eq!(refunded[0].0, None);
+    assert_eq!(refunded[0].1["order"], year.id);
+    assert_eq!(refunded[1].0, Some(alice));
+    assert_eq!(refunded[1].1["order"], month.id);
+    for (_, details) in &refunded {
+        assert_eq!(details["admin"], "root");
+    }
 }
 
 #[tokio::test]

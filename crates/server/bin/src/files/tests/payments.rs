@@ -901,6 +901,7 @@ fn full(order_id: i64) -> RefundAsk<'static> {
         effect: Effect::Full,
         reason: "asked by the buyer",
         actor: Actor::Admin,
+        admin: Some("root"),
         client_ip: None,
         record_only: false,
     }
@@ -942,6 +943,16 @@ async fn refunds_go_through_the_channel_and_are_recorded_once() {
         panic!("{done:?}");
     };
     assert_eq!(asked.status, payment_refunds::Status::Pending);
+    // Who asked is in the audit log before the channel made the refund.
+    let record = gono_server_core::audit::list(&f.state.db, None, None, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.kind == "order.refund_asked")
+        .unwrap();
+    let details: serde_json::Value = serde_json::from_str(&record.details).unwrap();
+    assert_eq!(details["order"], order.id);
+    assert_eq!(details["admin"], "root");
     assert_eq!(
         engine.refund(&full(order.id)).await.unwrap(),
         Err(RefundError::UnderWay)

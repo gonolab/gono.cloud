@@ -18,7 +18,9 @@
 //! spent. A full refund of a bill's payment ([`crate::bills`]) reopens the bill.
 //!
 //! A refund is at most what the order's payment has left after its refunds; refunds stay with
-//! their order, anonymized with it when the account is deleted. An order whose time a later
+//! their order, anonymized with it when the account is deleted. The audit log records each
+//! (`order.refunded`, with the admin's name when an admin made it), a refund of an anonymized
+//! order as a record of no account. An order whose time a later
 //! paid upgrade took over as credit is refunded, with any effect, only after that upgrade
 //! ([`Refusal::UpgradeFirst`]): the upgrade's refund gives the time back, and the credit would
 //! otherwise be paid out twice.
@@ -143,6 +145,8 @@ pub struct NewRefund<'a> {
     pub reason: &'a str,
     /// Who records it.
     pub actor: Actor,
+    /// The admin who records it, by name, for the audit record.
+    pub admin: Option<&'a str>,
     /// The channel's id of the refund, 1 to 128 bytes, if a channel made it.
     pub channel_ref: Option<&'a str>,
     /// Where the request came from, for the audit record.
@@ -339,23 +343,27 @@ pub(crate) async fn refund_in(
     .bind(now)
     .execute(&mut **tx)
     .await?;
+    // Every refund is audited (D26), an anonymized order's as a record of no account.
+    let mut details = serde_json::json!({
+        "order": order.id,
+        "product": order.product,
+        "kind": order.kind.as_str(),
+        "amount": refund.amount,
+        "currency": refund.currency,
+        "effect": refund.effect.as_str(),
+        "secs": refund.secs,
+    });
+    if let Some(admin) = new.admin {
+        details["admin"] = admin.into();
+    }
+    let mut record = Record::new(order.user_id, "order.refunded", new.actor)
+        .client_ip(new.client_ip)
+        .details(details);
+    if account.is_none() {
+        record.user_id = None;
+    }
+    audit::record_in(tx, &record, now).await?;
     if account.is_some() {
-        audit::record_in(
-            tx,
-            &Record::new(order.user_id, "order.refunded", new.actor)
-                .client_ip(new.client_ip)
-                .details(serde_json::json!({
-                    "order": order.id,
-                    "product": order.product,
-                    "kind": order.kind.as_str(),
-                    "amount": refund.amount,
-                    "currency": refund.currency,
-                    "effect": refund.effect.as_str(),
-                    "secs": refund.secs,
-                })),
-            now,
-        )
-        .await?;
         crate::events::queue_in(
             tx,
             order.user_id,

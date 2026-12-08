@@ -434,6 +434,7 @@ pub(super) async fn refund(
         effect,
         reason,
         actor: Actor::Admin,
+        admin: Some(session.user.username.as_str()),
         client_ip: Some(client),
         record_only: !form.record_only.is_empty(),
     };

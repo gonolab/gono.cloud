@@ -391,6 +391,7 @@ async fn revoke(
                     effect: Effect::Full,
                     reason: "revoked by the store",
                     actor: Actor::Server,
+                    admin: None,
                     channel_ref: None,
                     client_ip,
                 };

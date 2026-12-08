@@ -93,6 +93,7 @@ async fn deleted_accounts_keep_their_audit_records_and_anonymized_orders() {
             effect: Effect::Keep,
             reason: "goodwill",
             actor: Actor::Admin,
+            admin: None,
             channel_ref: None,
             client_ip: None,
         },
@@ -188,6 +189,7 @@ async fn orders_move_from_pending_to_paid_closed_or_refunded() {
         effect,
         reason: "",
         actor: Actor::Admin,
+        admin: None,
         channel_ref: None,
         client_ip: None,
     };

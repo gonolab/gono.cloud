@@ -365,6 +365,7 @@ pub async fn complete(
         effect: effect.unwrap_or(request.effect),
         reason: &request.reason,
         actor,
+        admin: None,
         channel_ref: Some(channel_ref),
         client_ip,
     };
@@ -486,6 +487,7 @@ pub async fn record_reported(
         effect: reported.effect,
         reason: reported.reason,
         actor: Actor::Server,
+        admin: None,
         channel_ref: Some(reported.channel_ref),
         client_ip: None,
     };
