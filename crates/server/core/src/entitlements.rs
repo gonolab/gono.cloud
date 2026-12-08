@@ -21,9 +21,11 @@
 //!   entitlement as `perpetual_tier`); its time on the time line is the licence's update
 //!   period, and later grants of the plan (renewals) add update time like any grant. The
 //!   entitlement never lapses ([`Entitlement::is_active`]): when no time of the licence's tier
-//!   or a higher one runs, its tier and plan are the licence's, and `paid_until` is the end of
-//!   the update period ([`Entitlement::updates_until`]). A full refund of the grant that made
-//!   the licence takes it back.
+//!   or a higher one runs, its tier and plan are the licence's. Its update period
+//!   ([`Entitlement::updates_until`]) ends with the last time of its tier or a higher one, which
+//!   is `paid_until` unless time of a lower tier runs after it: a subscription of a lower tier
+//!   gives no update time (D44). A full refund of the grant that made the licence takes it
+//!   back.
 //! - **Seats.** An entitlement has the base seats of the tier that runs (an admin may set them;
 //!   they count while that tier runs, [`set_seats`]) and the add-on seats bought for the rest
 //!   of a period ([`crate::quotes`], until `extra_seats_until`). At most [`MAX_SEATS`] in all.
@@ -144,8 +146,9 @@ pub struct Entitlement {
     /// It holds a perpetual licence (template T2): it never lapses, and while no time of a
     /// higher tier runs, its tier and plan are the licence's.
     pub perpetual: bool,
-    /// Of a perpetual licence: the end of its update period (`paid_until`), before which the
-    /// product's releases are covered.
+    /// Of a perpetual licence: the end of its update period, before which the product's
+    /// releases are covered: the end of the last time of its tier or a higher one, which is
+    /// `paid_until` unless time of a lower tier (a subscription) runs after it.
     pub updates_until: Option<i64>,
     /// The services of the server it grants now (template T3): those of the tier whose period
     /// runs and of the product ([`crate::service_grants`]); none while no period runs.
@@ -163,6 +166,12 @@ impl Entitlement {
     /// service grants and quotas follow, a perpetual licence's update period included.
     pub fn runs(&self, now: i64) -> bool {
         now < self.paid_until
+    }
+
+    /// When the update period of its perpetual licence ends: [`Self::updates_until`], or
+    /// `paid_until` without a licence.
+    pub fn updates_end(&self) -> i64 {
+        self.updates_until.unwrap_or(self.paid_until)
     }
 }
 
@@ -219,12 +228,24 @@ impl EntitlementRow {
             _ => Services::NONE,
         };
         let licence = self.perpetual_tier.clone().zip(self.perpetual_plan.clone());
+        let rank = |tier: &str| {
+            product
+                .and_then(|product| product.tier(tier))
+                .map_or(0, |tier| tier.rank)
+        };
+        // The licence's updates run while time of its tier or a higher one does: renewals of
+        // the updates and subscriptions of such a tier, not time of a lower tier (D44: a
+        // subscription gives nothing toward a perpetual plan), which runs after them.
+        let updates_until = licence.as_ref().map(|(licence_tier, _)| {
+            let floor = rank(licence_tier);
+            periods
+                .iter()
+                .filter(|period| rank(&period.tier) >= floor)
+                .map(|period| period.ends_at)
+                .max()
+                .unwrap_or(paid_until)
+        });
         if let Some((licence_tier, licence_plan)) = &licence {
-            let rank = |tier: &str| {
-                product
-                    .and_then(|product| product.tier(tier))
-                    .map_or(0, |tier| tier.rank)
-            };
             if current.is_none_or(|period| rank(&period.tier) < rank(licence_tier)) {
                 // No time of the licence's tier or a higher one runs: the licence holds.
                 plan.clone_from(licence_plan);
@@ -263,7 +284,7 @@ impl EntitlementRow {
             created_at: self.created_at,
             updated_at: self.updated_at,
             perpetual: licence.is_some(),
-            updates_until: licence.is_some().then_some(paid_until),
+            updates_until,
             services,
         }
     }

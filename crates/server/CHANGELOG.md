@@ -264,7 +264,10 @@ compatible within a major version: released clients keep working with newer serv
   entitlement never lapses; its tokens carry `perpetual` and `updates_until` and expire with the
   token lifetime only, and the client's verifier has `Licence::covers_release`. Buying the plan
   again renews the updates at `[products.<slug>.sale.renewal_prices]` (shown as "Renew
-  updates"), auto-renewal too; the update reminder mail says the updates end. A full refund of
+  updates"), auto-renewal too; the update reminder mail says the updates end. Time of the
+  licence's tier or a higher one is update time; a subscription of a lower tier is not and runs
+  after the update period (`updates_until` may be before `paid_until`), and auto-renewal of the
+  perpetual plan renews when the updates end. A full refund of
   the order that made the licence takes it back. The purchase page, the products tab, the admin
   UI, the CLI, the account API (`perpetual`, `updates_until`) and the mini program (`perpetual`
   and `renewal` in quotes) show it.

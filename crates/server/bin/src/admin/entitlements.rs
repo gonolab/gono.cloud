@@ -130,11 +130,11 @@ pub(super) async fn user_view(
         let grants = entitlements::grants(&state.db, user_id, slug).await?;
         let plan = match &view.entitlement {
             Some(entitlement) if entitlement.perpetual => {
-                let text = match entitlement.runs(now) {
+                let text = match now < entitlement.updates_end() {
                     true => t.prod_perpetual,
                     false => t.prod_perpetual_ended,
                 };
-                fill(text, &[&pages::date(entitlement.paid_until)])
+                fill(text, &[&pages::date(entitlement.updates_end())])
             }
             Some(entitlement) if entitlement.is_active(now, grace) => fill(
                 t.product_paid_until,

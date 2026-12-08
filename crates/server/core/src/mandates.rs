@@ -1996,6 +1996,28 @@ pub async fn paid_until(
     )
 }
 
+/// When the time `mandate` renews ends, so that its next period follows: the end of the
+/// update period of the licence for a mandate of a perpetual plan (a subscription of a lower
+/// tier may run after it, D44), [`paid_until`] otherwise.
+pub async fn renews_from(
+    pool: &Pool,
+    products: &Products,
+    mandate: &Mandate,
+    now: i64,
+) -> Result<i64> {
+    let perpetual = products
+        .plan(&mandate.product, &mandate.plan)
+        .is_some_and(|(_, plan)| plan.is_perpetual());
+    if !perpetual {
+        return paid_until(pool, products, mandate.user_id, &mandate.product, now).await;
+    }
+    Ok(
+        crate::entitlements::get(pool, products, mandate.user_id, &mandate.product, now)
+            .await?
+            .map_or(now, |entitlement| entitlement.updates_end()),
+    )
+}
+
 /// Whether account `user_id` asked to be deleted (its renewals wait meanwhile) or is gone.
 pub async fn account_leaving(pool: &Pool, user_id: i64) -> Result<bool> {
     let deleting: Option<Option<i64>> =

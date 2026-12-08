@@ -800,7 +800,7 @@ fn plan_text(
     match entitlement {
         Some(entitlement) if entitlement.perpetual => fill(
             t.prod_perpetual,
-            &[&when(lang, now, entitlement.paid_until).0],
+            &[&when(lang, now, entitlement.updates_end()).0],
         ),
         Some(entitlement) if entitlement.is_active(now, 0) => fill(
             t.product_paid_until,

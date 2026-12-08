@@ -155,8 +155,8 @@ pub(super) async fn view(
         let (plan, active) = match &view.entitlement {
             // A perpetual licence never lapses; its update period does.
             Some(entitlement) if entitlement.perpetual => {
-                let until = when(lang, now, entitlement.paid_until).0;
-                let text = match entitlement.runs(now) {
+                let until = when(lang, now, entitlement.updates_end()).0;
+                let text = match now < entitlement.updates_end() {
                     true => t.prod_perpetual,
                     false => t.prod_perpetual_ended,
                 };

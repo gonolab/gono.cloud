@@ -359,8 +359,8 @@ async fn entitlement(
         .as_ref()
         .map_or(0, gono_server_core::config::LicenceConfig::grace_secs);
     let state = if entitlement.perpetual {
-        if entitlement.runs(now) {
-            "perpetual licence, updates until then"
+        if now < entitlement.updates_end() {
+            "perpetual licence, updates run"
         } else {
             "perpetual licence, updates ended"
         }
@@ -376,6 +376,9 @@ async fn entitlement(
         "Paid until: {} ({state})",
         format_time(entitlement.paid_until)
     );
+    if let Some(updates) = entitlement.updates_until {
+        println!("Updates:    until {}", format_time(updates));
+    }
     println!(
         "Seats:      {} of {} taken",
         view.seats_taken, view.seats_limit

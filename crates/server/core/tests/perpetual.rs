@@ -313,6 +313,40 @@ async fn a_subscription_above_the_licence_falls_back_to_it() {
 }
 
 #[tokio::test]
+async fn a_lower_subscription_beside_a_licence_gives_no_update_time() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    grant(&pool, alice, "pro", NOW).await;
+    let updates = add_months(NOW, 12);
+
+    // A month of the lower tier runs after the licence's update time: it is paid time, not
+    // update time (D44: a subscription gives nothing toward a perpetual plan).
+    let (both, _) = grant(&pool, alice, "standard-month", NOW).await;
+    assert_eq!(both.paid_until, add_months(updates, 1));
+    assert_eq!(both.updates_until, Some(updates));
+    assert_eq!(both.updates_end(), updates);
+    // While the month runs, the licence holds and its updates have ended.
+    let during = updates + DAY;
+    let held = current(&pool, alice, during).await;
+    assert_eq!((held.tier.as_str(), held.plan.as_str()), ("pro", "pro"));
+    assert_eq!(held.updates_until, Some(updates));
+
+    // Renewing the updates adds to the licence's tier, before the lower month.
+    let (renewed, _) = grant(&pool, alice, "pro", NOW + DAY).await;
+    let renewed_until = add_months(updates, 12);
+    assert_eq!(renewed.updates_until, Some(renewed_until));
+    assert_eq!(renewed.paid_until, add_months(renewed_until, 1));
+
+    // Time of the licence's tier or a higher one is update time: a month of a higher tier
+    // interrupts the updates, which resume after it.
+    let bob = user(&pool, "bob").await;
+    grant(&pool, bob, "standard", NOW).await;
+    let (higher, _) = grant(&pool, bob, "pro-month", NOW).await;
+    assert_eq!(higher.updates_until, Some(higher.paid_until));
+    assert!(higher.paid_until > add_months(NOW, 12));
+}
+
+#[tokio::test]
 async fn holders_renew_at_the_renewal_price() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;

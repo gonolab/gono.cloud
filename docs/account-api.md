@@ -95,7 +95,7 @@ The account as the device's product sees it: what the app shows on its account s
 | Field | Meaning |
 |---|---|
 | `product` | The device's product; everything else is about it |
-| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan that runs now (after a lapse, the last that ran) and `tier` its tier, as the server's configuration names them; `paid_until` is the end of all its time, of any tier (3). `tier_until` is when `tier` ends, and `next_tier` the tier that runs after it, if another does; `trial` is `true` while a free trial runs. `active` is the server's view: `paid_until` plus the grace period has not passed, or the account holds a perpetual licence. `perpetual` is `true` while it holds a perpetual licence of the product, and `updates_until` (only then) is the end of the licence's update period, which is `paid_until` (3). `services` lists the services of the server the entitlement grants now (`files`, `webdav`, `s3`, `direct`, `relay`; `docs/deployment.md`, "Service grants"). `next_tier`, `trial`, `perpetual`, `updates_until` and `services` are left out when not set (`false` or empty), and by servers before 3.4; `tier_until` is always there. `organization` names the organization whose seat the account holds the product through (3), and is left out when the entitlement is the account's own |
+| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan that runs now (after a lapse, the last that ran) and `tier` its tier, as the server's configuration names them; `paid_until` is the end of all its time, of any tier (3). `tier_until` is when `tier` ends, and `next_tier` the tier that runs after it, if another does; `trial` is `true` while a free trial runs. `active` is the server's view: `paid_until` plus the grace period has not passed, or the account holds a perpetual licence. `perpetual` is `true` while it holds a perpetual licence of the product, and `updates_until` (only then) is the end of the licence's update period: the end of the last time of the licence's tier or a higher one, which is `paid_until` unless time of a lower tier runs after it (3). `services` lists the services of the server the entitlement grants now (`files`, `webdav`, `s3`, `direct`, `relay`; `docs/deployment.md`, "Service grants"). `next_tier`, `trial`, `perpetual`, `updates_until` and `services` are left out when not set (`false` or empty), and by servers before 3.4; `tier_until` is always there. `organization` names the organization whose seat the account holds the product through (3), and is left out when the entitlement is the account's own |
 | `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats, add-on seats included (the product's without an entitlement; through an organization's seat, the product's `member_devices`). `extra` and `extra_until`: the add-on seats bought and when they end, while there are any |
 | `devices` | The account's registered devices of the product (not signed out, not revoked), this one included. `licensed_until` is set while the device holds a seat |
 | `licence` | This device's latest token while it has not expired, else `null`. An app that lost its stored token gets it back here without taking a seat |
@@ -238,7 +238,7 @@ An entitlement belongs to an account and a product. It has:
 |---|---|
 | `plan` | The plan that runs now |
 | `tier` | That plan's tier: the seats and features the entitlement has |
-| `paid_until` | UNIX seconds: the end of its last time, of any tier; of a perpetual licence, the end of its update period |
+| `paid_until` | UNIX seconds: the end of its last time, of any tier; of a perpetual licence, the end of its update period unless a subscription of a lower tier runs after it |
 | `seats` | 1 to 50: the tier's when the entitlement is made or its tier changes, else what an admin set; add-on seats come on top (8) |
 | account ID | A random `a_` and 16 characters, made with the entitlement. Tokens carry it as `account`, so that devices can tell that two tokens belong to the same account without learning its name, email address or phone number |
 
@@ -270,7 +270,10 @@ and take seats as above.
 **Perpetual licences.** A plan of kind `perpetual` (`docs/deployment.md`, "Perpetual licences")
 gives its tier for good with months of updates. The grant that first gives an account a tier's
 perpetual plan makes its licence; later grants of the plan add update time to the time line
-like any grant, and `paid_until` is the end of the update period. The entitlement never lapses
+like any grant. The update period (`updates_until`) ends with the last time of the licence's tier
+or a higher one: a subscription of such a tier covers the releases made while it runs, and the
+update time it interrupts resumes after it, but time of a lower tier is no update time and runs
+after it, so `paid_until` may be later than `updates_until`. The entitlement never lapses
 while it holds the licence: when no time of the licence's tier or a higher one runs, its `plan`
 and `tier` are the licence's, and tokens keep being issued, each for the server's full token
 lifetime. Its tokens carry `perpetual` and `updates_until` (5.1); the product decides which of

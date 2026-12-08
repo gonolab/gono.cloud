@@ -1432,9 +1432,7 @@ impl Renewer {
     async fn next_period(&self, mandate: &Mandate, now: i64) -> Result<(), Error> {
         let engine = &self.engine;
         let db = &engine.db;
-        let paid_until =
-            mandates::paid_until(db, &engine.products, mandate.user_id, &mandate.product, now)
-                .await?;
+        let paid_until = mandates::renews_from(db, &engine.products, mandate, now).await?;
         let renew_at = paid_until - mandates::RENEW_LEAD_SECS;
         if now < renew_at {
             return mandates::schedule(db, mandate.id, renew_at, now).await;
@@ -1497,8 +1495,7 @@ impl Renewer {
         // A bill is charged as soon as the channel allows; a period from the lead time.
         let due_at = match mandate.pays {
             Pays::Plan => {
-                mandates::paid_until(db, &engine.products, mandate.user_id, &mandate.product, now)
-                    .await?
+                mandates::renews_from(db, &engine.products, mandate, now).await?
                     - mandates::CHARGE_LEAD_SECS
             }
             Pays::Bills => now,

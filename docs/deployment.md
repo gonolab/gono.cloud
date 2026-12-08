@@ -1678,7 +1678,10 @@ sudo systemctl restart gono-cloud
   the purchase page shows it as "Renew updates". Tokens carry `perpetual` and `updates_until`, the
   end of the update period, and the product decides which of its releases that covers
   ([account-api.md](account-api.md) 5.1). A subscription of a higher tier runs above the
-  licence and falls back to it. A `full` refund of the order that made the licence takes it
+  licence and falls back to it; the update time it interrupts resumes after it. A subscription
+  of a lower tier gives no update time (a subscription gives nothing toward a perpetual plan):
+  it runs after the update period, which ends before it, and an auto-renewal of the perpetual
+  plan renews the updates when they end, not when the subscription does. A `full` refund of the order that made the licence takes it
   back; refunding a renewal takes back its update time.
   `templates/perpetual-licence` in the repository is a product to start from.
 - **Upgrading a perpetual licence.** The holder of a licence of a lower tier sees each
