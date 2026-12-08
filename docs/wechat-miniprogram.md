@@ -854,12 +854,15 @@ the channel's plugin expects, the answer `{"purchases": [{"channel_ref", "sku", 
 sign-in in the mini program (the `wechat` import), which the server keeps, sealed, only
 while such a channel is configured.
 
+### What a deletion ends: `account/deletion`
+
 **`GET /gono/v1/wechat/account/deletion`**: what deleting the account would end, for the
 confirmation screen before `account/delete`:
 
 ```json
 {
   "blockers": [],
+  "blocking": [],
   "endings": [
     { "kind": "subscription", "product": "example-app", "paid_until": 1830297600 },
     { "kind": "kept_prices", "product": "example-app", "count": 1 },

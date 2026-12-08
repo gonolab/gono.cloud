@@ -567,9 +567,8 @@ the web, an `https://` URL, and `404` to anything else.
 ### Events
 
 An event is queued in the same transaction as the change it tells of, for the product whose
-plugin exports `on-event` (and lists it, if it exports `hooks`: an SDK plugin whose
-`export_product!` list leaves out `on_event` takes no events). The server notes which do when
-it loads its plugins; a product without such a plugin gets none, and none are kept for it:
+plugin exports `on-event` (as `hooks` above says). The server notes which do when it loads its
+plugins; a product without such a plugin gets none, and none are kept for it:
 
 | Kind | When |
 | --- | --- |
@@ -679,11 +678,9 @@ missing, for work done once.
 - `payment::Channel` and `export_payment!`, with defaults for `supports`, receipts and
   mandates;
 - `product::Product` and `export_product!`, with the defaults of the table above, and helpers
-  for answers: `page`, `json`, `markdown`, `notice`. The macro exports every hook and the
-  `hooks` export: `export_product!(Plugin, hooks: [...])` says the plugin implements the hooks
-  listed (by the names of `Product`'s functions), so the server calls only those and sends
-  events only with `on_event`; `export_product!(Plugin)` says all seven, so the server asks
-  the plugin each time, its defaults answer, and it takes every event of the product;
+  for answers: `page`, `json`, `markdown`, `notice`. The macro exports every hook and `hooks`,
+  which lists the hooks of `hooks: [...]` (by the names of `Product`'s functions), or all seven
+  for `export_product!(Plugin)`;
 - `payment::{json_answer, notified, header}` for notifications;
 - `settings::<T>()` (the settings into a `serde` type), `now()`, and the log macros `debug!`,
   `info!`, `warn!`, `error!`;
@@ -735,8 +732,8 @@ store is in memory, and `accounts`, `commerce` and `wechat` are unavailable.
 - `calls` are made in order. `call` is an export's function in WIT spelling (`notification`,
   `mandate-charge`, `redeem-foreign`, `handle`, ...), and its arguments are fields of the same
   names as the WIT's parameters, in kebab-case. Bodies are text, or `{"base64": "..."}` for
-  bytes. A hook the plugin does not export (or does not list in `hooks`) answers its default
-  without running the plugin, as on the server.
+  bytes. A hook the plugin does not export (as `hooks` says) answers its default without
+  running the plugin, as on the server.
 - Outputs are JSON: a `result` as `{"ok": ...}` or `{"err": ...}`, a failed call (a trap, a
   timeout) as `{"call-error": "..."}`. `expect` matches when every field it names matches,
   arrays element by element, so it names only what the test is about.
