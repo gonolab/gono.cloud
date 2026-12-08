@@ -502,9 +502,9 @@ is refused, and so is the token with any byte of either part changed.
 | `entitlement.seats_changed` | The seats change (3) | admin, CLI | product, seats before and after |
 | `licence.issued` | A device takes a seat (2.2) | device | product, plan, tier, `expires_at`, seats; client IP |
 | `device.removed` | A device is signed out, by itself, another device of the product, the user or the mini program (2.3, 2.4) | device, user, mini program | — |
-| `credits.currency` | An admin sets the currency of an account's billing account, opening it (8) | admin, CLI | currency; the admin and client IP in the admin UI |
-| `credits.adjusted` | An admin adds credits or takes them (8) | admin, CLI | amount, currency, balance after, note; the admin and client IP |
-| `credits.postpaid` | An admin lets an account pay afterwards, or takes that away (8) | admin, CLI | postpaid, cap; the admin and client IP |
+| `credits.currency` | An admin sets the currency of an account's billing account, opening it (8) | admin; CLI for an organization's (`org`) | currency; the admin and client IP in the admin UI |
+| `credits.adjusted` | An admin adds credits or takes them, in the admin UI (8) | admin | amount, currency, balance after, note; the admin and client IP |
+| `credits.postpaid` | An admin lets an account pay afterwards, or takes that away (8) | admin; CLI for an organization's (`org`) | postpaid, cap; the admin and client IP in the admin UI |
 | `credits.other_currency` | A top-up was paid in another currency than the account's credits: nothing was added, for a refund (8) | server | order, its currency, the credits' currency |
 
 ## 7. Storage

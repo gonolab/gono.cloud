@@ -346,7 +346,7 @@ user's directories, would belong to root and could no longer be written by the s
 | `app-password add NAME --label LABEL [--scope ...] [--expires-in-days N]` | Create an app password, shown once. |
 | `app-password list NAME`, `app-password delete NAME ID` | List or revoke app passwords. |
 | `user reset-two-factor NAME` | Turn the user's two-step verification off (a lost phone without recovery codes). |
-| `user identities NAME` | List the third-party identities the user signs in with (WeChat today), with when they were bound and last used; never the provider's id of the user. |
+| `user identities NAME` | List the third-party identities the user signs in with (WeChat, Google, GitHub), with when they were bound and last used; never the provider's id of the user. |
 | `user unlink NAME PROVIDER` | Unbind the user's identity of `wechat` (or `google`, `github`); unbinding WeChat signs its mini program out. The only way in of an account without a web login password is kept: set a password first. |
 | `device list NAME`, `device revoke NAME ENDPOINT_ID` | List or revoke the devices registered for remote access ("Remote access"). |
 
