@@ -400,6 +400,31 @@ compatible within a major version: released clients keep working with newer serv
   `organization_seats`.
 - Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
 - Migration 75: `organization_seat_history`, opened for every seat assigned when it runs.
+- **Automatic payment of bills** (`docs/deployment.md`, "Automatic payment of bills"): a
+  postpaid account, or an organization's payer for the organization, signs a mandate of bills
+  on the Billing (or Organization) tab or in the mini program (`billing/autopay`), with its own
+  consent text and a cap per bill (the postpaid cap or lower), through a channel that charges
+  varying amounts; channels that cannot are not offered. A bill issued while it is active and
+  not above the cap is charged by the renewal job: the mail of the issued bill says so, and
+  its page and the mini program take no payment meanwhile (`409 collecting`). A refused or
+  failed charge is not tried again: the bill is left to its page and the overdue rules, with a
+  mail; two bills in a row that could not be charged end it, with a mail. Cancelling, ends at
+  the channel, the deletion page (`automatic_bills`), the admin UI and `gono-cloud mandates`
+  work as for auto-renewal; a bill still waiting for its charge goes back to its page.
+- **Organizations renew and try** (`docs/deployment.md`, "Auto-renewal" and "Organizations"):
+  the payer signs auto-renewal of an organization's plan on the Organization tab's checkout or
+  in the mini program (`organization` on `renewal`). Each period's price includes the add-on
+  seats the organization holds then and the charge renews them with the plan (a refund gives
+  them their end back); a higher price waits for the payer's consent, and reminders, mails and
+  mini program messages go to the payer. Handing the organization over ends its mandates
+  (`payer_changed`, at the channel too): the new payer signs again. A plan with
+  `trial = true` is tried once per organization and product (`organization` on `trial`), with
+  `trial_mandate` as for accounts; template T6 has one.
+- WIT `gono:commerce@1.0.0`: `mandate-kind` (`renewal`, `bills`) as `mandate.kind`, and
+  `support.bills`. WeChat Pay's `papay` takes `bills_plan_id`, a 委托代扣 template of
+  non-fixed amounts, for mandates of bills.
+- Migration 85: `payment_mandates.kind`, `orders.seats` (the add-on seats a renewal renews),
+  `bills.mandate_id` and `bills.collection`.
 
 ### Changed
 

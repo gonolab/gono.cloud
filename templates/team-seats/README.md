@@ -23,7 +23,17 @@ team-seats/
 - **Buying.** The payer buys plans, upgrades and add-on seats of products with
   `organizations = true` for the organization, on the Organization tab; the orders and the
   entitlement are the organization's, not the payer's. On an organization's entitlement the seats
-  of the tier (`seats`, plus add-on seats) count members, not devices.
+  of the tier (`seats`, plus add-on seats) count members, not devices. Credits and codes to give
+  are not sold to organizations.
+- **Auto-renewal.** Where a payment channel signs mandates (WeChat Pay with
+  `[payments.wechat-pay.settings.papay]`), the payer may buy a plan with auto-renewal for the
+  organization: each period's price includes the add-on seats it holds then, and the charge
+  renews them with the plan. A higher price (more seats, a changed price) waits for the payer's
+  consent; reminders and failure notices go to the payer. Handing the organization over or
+  dissolving it ends auto-renewal; the new payer signs again.
+- **Trials.** A plan with `trial = true` (`team-trial` here) is tried once per organization and
+  product. With `trial_mandate = true` and `converts_to` the trial starts once the payer signed
+  auto-renewal of that plan, which charges it when the trial ends; without, it simply ends.
 - **Seats.** The payer assigns each seat to a member. A member with a seat gets licence tokens for
   up to `member_devices` devices and the services the tier opens (`services`), at once. Taking a
   seat back, or the member leaving, closes the services at once and frees the seat; the licences
@@ -38,8 +48,9 @@ team-seats/
 - **Own and seat.** A member that also holds the product itself uses the better of the two: the
   active one, then the higher tier, then the later end; its own on a tie.
 - **Bills.** An admin may make an organization postpaid (one currency, an optional monthly cap):
-  its members' metered usage then goes on the organization's monthly bill, which the payer pays;
-  an overdue bill takes the members' metered services to the free tier.
+  its members' metered usage then goes on the organization's monthly bill, which the payer pays,
+  or has charged as it is issued up to a cap per bill (automatic payment, where a channel charges
+  varying amounts); an overdue bill takes the members' metered services to the free tier.
 - **Deleting.** The payer's account cannot be deleted until it hands the organization over or
   dissolves it; a member's deletion just leaves. Dissolving needs every bill paid; the
   organization's time ends without a refund, and its orders and bills stay anonymized for the
@@ -53,6 +64,7 @@ team-seats/
    `gono-cloud.toml`, the folder `pages/my-team` and the links in its pages.
 2. Choose the seats of each tier (`seats`, at most 50 with add-on seats), the devices of each
    member (`member_devices`) and, if seats should open this server's services, `services`.
+   Keep the trial plan, change its days, or remove it.
 3. Set the prices in `[products.my-team.sale.prices.<currency>]`, the add-on seats in
    `seat_prices`, and the payment channels of the server (`[payments.*]`, `docs/deployment.md`).
 4. Add the tables of `gono-cloud.toml` to the server's configuration and the pages to

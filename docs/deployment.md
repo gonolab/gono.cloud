@@ -567,6 +567,8 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   billed, and the account is
   at its free tier for the rest of the month. A bill is paid as an order through the payment
   channels (`/account/billing`, the mini program); a full refund of that order reopens it.
+  The account may also have its bills charged as they are issued ([Automatic payment of
+  bills](#automatic-payment-of-bills)).
 - **Deleting an account.** Its own deletion (the account page, the mini program) is refused
   while a bill is to be paid; an admin's goes ahead, and its deletion page lists the bill,
   which stays unpaid in the books. Its credits are forfeited.
@@ -1390,7 +1392,8 @@ name = "Example Remote"
   [Licences](#licences)). A perpetual plan is no trial, and no trial converts to one.
 - **Free trials.** `trial = true` makes a plan a free trial: each account may start it once
   per product, from the purchase page or the mini program, while the product is on sale; it
-  has no price. A trial with `trial_mandate = true` (and `converts_to`, the plan it turns into)
+  has no price. Of a product with `organizations = true`, each organization may start it once
+  too (its payer, on the Organization tab); organizations' holders try no other product. A trial with `trial_mandate = true` (and `converts_to`, the plan it turns into)
   needs a signed auto-renewal of that plan ("Auto-renewal" under "Payments"): it is offered
   where a channel of the sale signs mandates, and `config check` warns about one without
   `converts_to`.
@@ -1479,8 +1482,9 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   organization to another member, and an admin may make any account its payer (it joins).
 - **Buying.** The payer buys for the organization from the Organization tab: plans,
   upgrades and add-on seats of the products with `organizations = true`, through the payment
-  channels as for itself (one-time payments: no auto-renewal, no trial, no credits and no
-  codes to give for an organization). The payer sees and pays the organization's orders and
+  channels as for itself, with auto-renewal where a channel signs mandates ([Auto-renewal](#auto-renewal))
+  and a trial plan (`trial = true`) once per organization and product. Credits and codes to
+  give are not sold to organizations. The payer sees and pays the organization's orders and
   bills on the Organization tab. An admin may also grant the holder a plan, as any
   account.
 - **Seats.** The seats of an organization's entitlement (its tier's `seats`, or the product's,
@@ -1521,8 +1525,9 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   cap a month (the holder's page in the admin UI, or `gono-cloud org billing Acme --currency
   CNY --postpaid on --cap 500`; [Metered usage](#metered-usage)). Its members' metered usage
   then goes on the organization's monthly bill instead of their own credits or bills, the
-  payer pays it, and while one is overdue every member's metered services fall to their free
-  tier.
+  payer pays it (or has it charged as it is issued, [Automatic payment of
+  bills](#automatic-payment-of-bills)), and while one is overdue every member's metered
+  services fall to their free tier.
 - **Deleting.** A member's deletion makes it leave. The payer's deletion is refused (on the
   account page, in the mini program, by an admin and by `gono-cloud user delete`) until it
   hands the organization over or dissolves it. Dissolving (the payer on the tab, an admin, or
@@ -1907,10 +1912,62 @@ its `channels` charges.
   channel again until it confirms; the CLI loads the channel's plugin), tells the account by
   mail and in the mini program, and keeps the time paid. The audit log records
   `mandate.cancelled` by `admin` (with the admin's address) or `cli`.
+- **Organizations.** The payer signs auto-renewal of an organization's plan on the
+  Organization tab's checkout (or in the mini program with `organization: true`), with the same
+  terms. Each period's price includes the add-on seats the organization holds then, at their
+  price a month, and the charge renews them with the plan, so a higher price (more seats, a
+  changed seat price) waits for the payer's consent like any other. Mails and mini program
+  messages about it go to the payer. Handing the organization over ends its auto-renewal (and
+  its automatic payment of bills) at once, at the channel too, as `payer_changed`: the new
+  payer signs again; dissolving it ends them too. A trial with
+  `trial_mandate = true` needs auto-renewal for an organization as for an account.
 - **Events.** The product's plugin hears `mandate-created`, `mandate-cancelled` and
   `mandate-charge-failed` ([plugins.md](plugins.md#events)); the audit log records
   `mandate.signed`, `mandate.cancelled`, `mandate.ended`, `mandate.charge_failed`,
   `mandate.price_changed` and `mandate.price_accepted`.
+
+### Automatic payment of bills
+
+A postpaid account ([Metered usage](#metered-usage)) may have each monthly bill charged as
+soon as it is issued, through a channel that signs mandates whose amounts vary (WeChat Pay
+with `bills_plan_id` in `[payments.wechat-pay.settings.papay]`, a 委托代扣 template of
+non-fixed amounts, [plugins.md](plugins.md#auto-renewal-委托代扣)). A channel that charges a
+fixed amount only is not offered. Nothing else needs configuring: the metered product's sale
+offers it in the account's currency through those of its `channels`.
+
+- **Signing.** The Billing tab of a postpaid account (and the Organization tab, for the
+  organization's bills, to its payer) has an "Automatic payment of bills" panel: the channel,
+  a cap per bill (the postpaid cap, or a lower one; without a postpaid cap any amount above
+  zero) and a box to tick, unticked, to agree to its terms:
+
+  > I agree that each monthly bill of this account is charged automatically through the
+  > payment channel I choose, as soon as it is issued, if it is not above the cap I set here.
+  > A bill above the cap, or one whose charge fails, is not charged again: I pay it myself on
+  > its page before it is due. I can cancel automatic payment here at any time; nothing is
+  > charged after that.
+
+  For an organization it says "this organization" and adds that it ends when someone else
+  becomes the payer. The mandate is signed alone (nothing is paid now): for WeChat Pay in the
+  mini program, in WeChat's own browser or a phone's browser with H5; a computer's browser
+  cannot sign it. It is active once the channel reports it signed or the signer comes back
+  ("I have signed"); a signing not finished within a day is dropped. An account has one at
+  most.
+- **Collecting.** A bill issued while it is active is charged through it if its amount is
+  not above the cap: the mail of the issued bill says so (or that the bill is above the cap
+  and is paid on its page), the bill's page says "Being charged automatically" and takes no
+  payment meanwhile, and the renewal job (lease `mandates`) places the bill's order, tells
+  the buyer through the channel where it asks for that and charges it. A paid charge pays the
+  bill like a payment on its page ("Paid automatically").
+- **Failures.** A refused or failed charge is not tried again: the bill goes back to its page
+  ("The automatic charge failed: pay it here"), the account is mailed with its due date, and
+  the overdue rules apply as to any bill. Two bills in a row that could not be charged end
+  automatic payment, with a mail.
+- **Cancelling.** "Cancel automatic payment" on the panel or in the mini program ends it at
+  once, at the channel too; bills already paid stay paid, and a bill being charged then is
+  paid on its page. Cancelling at the channel ends it here with a mail. Deleting the account,
+  handing an organization over and dissolving it end it too.
+- **Admins** see it among the account's mandates ("Bills, up to ¥500.00 each") and cancel it
+  there or with `gono-cloud mandates cancel`, as auto-renewal.
 
 ### Store channels
 

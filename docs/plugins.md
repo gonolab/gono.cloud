@@ -162,17 +162,21 @@ results come back in notifications too.
 With `papay` in its settings, WeChat Pay signs mandates (委托代扣, periodic deductions of
 directly connected merchants) for auto-renewal ([deployment.md](deployment.md#auto-renewal)).
 The merchant needs 委托代扣 enabled on the merchant platform, an auto-renewal template (模板)
-and its API v2 key, which these calls still sign with:
+and its API v2 key, which these calls still sign with. With `bills_plan_id`, a second template
+whose deductions vary (非固定金额), it also signs mandates of postpaid bills
+([deployment.md](deployment.md#automatic-payment-of-bills)): `supports().bills` is true, and
+those mandates are signed with that template, each charge a bill's amount up to the cap:
 
 ```toml
 [payments.wechat-pay.settings.papay]
 plan_id = "12535"                       # the template's ID (模板ID)
+bills_plan_id = "12536"                 # optional: a template of non-fixed amounts, for bills
 sign_type = "HMAC-SHA256"               # or "MD5"; how API v2 requests are signed
 [payments.wechat-pay.keys]
 api-v2 = "keys/wechatpay/api-v2.key"    # the API v2 key (API 密钥): a file of its 32 characters
 ```
 
-| Client | Signing with the first payment | Signing alone (a trial) |
+| Client | Signing with the first payment | Signing alone (a trial, bills) |
 | --- | --- | --- |
 | Computer browser | QR code (`/pay/contractorder`, `NATIVE`) | not offered |
 | Phone browser | WeChat's page with `h5 = true` (`MWEB`), otherwise not offered | `/papay/h5entrustweb` with `h5 = true` |
@@ -393,7 +397,7 @@ component.
 | --- | --- | --- |
 | `channel` | `supports`, `methods`, `create`, `notification`, `query`, `close`, `refund` | Required. |
 | `receipts` | `receipt`: store receipts a device or the mini program sends | `supports().receipts` must be false. |
-| `mandates` | `mandate-create`, `mandate-notice`, `mandate-charge`, `mandate-query`, `mandate-cancel`: auto-renewal | `supports().mandates` must be false. |
+| `mandates` | `mandate-create`, `mandate-notice`, `mandate-charge`, `mandate-query`, `mandate-cancel`: auto-renewal, and automatic payment of bills with `supports().bills` | `supports().mandates` must be false. |
 
 The plugin verifies what the channel sends and says what it means (`report`, `store-purchase`,
 `mandate-report`); the engine checks each against its own records (amount, currency, a
@@ -429,6 +433,11 @@ What the engine expects of a channel:
   The channel reports the signature (`mandate-report` `signed`, with its own id of the
   contract) in a notification (`notified.mandates`) or `mandate-query`, and a cancellation at
   the channel (`cancelled`) the same way.
+- A mandate of `kind` `bills` pays an account's postpaid bills: it is signed alone (no
+  `first`), its `plan` is `bills`, its `price` the most one charge may be, and each charge is
+  one bill's amount, which varies. Only a channel whose `supports().bills` is true is offered
+  for it; refuse (`unsupported`) a kind the channel cannot sign. Its notice and charge come
+  as soon as a bill is issued.
 - Before each period, the engine calls `mandate-notice` (a few days before the time paid
   ends; none, the SDK's default, or `unsupported` when the channel needs no notice), then
   `mandate-charge` with an order whose `mandate` is the contract's id, not before the time the
@@ -582,7 +591,7 @@ plugins; a product without such a plugin gets none, and none are kept for it:
 | `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it; of a perpetual licence the update period ended, and the licence stays |
 | `device-registered`, `device-removed` | a device of the product joined or left the account |
 | `account-deleting`, `account-deleted` | the account asked to be deleted, or was (to every listening product) |
-| `mandate-created` | an auto-renewal of the product was signed |
+| `mandate-created` | an auto-renewal of the product was signed, or automatic payment of bills (to the metered product, with `plan` `bills`) |
 | `mandate-cancelled` | a signed auto-renewal ended (cancelled by the account, at the channel, by the deletion of the account, or by the server) |
 | `mandate-charge-failed` | a renewal charge failed, with the channel's reason |
 | `credits-low` | the account's prepaid credits run low (below a fifth of its last top-up), once until the next top-up; to the metered product (`balance`) |

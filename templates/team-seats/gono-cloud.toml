@@ -5,7 +5,8 @@
 #
 # An admin creates an organization and names its payer (the admin UI's Organizations tab, or
 # `gono-cloud org create "Acme" --payer alice`). The payer invites members, buys seats of the
-# product for the organization on the Organization tab of the account page, and assigns them.
+# product for the organization on the Organization tab of the account page (once, or with
+# auto-renewal where a channel signs mandates), and assigns them.
 
 [products.my-team]
 name = "My Team"
@@ -49,6 +50,20 @@ tier = "business"
 months = 12
 name = "Business, yearly"
 name_zh = "商业版按年"
+
+# A free trial of the team tier, once per organization. With `trial_mandate` it starts only
+# once the payer signed auto-renewal of `converts_to` (offered where a channel of the sale
+# signs mandates, such as WeChat Pay's 委托代扣), which charges that plan, add-on seats
+# included, when the trial ends; cancelling during the trial ends it at once. Leave
+# `trial_mandate` and `converts_to` out for a trial that simply ends.
+[products.my-team.plans.team-trial]
+tier = "team"
+days = 14
+trial = true
+trial_mandate = true
+converts_to = "team-month"
+name = "Team, 14 days free"
+name_zh = "团队版免费试用 14 天"
 
 [products.my-team.sale]
 terms_url = "https://example.com/my-team/terms"

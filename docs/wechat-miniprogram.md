@@ -16,9 +16,9 @@ turns it on is in [deployment.md](deployment.md#wechat), what the reverse proxy 
   the same page, in the mini program, in the admin UI, or with `gono-cloud user unlink`.
 - A mini program session reads the account's name, its services, its devices, its products,
   orders and bills, and changes its display name. It buys plans, upgrades, seats and codes,
-  starts trials, manages auto-renewal, redeems codes, pays bills, sends store receipts, joins or
-  leaves an organization (and, as its payer, manages its members and seats), and asks for the
-  account's deletion; with a fresh sign-in code of the account's WeChat it stops remote access
+  starts trials, manages auto-renewal, redeems codes, pays bills (or has them charged
+  automatically), sends store receipts, joins or leaves an organization (and, as its payer,
+  manages its members and seats), and asks for the account's deletion; with a fresh sign-in code of the account's WeChat it stops remote access
   for a device, revokes it, or unbinds the WeChat. It never reaches files, WebDAV, S3 or the
   pages of the server.
 - With `[wechat.templates]` the server sends the bound WeChat subscription messages: a device
@@ -720,8 +720,9 @@ without a perpetual licence of a lower tier: a subscription gives no credit towa
 `no_seats` (no time, or the tier sells no seats), `bad_quantity`, or one of the coupon codes
 above. `400 bad_kind` for another `kind`.
 
-**`POST /gono/v1/wechat/products/<product>/trial`** `{"plan"}`: starts the free trial, once per
-account and product. `200` with the product's summary afterwards, as `products` of
+**`POST /gono/v1/wechat/products/<product>/trial`** `{"plan", "organization"}`: starts the
+free trial, once per account and product (with `"organization": true`, once per organization
+and product, for the organization the account pays for). `200` with the product's summary afterwards, as `products` of
 [`GET account`](#get-gonov1wechataccount) lists it (`entitlement.trial` is `true`);
 `409 trial_used` once the account had it; `404 no_trial` for a plan that is not a trial on
 offer; `403 {"error": "refused", "reason", "message"}` when the product's plugin refuses it
@@ -784,12 +785,13 @@ order is `404 not_found`, but for the payer of an organization, which reads, pay
 the organization's orders as its own.
 
 **For an organization.** The payer of an organization buys for it with `organization=true` on
-`prices` and `quote` and `"organization": true` in the body of `orders`: the quotes are the
-organization's (its plans, upgrades and add-on seats, whose seats count members; no trial),
-and the order is the organization's ([Organizations](#organizations-organization)). Only
-products with `organizations = true` are sold to an organization, and only one-time payments:
-`409 not_for_organizations` otherwise (codes to give and credits too). `403 not_payer` for an
-account that pays for no organization.
+`prices` and `quote` and `"organization": true` in the body of `orders`, `trial` and
+`renewal`: the quotes are the organization's (its plans, upgrades and add-on seats, whose
+seats count members, and its trial, once per organization and product), and the order is the
+organization's ([Organizations](#organizations-organization)). Only products with
+`organizations = true` are sold to an organization, and neither codes to give nor credits:
+`409 not_for_organizations` otherwise. `403 not_payer` for an account that pays for no
+organization.
 
 ### Auto-renewal: `renewal`, `renewal/check`, `renewal/cancel`, `renewal/accept`
 
@@ -803,7 +805,14 @@ price is charged only after the user accepts it, that the user can cancel at any
 mini program or on the account page with the time paid kept, and the refund rules, with a box
 to tick, unticked, to agree. Each call takes the session.
 
-**`GET /gono/v1/wechat/products/<product>/renewal?currency=`**:
+With `organization=true` on `GET` (`"organization": true` in the body of `POST`), the payer
+reads and signs the auto-renewal of the organization it pays for; `check`, `cancel` and
+`accept` take the organization's mandates as the payer's own. An organization's price of a
+period includes the add-on seats it holds then, and the charge renews them with the plan, so
+more seats make a higher price that waits for consent. Say so before the payer agrees, and
+that auto-renewal ends when someone else becomes the payer.
+
+**`GET /gono/v1/wechat/products/<product>/renewal?currency=&organization=`**:
 
 ```json
 {
@@ -821,7 +830,7 @@ auto-renewal of the product, or `null`:
 
 ```json
 {
-  "id": 7, "number": "M7ABCDEFGH", "product": "example-app", "plan": "month",
+  "id": 7, "number": "M7ABCDEFGH", "kind": "plan", "product": "example-app", "plan": "month",
   "channel": "wechat-pay", "state": "active", "price": 1000, "new_price": null,
   "currency": "CNY", "trial": null, "paid_until": 1799107200, "created_at": 1796428800,
   "signed_at": 1796428860, "ended_at": null, "end_reason": null
@@ -833,7 +842,7 @@ price went up to `new_price`: nothing is charged until the user accepts; without
 subscription ends at `paid_until`).
 
 **`POST /gono/v1/wechat/products/<product>/renewal`**
-`{"plan", "currency", "coupon", "channel", "trial"}`: starts auto-renewal of `plan` through
+`{"plan", "currency", "coupon", "channel", "trial", "organization"}`: starts auto-renewal of `plan` through
 `channel`. The first period is ordered at its quote (`coupon` counts for it only) and paid
 while signing; with `trial` (the trial's plan, `plan` the plan it converts to) nothing is paid
 and signing starts the trial. `201 {"renewal", "order", "call"}`: `order` the first period's
@@ -893,6 +902,7 @@ confirmation screen before `account/delete`:
 `subscription`: time paid and not used, which ends without a refund; `kept_prices`: offer
 prices the account keeps, which are lost; `unredeemed_codes`: codes it bought to give, which
 stay valid; `auto_renewal`: an auto-renewal, which the deletion cancels at its channel too;
+`automatic_bills` (`channel`): automatic payment of bills, cancelled the same way;
 `records`: its orders, kept without the account for `years`; `credits`: prepaid
 credits (`amount`, `currency`), forfeited; `unbilled_usage`: usage of the month not billed yet
 (`amount`, `currency`), not charged. `blockers` lists the codes of what refuses the deletion
@@ -941,8 +951,8 @@ Entries are `top_up`, `usage`, `adjustment` (an admin's, with its `note`), `refu
 nothing.
 
 **`GET /gono/v1/wechat/bills/<number>`**: one bill, its `lines` per meter (`meter`, `used`,
-`included`, `amount`), and while it is to be paid, `methods` as `prices` has them, in the bill's
-currency:
+`included`, `amount`), and while it is to be paid and not being charged automatically,
+`methods` as `prices` has them, in the bill's currency:
 
 ```json
 {
@@ -951,17 +961,68 @@ currency:
             "issued_at": 1796055420, "due_at": 1796660220, "paid_at": null, "order": null },
   "lines": [ { "meter": "relay_bytes", "used": 12000000000, "included": 0, "amount": 960 } ],
   "methods": [ { "pay": "wechat-pay:jsapi", "channel": "wechat-pay", "method": "jsapi",
-                 "label": "微信支付" } ]
+                 "label": "微信支付" } ],
+  "collection": null
 }
 ```
 
 `state` is `open` (the month runs), `issued`, `overdue`, `paid` or `void`; `forgiven` what the
-cap left unbilled. **`POST /gono/v1/wechat/bills/<number>/pay`** `{"pay": "<channel>:<method>"}`
+cap left unbilled. `collection` is how automatic payment (below) collects it: `collecting`
+(being charged: no `methods`, show "正在自动扣款"), `collected` (paid by it), `failed` (the
+charge failed: it is paid here), `over_cap` (above the cap: it is paid here), or `null`. **`POST /gono/v1/wechat/bills/<number>/pay`** `{"pay": "<channel>:<method>"}`
 places the order that pays the bill and answers `201 {"order", "payment"}` as `orders` does;
 the order's `plan` is the bill's number, and `check`, `pay` and `cancel` work on it as on any
-order. `409 not_unpaid` for a bill that is not to be paid, `409 no_method`, `400 bad_pay`; another
-account's bill is `404 not_found`, but for the payer of an organization, which reads and pays
-the organization's bills (from `GET organization`).
+order. `409 not_unpaid` for a bill that is not to be paid, `409 collecting` while automatic
+payment charges it, `409 no_method`, `400 bad_pay`; another account's bill is `404 not_found`,
+but for the payer of an organization, which reads and pays the organization's bills (from
+`GET organization`).
+
+### Automatic payment of bills: `billing/autopay`
+
+A postpaid account may have each monthly bill charged as soon as it is issued, up to a cap per
+bill, through a channel that charges varying amounts (WeChat Pay with a 委托代扣 template of
+non-fixed amounts; `docs/deployment.md`, "Automatic payment of bills"). A bill above the cap,
+or one whose charge fails, is not charged again: it is paid on its page. Two bills in a row
+that could not be charged end it. Before the user signs, the mini program shows `consent`
+with a box to tick, unticked, the channel and the cap. Each call takes the session; with
+`organization=true` (`"organization": true`) the payer reads and signs automatic payment of
+the organization's bills, and `check` and `cancel` take its mandate as the payer's own.
+
+**`GET /gono/v1/wechat/billing/autopay?organization=`**:
+
+```json
+{
+  "autopay": null,
+  "postpaid": true,
+  "currency": "CNY",
+  "cap": 50000,
+  "channels": [{ "channel": "wechat-pay", "label": "微信支付" }],
+  "consent": "我同意：本账号的每张月度账单出具后，立即通过我选择的支付渠道自动扣款，……"
+}
+```
+
+`postpaid`: only a postpaid account signs. `cap`: the postpaid cap, the most a cap per bill may
+be (`null`: none). `channels`: the channels that sign it in `currency`; empty: it is not
+offered. `autopay`: the live mandate, as `renewal` has one, with `"kind": "bills"`, `plan`
+`"bills"` and `price` the cap per bill, or `null`. `404 not_found` while the server meters
+nothing.
+
+**`POST /gono/v1/wechat/billing/autopay`** `{"channel", "cap", "organization"}`: starts it
+through `channel` up to `cap` (minor units; the postpaid cap when left out). Nothing is paid.
+`201 {"autopay", "call"}`: pass `call` (`{"navigateToMiniProgram": {...}}`) to
+`wx.navigateToMiniProgram`, WeChat's signing mini program, then call `billing/autopay/check`
+until it is `active`. A new try replaces one never signed. `409` with `not_postpaid`, `cap` (not
+above zero, or above the postpaid cap), `renewing` (on already) or a checkout's refusals;
+`503 channel_unavailable`.
+
+**`POST .../autopay/check`** `{"mandate"}`: asks the channel whether the user signed:
+`{"autopay"}` afterwards (`null` once it ended, unsigned within a day).
+**`POST .../autopay/cancel`** `{"mandate"}`: cancels at once, at the channel too: `{"autopay":
+null}`; paid bills stay paid, and a bill waiting for its charge is paid on its page. Another
+account's mandate, a mandate of a plan, or one that is over, is `404 not_found`.
+
+The server mails the account when a charge fails and when automatic payment ends; the mail of
+an issued bill says whether it is charged automatically.
 
 ### Organizations: `organization`
 
@@ -1278,7 +1339,8 @@ are limited like `bind`.
 | `deletion_blocked` | 409 | `account/delete`: something refuses the deletion for now (`account/deletion` lists it). |
 | `trial_used` | 409 | `products/<product>/trial` and `renewal`: the account had its free trial of the product. |
 | `no_trial` | 404, 409 | `products/<product>/trial` (404) and `renewal` (409): the plan is not a free trial on offer (for `renewal`, one that needs auto-renewal). |
-| `renewing`, `free_first` | 409 | `products/<product>/renewal`: the account renews the product automatically already; the first period costs nothing (a coupon), so it is bought once instead. |
+| `renewing`, `free_first` | 409 | `products/<product>/renewal`: the account renews the product automatically already; the first period costs nothing (a coupon), so it is bought once instead. `billing/autopay`: `renewing`, automatic payment of bills is on already. |
+| `not_postpaid`, `cap` | 409 | `billing/autopay`: the account is not postpaid; the cap is not above zero or above the postpaid cap. |
 | `not_awaiting` | 409 | `products/<product>/renewal/accept`: the auto-renewal waits for no consent to a price. |
 | `refused` | 403, 422 | `products/<product>/trial` and `products/<product>/orders` (403): the product's plugin refused it; a store receipt (422): its channel's plugin refused it (`reason`, `message`). |
 | `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*`, `not_for_organizations` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)); `not_for_organizations` for a purchase with `organization=true` of a product not sold to organizations, or of credits or codes. |
@@ -1291,7 +1353,7 @@ are limited like `bind`.
 | `no_method`, `not_free` | 409 | `products/<product>/orders`: `pay` is no method of the mini program; `free` for an order that costs money. |
 | `channel_refused` | 409 | `products/<product>/orders`, `orders/<id>/pay`: the payment channel refused, for its `message`. |
 | `not_closed` | 409 | `orders/<id>/cancel`: the channel did not close the order; `check` it. |
-| `not_unpaid` | 409 | `bills/<number>/pay`: the bill is not to be paid (open, paid or void). |
+| `not_unpaid`, `collecting` | 409 | `bills/<number>/pay`: the bill is not to be paid (open, paid or void); automatic payment charges it. |
 | `other_currency` | 409 | `products/<product>/orders` of credits: the account's credits are in another currency. |
 | `channel_unavailable` | 503 | The payment channel could not be reached or failed. |
 | `signup_limited` | 429 | Too many accounts were made today, from this network or on the server. |
