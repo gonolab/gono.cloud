@@ -347,6 +347,7 @@ user's directories, would belong to root and could no longer be written by the s
 | `app-password add NAME --label LABEL [--scope ...] [--expires-in-days N]` | Create an app password, shown once. |
 | `app-password list NAME`, `app-password delete NAME ID` | List or revoke app passwords. |
 | `user reset-two-factor NAME` | Turn the user's two-step verification off (a lost phone without recovery codes). |
+| `user billing NAME` | List the account's billing accounts of metered usage, one per product with meters: currency, credits, prepaid or postpaid with its cap, whether it is limited, and its bills to be paid ("Metered usage"). |
 | `user identities NAME` | List the third-party identities the user signs in with (WeChat, Google, GitHub), with when they were bound and last used; never the provider's id of the user. |
 | `user unlink NAME PROVIDER` | Unbind the user's identity of `wechat` (or `google`, `github`); unbinding WeChat signs its mini program out. The only way in of an account without a web login password is kept: set a password first. |
 | `device list NAME`, `device revoke NAME ENDPOINT_ID` | List or revoke the devices registered for remote access ("Remote access"). |
@@ -569,7 +570,8 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   Usage spends the credits hour by hour, and the ledger on the account page lists every top-up,
   charge, adjustment and refund. When the credits fall below a fifth of the last top-up the
   account is told once (a mail and the `credits-low` event; with several products with meters,
-  the mail names the product). Once they are spent, the product's **metered services fall to
+  the mails about credits, bills and their automatic payment name the product in the subject
+  and open with it). Once they are spent, the product's **metered services fall to
   their free tier**: the relay carries its devices at the limited rate, and the
   file services (web files, WebDAV, S3) are closed, with the grace period and notices of storage
   quotas for its files (reason "not paid for"). A top-up, or an admin's adjustment, lifts it at
@@ -595,9 +597,11 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
 
 The account page has a **Billing** tab (credits or postpaid terms, this month's usage and the
 prices, the bills and the ledger), which switches between the products with meters
-(`?product=<slug>`); the admin UI shows the same on the account's page, a panel per product, with
-forms for its currency, its credits (audited `credits.adjusted`, with a note the account sees)
-and its postpaid terms, and `gono-cloud config check` lists the meters. Counters are kept for
+(`?product=<slug>`); the admin UI shows the same on the account's page, a panel per product
+(with its own last 48 hours of usage), with forms for its currency, its credits (audited
+`credits.adjusted`, with a note the account sees) and its postpaid terms;
+`gono-cloud user billing NAME` lists an account's billing accounts across the products, and
+`gono-cloud config check` lists the meters. Counters are kept for
 400 days. [templates/metered-usage](../templates/metered-usage/) is a metered product to copy.
 
 Upgrading from a server where one product had meters: migration 80 keeps the credits, ledger,

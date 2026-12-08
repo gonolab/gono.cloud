@@ -307,9 +307,11 @@ compatible within a major version: released clients keep working with newer serv
   ledger and monthly bills per account and product; an overdue bill takes only its product's
   services to their free tier. `config check` refuses two products with meters that grant the
   same service, more than one that meters storage, and a meter that counts none of its
-  product's services. The billing tab (`?product=`), the admin UI (a panel per product), the
-  mini program (`?product=`, `products`, the organization's `accounts`), the mails and
-  `gono-cloud org billing --product` name the product.
+  product's services. The billing tab (`?product=`), the admin UI (a panel per product, each
+  with its own last 48 hours of usage), the mini program (`?product=`, `products`, the
+  organization's `accounts`), the mails (in the subject, and a first line of the text) and
+  `gono-cloud org billing --product` name the product; `gono-cloud user billing` lists an
+  account's billing accounts across the products.
 - Storage is priced in GB-days: `unit` and `included` of `storage_gb_days` are sizes stored for
   days (`"1 GB-day"`, `"300 GB-days"`, an allowance a month like the other meters), and the
   bills and the billing tab show GB-days.
