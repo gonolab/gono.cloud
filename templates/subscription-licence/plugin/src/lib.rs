@@ -406,7 +406,11 @@ fn licence_page(account: AccountId, zh: bool) -> Response {
     page(say(zh, "Your licence", "我的许可证"), blocks)
 }
 
-gono_plugin_sdk::export_product!(SubscriptionLicence);
+// The hooks it overrides; the server leaves `redeem` and `redeem-foreign` to the engine.
+gono_plugin_sdk::export_product!(
+    SubscriptionLicence,
+    hooks: [may_buy, adjust_grant, licence_claims, on_event, handle]
+);
 
 #[cfg(test)]
 mod tests {

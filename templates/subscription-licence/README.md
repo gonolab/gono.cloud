@@ -54,7 +54,9 @@ twice (after a failure the server could not see): `X-Gono-Event` (the same as `i
    `serde_json` by version, and drop `[lints]` and the `.workspace` keys.
 3. Change the plugin where your product differs: its texts, its page, another rule in `may_buy`,
    a hook more (`redeem` and `redeem-foreign` keep their defaults here; the example product in
-   `crates/plugins/example-product` has partner codes).
+   `crates/plugins/example-product` has partner codes). The server calls only the hooks listed
+   in `export_product!` at the end of `lib.rs`: add a hook you implement there, and take
+   `on_event` out if you need no webhook, so that the product's events are not even queued.
 4. Build it and pin the component:
 
    ```sh

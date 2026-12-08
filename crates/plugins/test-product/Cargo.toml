@@ -1,0 +1,18 @@
+[package]
+name = "gono-plugin-test-product"
+description = "A product plugin that lists only some of its hooks, for the plugin host's tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gono-plugin-sdk = { workspace = true, features = ["product"] }
+
+[lints]
+workspace = true

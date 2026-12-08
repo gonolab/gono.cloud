@@ -259,4 +259,5 @@ fn home(account: AccountId, query: &str) -> Response {
     page("Example", blocks)
 }
 
+// Every hook: without a list, the server calls each one.
 gono_plugin_sdk::export_product!(Example);

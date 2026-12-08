@@ -25,7 +25,8 @@
 //!     }
 //! }
 //!
-//! gono_plugin_sdk::export_product!(Plugin);
+//! // The hooks it implements: the server calls only those (all of them without the list).
+//! gono_plugin_sdk::export_product!(Plugin, hooks: [handle]);
 //! ```
 //!
 //! Build with `cargo build --release --target wasm32-wasip2`; the component is

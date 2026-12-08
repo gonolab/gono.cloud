@@ -35,7 +35,8 @@ const TICK: Duration = Duration::from_millis(50);
 const GRACE: Duration = Duration::from_secs(1);
 
 /// The interfaces of `gono:commerce` each world exports, and those it may import.
-const PRODUCT_EXPORTS: [&str; 7] = [
+const PRODUCT_EXPORTS: [&str; 8] = [
+    "hooks",
     "may-buy",
     "adjust-grant",
     "licence-claims",
@@ -495,12 +496,13 @@ impl Wasm {
         Err(error)
     }
 
-    /// Instantiates the plugin once, without calling it, to check `check` (the types of its
-    /// exports) against the host's.
-    pub(crate) async fn trial(
-        &self,
-        check: impl FnOnce(&mut Store<State>, &Instance) -> wasmtime::Result<()> + Send,
-    ) -> Result<(), LoadError> {
+    /// Instantiates the plugin once and runs `check` on it: checks the types of its exports
+    /// against the host's and asks what it says of itself (`hooks.implemented`). A trap or an
+    /// error is a load error.
+    pub(crate) async fn trial<'a, R: Send + 'a>(
+        &'a self,
+        check: impl FnOnce(Store<State>, Instance) -> Work<'a, R> + Send + 'a,
+    ) -> Result<R, LoadError> {
         let state = State::new(
             self.shared.clone(),
             self.inner.services.clone(),
@@ -522,6 +524,7 @@ impl Wasm {
             .instantiate_async(&mut store)
             .await
             .map_err(|error| LoadError::Compile(format!("{error:#}")))?;
-        check(&mut store, &instance).map_err(|error| LoadError::Invalid(format!("{error:#}")))
+        let (_, result) = check(store, instance).await;
+        result.map_err(|error| LoadError::Invalid(format!("{error:#}")))
     }
 }

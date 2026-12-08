@@ -1787,6 +1787,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gono-plugin-test-product"
+version = "3.3.0"
+dependencies = [
+ "gono-plugin-sdk",
+]
+
+[[package]]
 name = "gono-plugin-wechat-pay"
 version = "3.3.0"
 dependencies = [
