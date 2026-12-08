@@ -1,5 +1,6 @@
-//! Builds the plugins of `crates/plugins/*` for `wasm32-wasip2` and embeds the built-in ones
-//! (`[package.metadata.gono] builtin = "<name>"`) into `$OUT_DIR/builtin.rs` (D9).
+//! Builds the plugins of `crates/plugins/*` and of the templates (`templates/*/plugin`) for
+//! `wasm32-wasip2` and embeds the built-in ones (`[package.metadata.gono] builtin = "<name>"`)
+//! into `$OUT_DIR/builtin.rs` (D9).
 //!
 //! Only with the `runtime` feature; without it nothing is built and nothing embedded. Each
 //! plugin is built by a cargo of its own (so the features of one never reach another) into
@@ -17,13 +18,30 @@ fn main() {
     let manifest =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let root = manifest.join("../../..");
-    let plugins_dir = root.join("crates/plugins");
+    let mut plugin_dirs: Vec<PathBuf> = std::fs::read_dir(root.join("crates/plugins"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    plugin_dirs.extend(
+        std::fs::read_dir(root.join("templates"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path().join("plugin")),
+    );
 
     let mut source = String::from(
         "/// The built-in plugins: name and component.\npub static BUILTIN: &[(&str, &[u8])] = &[\n",
     );
     if env::var_os("CARGO_FEATURE_RUNTIME").is_some() {
-        for dir in ["crates/plugins", "crates/plugin-sdk/src", "wit"] {
+        for dir in [
+            "crates/plugins",
+            "crates/plugin-sdk/src",
+            "templates",
+            "wit",
+        ] {
             println!("cargo::rerun-if-changed={}", root.join(dir).display());
         }
         println!(
@@ -36,7 +54,7 @@ fn main() {
         );
 
         let target_dir = root.join("target/plugins-wasm");
-        for (package, builtin) in plugins(&plugins_dir) {
+        for (package, builtin) in plugins(&plugin_dirs) {
             let wasm = build(&root, &target_dir, &package);
             let variable = format!(
                 "GONO_PLUGIN_WASM_{}",
@@ -57,14 +75,11 @@ fn main() {
     std::fs::write(out.join("builtin.rs"), source).expect("write builtin.rs");
 }
 
-/// The plugin crates: package name, and the built-in name if any.
-fn plugins(dir: &Path) -> Vec<(String, Option<String>)> {
+/// The plugin crates in `dirs`: package name, and the built-in name if any.
+fn plugins(dirs: &[PathBuf]) -> Vec<(String, Option<String>)> {
     let mut plugins = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return plugins;
-    };
-    for entry in entries.flatten() {
-        let manifest = entry.path().join("Cargo.toml");
+    for dir in dirs {
+        let manifest = dir.join("Cargo.toml");
         let Ok(text) = std::fs::read_to_string(&manifest) else {
             continue;
         };

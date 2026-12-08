@@ -2741,3 +2741,142 @@ async fn the_delete_page_says_what_deleting_ends() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_plugins_page_shows_the_queue_and_admins_retry_or_drop_events() {
+    use gono_server_core::{
+        audit::Actor,
+        entitlements::{self, NewGrant, Source},
+        events,
+    };
+    use gono_server_plugins::{Inspection, Set, World};
+
+    let f = fixture().await;
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    // No plugins: no tab.
+    let overview = browser.get(&path("/")).await;
+    assert!(
+        !overview.body.contains(&path("/plugins")),
+        "{}",
+        overview.body
+    );
+
+    let mut set = Set::default();
+    set.inspections.insert(
+        (World::Payment, "example-pay".into()),
+        Inspection {
+            sha256: "ab".repeat(32),
+            size: 1234,
+            world: World::Payment,
+            version: "1.0.0".into(),
+            exports: Vec::new(),
+            imports: Vec::new(),
+            trapping_imports: Vec::new(),
+        },
+    );
+    f.state.plugins.replace(set);
+
+    // Two events of alice; the first one tried in vain for a week.
+    let now = db::unix_now();
+    events::set_listeners(&f.state.db, &["example-app".to_owned()], now)
+        .await
+        .unwrap();
+    let (product, plan) = f.state.products.plan("example-app", "month").unwrap();
+    for _ in 0..2 {
+        entitlements::grant(
+            &f.state.db,
+            &f.state.products,
+            f.alice,
+            &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+            now,
+        )
+        .await
+        .unwrap();
+    }
+    let queued = events::list(&f.state.db, false, 10).await.unwrap();
+    let (first, second) = (queued[0].id, queued[1].id);
+    let mut at = now;
+    while !events::failed(&f.state.db, first, "the webhook answered <503>", at)
+        .await
+        .unwrap()
+    {
+        at = events::get(&f.state.db, first)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_at;
+    }
+
+    let page = browser.get(&path("/plugins")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    for shown in [
+        "example-pay",
+        &"ab".repeat(32),
+        "Dead letters",
+        "entitlement.granted",
+        "Example App (example-app)",
+        ">alice</a>",
+        "the webhook answered &#60;503&#62;",
+        &path(&format!("/plugins/events/{first}/retry")),
+        &path(&format!("/plugins/events/{second}/discard")),
+    ] {
+        assert!(
+            page.body.contains(shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
+
+    // Tried again: pending, with a notice, and in the audit log of alice.
+    let retried = browser
+        .post(
+            &path(&format!("/plugins/events/{first}/retry")),
+            &[("csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(retried.status, StatusCode::SEE_OTHER, "{}", retried.body);
+    assert_eq!(retried.location(), path("/plugins?done=retried"));
+    assert!(!events::get(&f.state.db, first).await.unwrap().unwrap().dead);
+    let notice = browser.get(retried.location()).await;
+    assert!(
+        notice
+            .body
+            .contains("The event goes out again within seconds.")
+    );
+    let audit = gono_server_core::audit::list(&f.state.db, Some(f.alice), None, 100)
+        .await
+        .unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.kind == "plugin_event.retried")
+    );
+
+    // Dropped; then there is no such event.
+    let dropped = browser
+        .post(
+            &path(&format!("/plugins/events/{second}/discard")),
+            &[("csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(dropped.location(), path("/plugins?done=discarded"));
+    assert_eq!(events::get(&f.state.db, second).await.unwrap(), None);
+    let missing = browser
+        .post(
+            &path(&format!("/plugins/events/{second}/retry")),
+            &[("csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.body.contains("There is no such event."));
+    // Without the session's token: refused.
+    let forged = browser
+        .post(
+            &path(&format!("/plugins/events/{first}/discard")),
+            &[("csrf", "nope")],
+        )
+        .await;
+    assert_ne!(forged.status, StatusCode::SEE_OTHER);
+    assert!(events::get(&f.state.db, first).await.unwrap().is_some());
+}

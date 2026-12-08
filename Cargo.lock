@@ -1875,6 +1875,7 @@ name = "gono-server-core"
 version = "3.3.0"
 dependencies = [
  "argon2",
+ "async-trait",
  "gono-protocol",
  "gono-server-core",
  "ipnet",
@@ -2031,6 +2032,15 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
+]
+
+[[package]]
+name = "gono-template-subscription-licence"
+version = "3.3.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

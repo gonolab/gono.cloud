@@ -13,6 +13,9 @@
   {%- if frame.sales_tab || frame.on_sales %}
   <a class="tabs__item" href="{{ frame.prefix }}/orders"{% if frame.on_sales %} aria-current="page"{% endif %}>{{ chrome.t.a_sales }}</a>
   {%- endif %}
+  {%- if frame.plugins_tab || frame.on_plugins %}
+  <a class="tabs__item" href="{{ frame.prefix }}/plugins"{% if frame.on_plugins %} aria-current="page"{% endif %}>{{ chrome.t.a_plugins }}</a>
+  {%- endif %}
 </nav>
 {% block content %}{% endblock %}
 </main>

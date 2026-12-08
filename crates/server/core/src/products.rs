@@ -23,13 +23,14 @@
 //! - **A sale** (`[products.<slug>.sale]`, [`crate::sales::Sale`]) prices the plans of a
 //!   licence-only product, one price list per currency.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
     coupons::CouponConfig,
     entitlements::{self, DEFAULT_SEATS, MAX_SEATS},
+    hooks::{HookSlot, Hooks},
     plugin_config::{self, PluginRef},
     sales::Sale,
     services::Service,
@@ -237,6 +238,18 @@ pub struct Product {
     /// Whether the plugin may grant its own product directly. Off by default.
     #[serde(default)]
     pub allow_grant: bool,
+    /// The only hosts the plugin may send HTTPS requests to: host names, optionally with a
+    /// port. None by default.
+    #[serde(default)]
+    pub http_hosts: Vec<String>,
+    /// `[products.<slug>.keys]`: key files by name, relative to the configuration file. The
+    /// server reads them; the plugin names them in its `crypto` calls and never sees them.
+    #[serde(default)]
+    pub keys: BTreeMap<String, PathBuf>,
+    /// `[products.<slug>.settings]`: handed to the plugin as JSON, as is. No secrets: those
+    /// are key files.
+    #[serde(default)]
+    pub settings: PluginSettings,
     /// The services an active entitlement switches on, beyond those of its tier. Kept for
     /// service grants.
     #[serde(default)]
@@ -253,6 +266,22 @@ pub struct Product {
     /// `[products.<slug>.coupons.<id>]`: coupons buyers type at checkout, by ID.
     #[serde(default, deserialize_with = "keyed")]
     pub coupons: Vec<CouponConfig>,
+}
+
+/// A plugin's settings: a TOML table, handed to the plugin as JSON.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct PluginSettings(pub toml::Table);
+
+// Settings hold no NaN that would make them unequal to themselves in practice; products are
+// compared whole when the configuration is checked for changes.
+impl Eq for PluginSettings {}
+
+impl PluginSettings {
+    /// The settings as the plugin gets them.
+    pub fn json(&self) -> serde_json::Value {
+        plugin_config::settings_json(&self.0)
+    }
 }
 
 fn default_seats() -> i64 {
@@ -354,21 +383,27 @@ impl Keyed for Plan {
     }
 }
 
-/// The products of the configuration (`[products.*]`), by slug.
+/// The products of the configuration (`[products.*]`), by slug, and the hooks of their
+/// plugins ([`crate::hooks`]), which the server installs once it loaded them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "BTreeMap<String, Product>")]
-pub struct Products(Vec<Product>);
+pub struct Products {
+    list: Vec<Product>,
+    hooks: HookSlot,
+}
 
 impl From<BTreeMap<String, Product>> for Products {
     fn from(map: BTreeMap<String, Product>) -> Self {
-        Self(
-            map.into_iter()
+        Self {
+            list: map
+                .into_iter()
                 .map(|(slug, mut product)| {
                     product.settle(slug);
                     product
                 })
                 .collect(),
-        )
+            hooks: HookSlot::default(),
+        }
     }
 }
 
@@ -393,19 +428,31 @@ impl Products {
         }
     }
 
+    /// The hooks of the products' plugins: [`crate::hooks::NoHooks`] until the server installs
+    /// its own.
+    pub fn hooks(&self) -> &dyn Hooks {
+        &*self.hooks.0
+    }
+
+    /// Installs the hooks of the products' plugins (the server does, before it shares the
+    /// registry).
+    pub fn set_hooks(&mut self, hooks: Arc<dyn Hooks>) {
+        self.hooks = HookSlot(hooks);
+    }
+
     /// Every product, by slug.
     pub fn iter(&self) -> impl Iterator<Item = &Product> {
-        self.0.iter()
+        self.list.iter()
     }
 
     /// Whether the configuration declares no product.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.list.is_empty()
     }
 
     /// The product of `slug`, if the configuration declares it.
     pub fn find(&self, slug: &str) -> Option<&Product> {
-        self.0.iter().find(|product| product.slug == slug)
+        self.list.iter().find(|product| product.slug == slug)
     }
 
     /// The class of the product `slug`: [`Class::Remote`] for a product the configuration does
@@ -431,7 +478,7 @@ impl Products {
 
     /// The licence-only products, by slug.
     pub fn licence_only(&self) -> impl Iterator<Item = &Product> {
-        self.0.iter().filter(|product| product.is_licence_only())
+        self.list.iter().filter(|product| product.is_licence_only())
     }
 
     /// The licence-only product `slug`.
@@ -454,9 +501,14 @@ impl Products {
 
     /// Resolves relative plugin files against `base_dir`, the configuration file's directory.
     pub(crate) fn resolve_relative_paths(&mut self, base_dir: &std::path::Path) {
-        for product in &mut self.0 {
+        for product in &mut self.list {
             if let Some(plugin) = product.plugin.as_mut() {
                 plugin.resolve(base_dir);
+            }
+            for path in product.keys.values_mut() {
+                if !path.as_os_str().is_empty() && path.is_relative() {
+                    *path = base_dir.join(&*path);
+                }
             }
         }
     }
@@ -465,7 +517,7 @@ impl Products {
     /// which a sale needs. Every problem goes to `reject` with the key `products`, its message
     /// naming the table.
     pub fn validate(&self, licences: bool, reject: &mut impl FnMut(&'static str, String)) {
-        for product in &self.0 {
+        for product in &self.list {
             validate_product(product, licences, &mut |message| {
                 reject("products", message);
             });
@@ -484,7 +536,7 @@ impl Products {
                 )
             })
             .collect();
-        for product in &self.0 {
+        for product in &self.list {
             for plan in product.plans.iter().filter(|plan| plan.trial_mandate) {
                 warnings.push(format!(
                     "[products.{}.plans.{}]: a trial that needs a signed auto-renewal is not \
@@ -579,6 +631,37 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
         fail(format!(
             "{table}: plugin_sha256 must be 64 lower-case hex digits"
         ));
+    }
+    if product.plugin.is_none() {
+        for (key, set) in [
+            ("allow_grant", product.allow_grant),
+            ("http_hosts", !product.http_hosts.is_empty()),
+            ("keys", !product.keys.is_empty()),
+            ("settings", !product.settings.0.is_empty()),
+        ] {
+            if set {
+                fail(format!("{table}: {key} is for a product with a plugin"));
+            }
+        }
+    }
+    for host in &product.http_hosts {
+        if !plugin_config::is_http_host(host) {
+            fail(format!(
+                "{table}: http_hosts: {host:?} is not a lower-case host name with an optional \
+                 port (no scheme, path or wildcard)"
+            ));
+        }
+    }
+    for (name, path) in &product.keys {
+        if !plugin_config::is_id(name) {
+            fail(format!(
+                "{table}: keys: {name:?} is not a key name (1 to 32 lower-case letters, digits \
+                 and `-`)"
+            ));
+        }
+        if path.as_os_str().is_empty() {
+            fail(format!("{table}: keys: the file of {name:?} is empty"));
+        }
     }
     check_services(&product.services, fail, &table);
 
@@ -908,6 +991,53 @@ mod tests {
             "[products.b]\nname = \"B\"\nplugin = \"builtin:example\"\n\
              plugin_sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n",
             "a built-in plugin is the binary's",
+        );
+    }
+
+    #[test]
+    fn plugins_get_hosts_keys_and_settings() {
+        let mut products = Products::from_toml(
+            "[products.a]\nname = \"A\"\nplugin = \"builtin:example\"\nallow_grant = true\n\
+             http_hosts = [\"api.example.com\", \"localhost:8443\"]\n\
+             [products.a.keys]\nsigning = \"keys/a.pem\"\nabsolute = \"/etc/keys/a.pem\"\n\
+             [products.a.settings]\nshop = \"A\"\nlimit = 3\n",
+        )
+        .unwrap();
+        products.resolve_relative_paths(std::path::Path::new("/etc/gono-cloud"));
+        let product = products.find("a").unwrap();
+        assert!(product.allow_grant);
+        assert_eq!(product.http_hosts, ["api.example.com", "localhost:8443"]);
+        assert_eq!(
+            product.keys["signing"],
+            PathBuf::from("/etc/gono-cloud/keys/a.pem")
+        );
+        assert_eq!(product.keys["absolute"], PathBuf::from("/etc/keys/a.pem"));
+        assert_eq!(
+            product.settings.json(),
+            serde_json::json!({ "shop": "A", "limit": 3 })
+        );
+
+        let refused = |toml: &str, expected: &str| {
+            let err = Products::from_toml(toml).unwrap_err();
+            assert!(err.contains(expected), "{toml}: {err}");
+        };
+        refused(
+            "[products.b]\nname = \"B\"\nallow_grant = true\n",
+            "allow_grant is for a product with a plugin",
+        );
+        refused(
+            "[products.b]\nname = \"B\"\n[products.b.settings]\nx = 1\n",
+            "settings is for a product with a plugin",
+        );
+        refused(
+            "[products.b]\nname = \"B\"\nplugin = \"builtin:example\"\n\
+             http_hosts = [\"https://api.example.com\"]\n",
+            "is not a lower-case host name",
+        );
+        refused(
+            "[products.b]\nname = \"B\"\nplugin = \"builtin:example\"\n\
+             [products.b.keys]\n\"Bad Name\" = \"k.pem\"\n",
+            "is not a key name",
         );
     }
 

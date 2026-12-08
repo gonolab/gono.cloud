@@ -424,6 +424,7 @@ async fn trials_are_given_once_per_account_and_product() {
                 PRODUCT,
                 plan,
                 Actor::User,
+                gono_server_core::hooks::Client::Browser,
                 None,
                 NOW
             )
@@ -440,6 +441,7 @@ async fn trials_are_given_once_per_account_and_product() {
         PRODUCT,
         "trial",
         Actor::User,
+        gono_server_core::hooks::Client::Browser,
         None,
         NOW,
     )
@@ -463,6 +465,7 @@ async fn trials_are_given_once_per_account_and_product() {
             PRODUCT,
             "trial",
             Actor::User,
+            gono_server_core::hooks::Client::Browser,
             None,
             NOW + DAY
         )
@@ -1069,6 +1072,7 @@ async fn random_histories_keep_prices_credit_and_refunds_sound() {
                         PRODUCT,
                         "trial",
                         Actor::User,
+                        gono_server_core::hooks::Client::Browser,
                         None,
                         at,
                     )
@@ -1081,7 +1085,7 @@ async fn random_histories_keep_prices_credit_and_refunds_sound() {
                         Actor::Admin,
                     );
                     if rng.random_bool(0.3) {
-                        entitlements::grant(&pool, account, &grant, at)
+                        entitlements::grant(&pool, &REGISTRY, account, &grant, at)
                             .await
                             .unwrap();
                     }

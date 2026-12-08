@@ -15,12 +15,13 @@ the operator's, pinned by its SHA-256. A plugin sees only what its imports give 
 no sockets, no environment, HTTPS only to the hosts the operator allowed, and keys only by
 name.
 
-> **Status.** The commerce engine pays orders through the payment plugins of
-> `[payments.<id>]`: the purchase pages and the mini program start payments, the notify route
-> and the watcher take their reports, and refunds go through them
+> **Status.** Product plugins are complete: the engine calls their hooks, serves their pages
+> and endpoints and delivers their events. The commerce engine pays orders through the payment
+> plugins of `[payments.<id>]`: the purchase pages and the mini program start payments, the
+> notify route and the watcher take their reports, and refunds go through them
 > ([deployment.md, Payments](deployment.md#payments)). Store receipts and auto-renewal (the
-> `receipts` and `mandates` exports) and the product hooks (`[products.<slug>] plugin`) are
-> wired in a later release; plugins with them can be written and tested now.
+> `receipts` and `mandates` exports) are wired in a later release; plugins with them can be
+> written and tested now.
 
 ## Contents
 
@@ -28,6 +29,7 @@ name.
 - [Official channels](#official-channels)
 - [Writing a plugin in Rust](#writing-a-plugin-in-rust)
 - [The WIT](#the-wit)
+- [Product plugins in the engine](#product-plugins-in-the-engine)
 - [Imports and limits](#imports-and-limits)
 - [The SDK](#the-sdk)
 - [Testing](#testing)
@@ -56,6 +58,18 @@ plugin_sha256 = "9f2c..."               # gono-cloud plugin check prints it
 http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
 [payments.huawei-iap.skus]              # store product id -> product and plan
 "example.pro.month" = { product = "example-app", plan = "month" }
+
+[products.example-app]                  # the product's other fields: docs/deployment.md
+name = "Example App"
+class = "licence-only"
+plugin = "plugins/example-app.wasm"     # a product plugin
+plugin_sha256 = "3b0c..."
+allow_grant = true                      # commerce.grant, set-seats and revoke
+http_hosts = ["hooks.example.com"]
+[products.example-app.settings]
+webhook_url = "https://hooks.example.com/gono"
+[products.example-app.keys]
+webhook = "keys/example-app/webhook.key"
 ```
 
 | Field | |
@@ -68,10 +82,15 @@ http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
 | `keys` | Key files by name, relative to the configuration file. The server reads them; the plugin passes the name to `crypto` and never sees the bytes. Keep them `0600` or `0640`: the server warns about files every user can read. |
 | `skus` | Store channels: each store product id and the product and plan it buys. |
 | `wechat` | `true` lets the plugin use the `wechat` import (the mini program's virtual payment); needs `[wechat]`. |
+| `allow_grant` | Products: `true` lets the plugin grant, set seats and revoke through `commerce`. Default `false`. |
+
+A product's `plugin`, `plugin_sha256`, `allow_grant`, `http_hosts`, `keys` and `settings` are
+the same fields in `[products.<slug>]`; `allow_grant`, `http_hosts`, `keys` and `settings`
+need a `plugin`. Product plugins are files: no product plugin is built in.
 
 The id (`wechat-pay`) names the channel in URLs and orders: 1 to 32 lower-case letters, digits
 and `-`, not starting with `-`. It also keeps the plugin's store apart from every other
-plugin's.
+plugin's; a product plugin's id is its product's slug.
 
 Key files are PEM (private keys, public keys, certificates) or raw bytes (symmetric keys such
 as HMAC or AES keys). A symmetric key file that is UTF-8 text loses one trailing line break, so
@@ -366,6 +385,8 @@ Pages are blocks the server renders in the site's layout and style (Markdown, bu
 QR codes, notices, tables, prices, polling), so a plugin never writes HTML and never sees
 cookies or tokens: `principal` says who is asking, as the server authenticated them. Events
 have stable ids; a plugin that must act once per event marks it with `store.add`.
+[Product plugins in the engine](#product-plugins-in-the-engine) says what the engine does with
+each answer.
 
 ### Versions
 
@@ -374,6 +395,133 @@ own minor version: minor versions only add (new interfaces, new functions, new e
 new export), and a component built for a newer minor version than the server's is refused with
 the versions in the message. A major version would be a new package version that the server
 serves alongside the old one for a while.
+
+## Product plugins in the engine
+
+A product's plugin is asked by the engine wherever its product is sold, granted or licensed.
+Hooks are called outside the engine's write transactions, so a plugin may call `commerce` and
+`store` from any of them. A hook that fails (a trap, a timeout, too many calls at once) fails
+what asked it: the order is not placed, the grant or the token is refused for now, and the
+caller sees an error; nothing is half done.
+
+**`may-buy`** is asked before an order is placed (at checkout, through the payment channels)
+and before a free trial starts, after the engine's own checks: the purchase carries the plan,
+the channel, the price the order would have (`0` and no channel for a trial) and the client. A
+refusal stops it, and the buyer reads its `message` as it is: on the purchase page, or as
+`{"error": "refused", "reason": <code>, "message": ...}` from the mini program's API. Write
+the message in the account's language (`accounts.get`).
+
+**`adjust-grant`** is asked before every grant: an admin's (admin UI and CLI), a code's, a paid
+order's, a store purchase's, a trial's and the plugin's own. The engine takes from the answer
+only:
+
+- `months` and `days`, each capped at what a plan may be (120 months, 3660 days); both `0`
+  keeps the plan's length;
+- `seats`, if changed and 1 to 50;
+- `note`, at most 200 characters without control characters, kept in the audit record of the
+  grant (`adjusted`).
+
+The account, the plan, the tier, the source and the reference stay the engine's. A reference is
+the order's id for an order, the batch's name for a code, the plugin's for its own grants.
+
+**`licence-claims`** is asked when a token is signed for a device of an account that is
+entitled now. Each claim is a field of the token beside the engine's (`account-api.md`,
+"Licence tokens"): its name 1 to 32 of `a-z`, `0-9` and `_`, not one of the engine's fields,
+given once; its value JSON text; at most 16 fields and 2048 bytes in all. A claim that breaks a
+rule is left out and logged; the others are signed.
+
+**`redeem`** is asked when an account redeems a valid, unused code of the engine whose product
+has the plugin: it may refuse it (the code stays unused, and the account reads the message) or
+change its grant as `adjust-grant` may, which is asked after it. **`redeem-foreign`** is asked
+for text that is no code of the engine: the plugin of the device's product when an app
+redeems, otherwise each plugin that exports it in the order of the product slugs, until one
+answers. Its grant must be a plan of its own product; the engine grants it with the source
+`plugin` and the plugin's reference (at most 64 bytes). A plugin keeps the codes it accepted
+in `store` (`store.add`) so that each is used once. A refusal is shown as `code_refused`
+(`account-api.md`).
+
+**`commerce`** reads the product's entitlements and orders (newest first; `number` is the
+order's number that the buyer and the payment channel see, `G` and digits and letters). With `allow_grant`, `grant` grants a plan as an admin would, `set-seats` sets the
+base seats of an entitlement (1 to 50; devices that hold a seat keep it) and `revoke` takes
+back what a paid order granted, as a full refund without money does. Each is recorded in the
+account's audit log with the actor `plugin`, and `adjust-grant` is asked for `grant` too.
+**`accounts`** gives an account's name, age, whether it has an email address and its language:
+`zh` for accounts made in the mini program, `en` otherwise (the server keeps no language per
+account).
+
+### Endpoints
+
+`handle` serves two places:
+
+| | Web (`surface = web`) | API (`surface = api`) |
+| --- | --- | --- |
+| URL | `/products/<slug>/x/<path>` | `/gono/v1/products/<slug>/x/<path>` |
+| Methods | `GET`, `HEAD`, `POST` | any of `get`, `head`, `post`, `put`, `patch`, `delete` |
+| `principal` | `visitor` with a web session, else `nobody` | `device` with an app password of the product (as on the account API), else `nobody` |
+| `language` | the page's | `Accept-Language`'s, `en` or `zh` |
+| Answers | pages, JSON, redirects, `404` | JSON, redirects; a page is `404` |
+
+Only products of the configuration whose plugin exports `handle` have them. A request passes
+`content-type`, `accept` and `user-agent`, never cookies or credentials; paths up to 512 bytes,
+queries up to 2048 bytes and bodies up to 64 KiB. Every web `POST` carries the CSRF token of
+the server's forms and comes from the server's own origin: the server checks both and takes the
+token out of the body before the plugin sees it, so forms of a page need nothing of the plugin.
+An API credential that fails is refused as on the account API; a device of another product
+gets `403 {"error": "wrong_product"}`.
+
+The server renders a page in the layout of the product's pages (its `site_name`, the account's
+menu, the `_footer.md` part of `[pages]`), with the page's `status`:
+
+- **Markdown** goes through the renderer of `[pages]`: HTML is shown as text, links go only to
+  `https`, `http`, `mailto` and this server.
+- **Links** (`button` with `link`) go to `x/...` (below the plugin's), to a path of this
+  server, or to an `https://` URL; **forms** and `post` buttons only to `x/...`. Anything else
+  is left out.
+- **QR codes** are drawn by the server; **prices** show the list price struck through when it
+  is higher in the same currency; **polls** reload the page once their `x/...` path answers
+  `{"done": true}`, asked every `seconds` (at least 2), with a refresh for browsers without
+  scripts.
+- At most 200 blocks; the page's title is its heading and the tab's.
+
+JSON must be JSON (the server answers `502 {"error": "plugin_failed"}` otherwise, and for a
+plugin that fails); a redirect is `303 See Other` to `x/...`, a path of this server or, from
+the web, an `https://` URL, and `404` to anything else.
+
+### Events
+
+An event is queued in the same transaction as the change it tells of, for the product whose
+plugin exports `on-event` (the server notes which do when it loads its plugins; a product
+without such a plugin gets none, and none are kept for it):
+
+| Kind | When |
+| --- | --- |
+| `order-paid` | an order of the product was paid |
+| `order-refunded` | it was refunded, in full or in part |
+| `entitlement-granted` | any grant, with `paid-until` and seats afterwards |
+| `entitlement-ending` | the time paid ends within the renewal reminder's window (5 days), once per end |
+| `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it |
+| `device-registered`, `device-removed` | a device of the product joined or left the account |
+| `account-deleting`, `account-deleted` | the account asked to be deleted, or was (to every listening product) |
+
+The mandate events come with auto-renewal. The server delivers each event at least once, in
+the order they happened for each account of a product: an event waits while an earlier one of
+the same account is undelivered. An `on-event` that fails is tried again 30 seconds later, then
+after twice as long each time, up to a day; an event still not taken 7 days after it happened
+is dead. Dead events no longer hold back the account's later ones, and stay on the admin UI's
+**Plugins** page until an admin tries them again (another 7 days from then) or drops them;
+both are in the account's audit log. Several instances share the work: one delivers at a time
+(the lease `events`), each event claimed by one.
+
+An event's `id` stays the same when it is delivered again, so a plugin that must act once per
+event keeps the ids it handled (`store.add` with an expiry of a few weeks).
+
+### Template T1
+
+`templates/subscription-licence` is a product to copy: a plugin that adds token fields by tier,
+a limit on paying ahead, a bonus on the first paid order, a signed webhook of every event, a
+licence page and a status endpoint for the app, each turned on by a setting; a sample
+configuration with tiers, plans, a trial and prices; and sample pages. Its README says how to
+make it yours. It is built and tested with the repository, so it follows the server's version.
 
 ## Imports and limits
 
@@ -420,7 +568,9 @@ missing, for work done once.
 - `payment::Channel` and `export_payment!`, with defaults for `supports`, receipts and
   mandates;
 - `product::Product` and `export_product!`, with the defaults of the table above, and helpers
-  for answers: `page`, `json`, `markdown`, `notice`;
+  for answers: `page`, `json`, `markdown`, `notice`. The macro exports every hook, so the
+  server asks a plugin built with it each time and its defaults answer: every such plugin
+  takes events, which its default `on_event` accepts and drops;
 - `payment::{json_answer, notified, header}` for notifications;
 - `settings::<T>()` (the settings into a `serde` type), `now()`, and the log macros `debug!`,
   `info!`, `warn!`, `error!`;
@@ -483,18 +633,24 @@ did not. `crates/plugins/test-plugin/fixtures/notify.json` is a complete fixture
 ## Operating
 
 - `gono-cloud plugin check <file|builtin:name>`: what a component is and whether it loads.
-- `gono-cloud config check` loads every `[payments.<id>]` plugin as `serve` would and lists
-  each with its version and hash.
+- `gono-cloud config check` loads every plugin of `[payments.<id>]` and `[products.<slug>]` as
+  `serve` would and lists each with its version and hash, and a product plugin's exports and
+  hosts.
 - `serve` loads them at start and refuses to start if one fails (a wrong hash, a wrong world,
   a missing key file).
 - `gono-cloud plugin reload` checks the plugins of the configuration file and asks the running
   server to load them again (through the database, within 5 seconds); `kill -HUP` does the
-  same. The server re-reads `[payments]` only, and replaces the plugins all at once: if one
+  same. The server re-reads the plugins' fields only (`[payments]`, and `plugin`,
+  `plugin_sha256`, `allow_grant`, `http_hosts`, `keys` and `settings` of `[products]`; a
+  product's plans and prices need a restart), and replaces the plugins all at once: if one
   fails to load, the running ones stay and the log says why.
+- The admin UI's **Plugins** page (shown while plugins are loaded) lists them with their world,
+  version, hash and exports; the events waiting and the dead ones, with their tries and last
+  error, to try again or drop; and which instance holds each periodic job.
 - The log tags each plugin's lines with `plugin=<id>` under the target `gono::plugin`, and
   records every call that traps, times out or is refused.
 
 The server's Cargo feature `plugins` (on by default) carries the WebAssembly runtime. Built
 without it (`--no-default-features`), the binary is smaller and builds faster; `plugin check`
 and `plugin test` say plugins are not supported, and a configuration with `[payments.<id>]`
-does not start.
+or a product `plugin` does not start.

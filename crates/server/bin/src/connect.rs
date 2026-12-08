@@ -993,6 +993,7 @@ mod tests {
         // One seat: the first device takes it, the second is refused with the list.
         entitlements::grant(
             &f.state.db,
+            &f.state.products,
             f.alice,
             &NewGrant::of(
                 f.state.products.find("example-app").unwrap(),

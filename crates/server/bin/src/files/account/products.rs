@@ -325,6 +325,7 @@ pub async fn redeem_code(
         visitor.user.user_id,
         visitor.user.username.as_str(),
         &form.code,
+        None,
         Actor::User,
         client,
     )
@@ -343,6 +344,10 @@ pub async fn redeem_code(
             by_this_account: false,
         } => "code-used",
         Outcome::RateLimited(_) => "code-rate-limited",
+        // The plugin's own words: shown at once, never carried in the address.
+        Outcome::Refused { message, .. } => {
+            return super::show_error(&state, &visitor, Tab::Products, message).await;
+        }
     };
     web::see_other(&format!("{}?failed={failed}", Tab::Products.path()), &[])
 }

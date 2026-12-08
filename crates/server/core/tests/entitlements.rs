@@ -194,9 +194,15 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
         None
     );
 
-    let (first, grant) = entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
-        .await
-        .unwrap();
+    let (first, grant) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-app", "month"),
+        NOW,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.paid_until, add_months(NOW, 1));
     assert_eq!(first.plan, "month");
     assert_eq!(first.tier, products::DEFAULT_TIER);
@@ -208,10 +214,15 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
     assert!(first.is_active(first.paid_until, 1));
 
     // Granted again while paid up: it starts where the first ends.
-    let (second, grant) =
-        entitlements::grant(&pool, alice, &grant_of("example-app", "year"), NOW + DAY)
-            .await
-            .unwrap();
+    let (second, grant) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-app", "year"),
+        NOW + DAY,
+    )
+    .await
+    .unwrap();
     assert_eq!(grant.starts_at, first.paid_until);
     assert_eq!(second.paid_until, add_months(first.paid_until, 12));
     // The month runs now, the year after it.
@@ -236,10 +247,15 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
 
     // After a lapse: it starts now.
     let later = second.paid_until + 40 * DAY;
-    let (third, grant) =
-        entitlements::grant(&pool, alice, &grant_of("example-app", "quarter"), later)
-            .await
-            .unwrap();
+    let (third, grant) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-app", "quarter"),
+        later,
+    )
+    .await
+    .unwrap();
     assert_eq!(grant.starts_at, later);
     assert_eq!(third.paid_until, add_months(later, 3));
 
@@ -260,13 +276,25 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
 
     // Another account and product get IDs of their own.
     let bob = user(&pool, "bob").await;
-    let (bobs, _) = entitlements::grant(&pool, bob, &grant_of("example-app", "month"), NOW)
-        .await
-        .unwrap();
+    let (bobs, _) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        bob,
+        &grant_of("example-app", "month"),
+        NOW,
+    )
+    .await
+    .unwrap();
     assert_ne!(bobs.account_ref, first.account_ref);
-    let (desk, _) = entitlements::grant(&pool, alice, &grant_of("example-remote", "month"), NOW)
-        .await
-        .unwrap();
+    let (desk, _) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-remote", "month"),
+        NOW,
+    )
+    .await
+    .unwrap();
     assert_ne!(desk.account_ref, first.account_ref);
     assert_eq!(
         entitlements::list(&pool, &REGISTRY, alice, NOW)
@@ -284,7 +312,7 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
         ..grant_of("example-remote", "month")
     };
     assert!(matches!(
-        entitlements::grant(&pool, alice, &other, NOW).await,
+        entitlements::grant(&pool, &REGISTRY, alice, &other, NOW).await,
         Err(Error::InvalidEntitlement(_))
     ));
 
@@ -360,9 +388,15 @@ async fn devices_take_renew_and_release_seats() {
 
     // Nothing without an entitlement.
     assert_eq!(issue(&pool, &macs[0], NOW).await, Issued::NotEntitled);
-    let (entitlement, _) = entitlements::grant(&pool, alice, &grant_of("example-app", "year"), NOW)
-        .await
-        .unwrap();
+    let (entitlement, _) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-app", "year"),
+        NOW,
+    )
+    .await
+    .unwrap();
 
     // Five seats.
     let (token, expires_at, renew_after, seated_at) = issued(issue(&pool, &macs[0], NOW).await);
@@ -468,10 +502,15 @@ async fn tokens_never_outlive_the_paid_up_date_and_lapsed_accounts_get_none() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     let mac = register(&pool, alice, 1, "example-app").await;
-    let (entitlement, _) =
-        entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
-            .await
-            .unwrap();
+    let (entitlement, _) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-app", "month"),
+        NOW,
+    )
+    .await
+    .unwrap();
     let near_end = entitlement.paid_until - 2 * DAY;
     let (_, expires_at, renew_after, _) = issued(issue(&pool, &mac, near_end).await);
     assert_eq!(expires_at, entitlement.paid_until);
@@ -506,10 +545,15 @@ async fn tokens_never_outlive_the_paid_up_date_and_lapsed_accounts_get_none() {
     );
 
     // Fewer seats than devices that hold one: they keep theirs, nobody new gets one.
-    let (entitlement, _) =
-        entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
-            .await
-            .unwrap();
+    let (entitlement, _) = entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-app", "month"),
+        NOW,
+    )
+    .await
+    .unwrap();
     let now = entitlement.paid_until - 10 * DAY;
     let other = register(&pool, alice, 2, "example-app").await;
     issued(issue(&pool, &mac, now).await);
@@ -530,9 +574,15 @@ async fn a_device_that_moves_to_another_product_leaves_its_seat() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     let mac = register(&pool, alice, 1, "example-app").await;
-    entitlements::grant(&pool, alice, &grant_of("example-app", "month"), NOW)
-        .await
-        .unwrap();
+    entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &grant_of("example-app", "month"),
+        NOW,
+    )
+    .await
+    .unwrap();
     issued(issue(&pool, &mac, NOW).await);
     // The same key registers again as another product.
     let moved = register(&pool, alice, 1, "example-remote").await;
@@ -554,6 +604,7 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
     // A basic month: the product's seats, no features.
     let (basic, grant) = entitlements::grant(
         &pool,
+        &REGISTRY,
         alice,
         &grant_of("example-tiered", "basic-month"),
         NOW,
@@ -593,6 +644,7 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
     .unwrap();
     let (again, _) = entitlements::grant(
         &pool,
+        &REGISTRY,
         alice,
         &grant_of("example-tiered", "basic-month"),
         NOW + DAY,
@@ -605,6 +657,7 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
     // again after it, so the paid-up date moves by the week.
     let (pro, grant) = entitlements::grant(
         &pool,
+        &REGISTRY,
         alice,
         &grant_of("example-tiered", "pro-week"),
         NOW + 2 * DAY,

@@ -259,6 +259,7 @@ pub(super) fn go(state: &AppState, visitor: &Visitor, order: &Order, url: String
 fn checkout_error(t: &Text, err: &CheckoutError) -> String {
     match err {
         CheckoutError::Refused(refusal) => refusal_text(t, *refusal).to_owned(),
+        CheckoutError::Plugin(refusal) => refusal.message.clone(),
         CheckoutError::NotFree => t.pay_err_not_free.to_owned(),
         CheckoutError::NoMethod => t.pay_err_method.to_owned(),
         CheckoutError::Channel(message) => fill(t.pay_err_channel, &[message]),

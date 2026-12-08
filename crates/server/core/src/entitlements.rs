@@ -43,6 +43,8 @@ use crate::{
     db::{self, Pool, Tx},
     devices::{self, Device},
     error::{Error, Result},
+    events::{self, Event},
+    hooks::{self, Adjust},
     licence::{self, Licence, LicenceKey},
     products::{Plan, Product, Products},
     timeline::{self, Bucket, Period},
@@ -67,6 +69,10 @@ pub enum Source {
     Order,
     /// A free trial ([`crate::trials`]).
     Trial,
+    /// The product's plugin: `commerce.grant`, or text `redeem-foreign` accepted (D10).
+    Plugin,
+    /// A purchase in a store (a store-style payment channel).
+    Store,
 }
 
 impl Source {
@@ -77,6 +83,8 @@ impl Source {
             Self::Code => "code",
             Self::Order => "order",
             Self::Trial => "trial",
+            Self::Plugin => "plugin",
+            Self::Store => "store",
         }
     }
 }
@@ -424,6 +432,9 @@ pub struct NewGrant<'a> {
     pub actor: Actor,
     /// Where the request came from, for the audit record.
     pub client_ip: Option<IpAddr>,
+    /// What the product's plugin made of it (`adjust-grant`, [`hooks::adjust`]): its length
+    /// replaces the plan's (unless `secs` is set), its seats and note are taken.
+    pub adjust: Option<&'a Adjust>,
 }
 
 impl<'a> NewGrant<'a> {
@@ -438,22 +449,59 @@ impl<'a> NewGrant<'a> {
             secs: None,
             actor,
             client_ip: None,
+            adjust: None,
         }
     }
 }
 
 /// Grants `new` to `user_id` in a write transaction of its own: the entitlement afterwards and
-/// the grant. See [`grant_in`].
+/// the grant. See [`grant_in`]. Unless `new` carries an adjustment already, the product's
+/// plugin is asked first (`adjust-grant`), outside the transaction.
 pub async fn grant(
     pool: &Pool,
+    products: &Products,
     user_id: i64,
     new: &NewGrant<'_>,
     now: i64,
 ) -> Result<(Entitlement, Grant)> {
+    let adjusted = match new.adjust {
+        Some(_) => None,
+        None => adjust_for(pool, products, user_id, new, now).await?,
+    };
+    let new = NewGrant {
+        adjust: new.adjust.or(adjusted.as_ref()),
+        ..new.clone()
+    };
     let mut tx = db::begin_immediate(pool).await?;
-    let granted = grant_in(&mut tx, user_id, new, now).await?;
+    let granted = grant_in(&mut tx, user_id, &new, now).await?;
     tx.commit().await?;
     Ok(granted)
+}
+
+/// What the plugin of `new`'s product makes of `new` for `user_id` (`adjust-grant`), if it
+/// exports the hook. Ask it outside any write transaction.
+pub async fn adjust_for(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    new: &NewGrant<'_>,
+    now: i64,
+) -> Result<Option<Adjust>> {
+    if !products.hooks().exports(&new.product.slug).adjust_grant {
+        return Ok(None);
+    }
+    let draft = hooks::draft(
+        pool,
+        products,
+        new.product,
+        new.plan,
+        user_id,
+        new.source,
+        new.source_ref,
+        now,
+    )
+    .await?;
+    hooks::adjust(products, &new.product.slug, &draft).await
 }
 
 /// Where a new bucket of rank `rank` starts on the time line of `grants` at `now`: after the
@@ -537,7 +585,10 @@ pub async fn grant_in(
     let starts_at = start_of(&existing, tier.rank, now);
     let secs = new
         .secs
-        .unwrap_or_else(|| new.plan.length().end(starts_at) - starts_at)
+        .unwrap_or_else(|| match new.adjust {
+            Some(adjust) => adjust.end(starts_at) - starts_at,
+            None => new.plan.length().end(starts_at) - starts_at,
+        })
         .max(0);
     if secs == 0 {
         return Err(Error::InvalidEntitlement("a grant must add some time"));
@@ -565,26 +616,49 @@ pub async fn grant_in(
     .execute(&mut **tx)
     .await?;
     relayout_in(tx, Some(new.product), user_id, slug, now).await?;
+    // Seats the plugin chose: the base seats of the tier that runs now.
+    let seats = new.adjust.and_then(|adjust| adjust.seats);
+    if let Some(seats) = seats {
+        sqlx::query(
+            "UPDATE entitlements SET seats = ?, seats_tier = tier, updated_at = ? \
+             WHERE user_id = ? AND product = ?",
+        )
+        .bind(seats)
+        .bind(now)
+        .bind(user_id)
+        .bind(slug)
+        .execute(&mut **tx)
+        .await?;
+    }
     let grant: Grant = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {GRANT_COLUMNS} FROM entitlement_grants WHERE id = ?"
     )))
     .bind(id)
     .fetch_one(&mut **tx)
     .await?;
+    let mut details = json!({
+        "product": slug,
+        "plan": new.plan.id,
+        "tier": tier.id,
+        "starts_at": grant.starts_at,
+        "ends_at": grant.ends_at,
+        "secs": secs,
+        "source": new.source.as_str(),
+        "source_ref": new.source_ref,
+    });
+    if let Some(adjust) = new.adjust {
+        details["adjusted"] = json!({
+            "months": adjust.months,
+            "days": adjust.days,
+            "seats": seats,
+            "note": adjust.note,
+        });
+    }
     audit::record_in(
         tx,
         &Record::new(user_id, "entitlement.granted", new.actor)
             .client_ip(new.client_ip)
-            .details(json!({
-                "product": slug,
-                "plan": new.plan.id,
-                "tier": tier.id,
-                "starts_at": grant.starts_at,
-                "ends_at": grant.ends_at,
-                "secs": secs,
-                "source": new.source.as_str(),
-                "source_ref": new.source_ref,
-            })),
+            .details(details),
         now,
     )
     .await?;
@@ -593,6 +667,21 @@ pub async fn grant_in(
         .ok_or(Error::InvalidEntitlement(
             "the entitlement cannot be read back",
         ))?;
+    events::queue_in(
+        tx,
+        user_id,
+        slug,
+        &Event::EntitlementGranted {
+            plan: new.plan.id.clone(),
+            tier: tier.id.clone(),
+            source: new.source.as_str().to_owned(),
+            reference: new.source_ref.to_owned(),
+            paid_until: entitlement.paid_until,
+            seats: entitlement.seats,
+        },
+        now,
+    )
+    .await?;
     Ok((entitlement, grant))
 }
 
@@ -977,6 +1066,7 @@ pub async fn issue(
             field: "endpoint_id",
             reason: "not an Ed25519 public key",
         })?;
+    let claims = claims_for(pool, products, settings, device, now).await?;
     let mut tx = db::begin_immediate(pool).await?;
     let entitlement = get_in(
         &mut tx,
@@ -1050,6 +1140,7 @@ pub async fn issue(
         issued_at: now,
         expires_at,
         id: licence::random_id("l_"),
+        claims,
     };
     let stored = StoredLicence {
         device_id: device.id,
@@ -1098,6 +1189,84 @@ pub async fn issue(
         renew_after: now.saturating_add(settings.renew_after).min(expires_at),
         licence: stored,
     })
+}
+
+/// The most fields a plugin may add to a licence token.
+pub const MAX_CLAIMS: usize = 16;
+
+/// The most bytes of the JSON of the fields a plugin adds to a token, together.
+pub const MAX_CLAIMS_BYTES: usize = 2048;
+
+/// The fields the plugin of `device`'s product adds to its tokens (`licence-claims`), when it
+/// exports the hook and the account is entitled now; asked outside any write transaction.
+/// Fields of an invalid name (not 1 to 32 of `a-z`, `0-9`, `_`), of one of the engine's
+/// ([`Licence::is_engine_field`]), given twice, whose value is not JSON, or beyond
+/// [`MAX_CLAIMS`] or [`MAX_CLAIMS_BYTES`] are refused: left out, and logged.
+async fn claims_for(
+    pool: &Pool,
+    products: &Products,
+    settings: &LicenceSettings,
+    device: &Device,
+    now: i64,
+) -> Result<std::collections::BTreeMap<String, serde_json::Value>> {
+    let mut taken = std::collections::BTreeMap::new();
+    let hooks = products.hooks();
+    if !hooks.exports(&device.product).licence_claims {
+        return Ok(taken);
+    }
+    let entitled = get(pool, products, device.user_id, &device.product, now)
+        .await?
+        .is_some_and(|entitlement| entitlement.is_active(now, settings.grace));
+    if !entitled {
+        return Ok(taken);
+    }
+    let asked = hooks::Device {
+        id: device.id,
+        name: device.name.clone(),
+        platform: device.platform.clone(),
+    };
+    let claims = hooks
+        .licence_claims(&device.product, device.user_id, &asked)
+        .await
+        .map_err(|message| hooks::plugin_error(&device.product, "licence-claims", message))?;
+    let mut bytes = 0;
+    for claim in claims {
+        let valid_name = (1..=32).contains(&claim.name.len())
+            && claim
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let refused = if !valid_name {
+            Some("its name is not 1 to 32 of a-z, 0-9 and _")
+        } else if Licence::is_engine_field(&claim.name) {
+            Some("its name is one of the engine's fields")
+        } else if taken.contains_key(&claim.name) {
+            Some("it is given twice")
+        } else if taken.len() == MAX_CLAIMS {
+            Some("a token takes at most 16 fields of a plugin")
+        } else if bytes + claim.name.len() + claim.value.len() > MAX_CLAIMS_BYTES {
+            Some("a token takes at most 2048 bytes of a plugin's fields")
+        } else {
+            None
+        };
+        let value = match refused {
+            Some(_) => None,
+            None => serde_json::from_str::<serde_json::Value>(&claim.value).ok(),
+        };
+        match (refused, value) {
+            (None, Some(value)) => {
+                bytes += claim.name.len() + claim.value.len();
+                taken.insert(claim.name, value);
+            }
+            (refused, _) => tracing::warn!(
+                product = %device.product,
+                claim = %claim.name,
+                why = refused.unwrap_or("its value is not JSON"),
+                "a licence field of the product's plugin was refused"
+            ),
+        }
+    }
+    Ok(taken)
 }
 
 /// Deletes the licence of device `device_id` inside `tx`, freeing its seat.

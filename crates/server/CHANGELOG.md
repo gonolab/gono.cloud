@@ -66,8 +66,8 @@ compatible within a major version: released clients keep working with newer serv
   imports give them the log, the time, random bytes, HTTPS to the hosts the operator allowed,
   signatures and encryption with keys the server holds and they only name, a key-value store
   of their own, and for product plugins the product's accounts and entitlements. The SDK
-  `gono-plugin-sdk` writes them in Rust. The commerce engine pays orders through payment
-  plugins; store receipts, auto-renewal and product plugins are called in a later release.
+  `gono-plugin-sdk` writes them in Rust. The engine calls product plugins (below) and pays
+  orders through payment plugins; store receipts and auto-renewal come in a later release.
 - Payment channels in the configuration (`[payments.<id>]`): the plugin (`builtin:<name>`, or
   a file pinned by `plugin_sha256`), its currencies, `http_hosts`, settings, key files and
   store product ids. `serve` loads them at start and `config check` lists them. The
@@ -159,6 +159,43 @@ compatible within a major version: released clients keep working with newer serv
   orders gain their kind, quantity, prices, credit, coupon and end; grants their length and
   what revoked or shortened them; entitlements their add-on seats; codes bought to give their
   order and buyer.
+- **Product plugins** (`[products.<slug>] plugin`, `docs/plugins.md`): a component pinned by
+  `plugin_sha256`, with `allow_grant`, `http_hosts`, `keys` and `settings` as payment channels
+  have them. `serve` loads them with the payment channels and refuses to start when one does
+  not load; `plugin reload` loads changed ones; `config check` lists their exports and hosts.
+- The engine asks a product's plugin: `may-buy` before an order and before a free trial (the
+  buyer reads its refusal), `adjust-grant` before every grant (admin, CLI, code, order, trial,
+  the plugin's own) for the time, the seats and a note in the audit log, `licence-claims` for
+  fields of its own in licence tokens (`Licence::claims` of `gono-protocol`; the engine's
+  fields cannot be overridden), `redeem` for codes of the engine and `redeem-foreign` for codes
+  of its own. A refused code is `403 code_refused` on the account API and in the mini program,
+  and a message on the products tab; a refused trial `403 refused` in the mini program.
+- The plugin's `commerce` import reads the product's entitlements and orders and, with
+  `allow_grant`, grants, sets seats and revokes paid orders, recorded with the actor `plugin`;
+  `accounts` reads an account's name, age, language and whether it has an email address.
+- **Pages and endpoints of product plugins**: `/products/<slug>/x/<path>` (pages in the site's
+  layout, rendered by the server from the plugin's blocks: Markdown as `[pages]` renders it,
+  links, forms behind the CSRF check, QR codes, notices, tables, prices, polling) and
+  `/gono/v1/products/<slug>/x/<path>` (JSON for the product's apps, as their device or as
+  nobody). Plugins never see cookies or credentials.
+- **Product events**: paid and refunded orders, grants, ends coming and passed, devices joining
+  and leaving, and accounts being deleted are queued in the transaction of the change for the
+  product whose plugin takes events, and delivered in order per account, at least once, with
+  backoff up to a day; after 7 days an event is dead. The admin UI's new **Plugins** page lists
+  the plugins, the waiting and dead events (to try again or drop, in the audit log) and the
+  periodic jobs.
+- **Leases of periodic jobs**: the cleanup pass, reminders, the ends of entitlements, event
+  delivery and the payment checks run on one instance at a time when several share a
+  database.
+- Checkout asks the product's plugin first (`may-buy`); the purchase page shows its refusal,
+  and the mini program answers `403 refused` with its reason and message. Plugins and events
+  name an order by its number.
+- **Template T1** (`templates/subscription-licence`): a subscription licence to copy, with a
+  product plugin (token fields by tier, a limit on paying ahead, a first-order bonus, a signed
+  webhook, a licence page and a status endpoint), a sample configuration and sample pages.
+  It is built and tested with the server.
+- Migration 30: `event_listeners`, `plugin_events` and `job_leases`; entitlements note the ends
+  told to plugins.
 
 ### Changed
 

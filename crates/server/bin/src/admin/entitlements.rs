@@ -219,7 +219,7 @@ pub(super) async fn grant(
         client_ip: Some(client),
         ..NewGrant::of(product, plan, Source::Admin, Actor::Admin)
     };
-    match entitlements::grant(&state.db, user.id, &new, db::unix_now()).await {
+    match entitlements::grant(&state.db, &state.products, user.id, &new, db::unix_now()).await {
         Ok((entitlement, _)) => {
             tracing::info!(
                 by = %session.user.username,

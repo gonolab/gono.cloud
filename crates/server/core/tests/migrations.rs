@@ -73,6 +73,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         25,
         "893ddaf65a4a27f48670514e0041c207ea628fcca0210d31f242cbb1fff1c99f1e5d605123aed29cef72092222c214eb",
     ),
+    (
+        30,
+        "a0870e09a14ff91de2c1eb0d82e2d912256b2f8eee2684e5ac29ce5c617b2b221dc3344fec09d6eba1a3bc5680541dee",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -126,6 +130,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         25,
         "86fa0bb53412b5df3777d41f08172b1a4d741eb29ba52fb7c8bcd2465375344a0309749fcd3f0030a30ad6c3090497c3",
     ),
+    (
+        30,
+        "5cc0412016c4ada5e36f2ccf1e620a92ab3d71c15eb415d8d34e3b83e1e2dcdc96a773ad7d0db8bbcbd4ca5e6f02cf3f",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -147,9 +155,11 @@ const TABLES: &[&str] = &[
     "entitlement_grants",
     "entitlement_periods",
     "entitlements",
+    "event_listeners",
     "external_identities",
     "files",
     "id_sequences",
+    "job_leases",
     "licences",
     "locks",
     "login_flows",
@@ -161,6 +171,7 @@ const TABLES: &[&str] = &[
     "orders",
     "payment_refunds",
     "pending_identities",
+    "plugin_events",
     "plugin_store",
     "price_locks",
     "recovery_codes",

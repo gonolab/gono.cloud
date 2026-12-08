@@ -27,7 +27,9 @@ use gono_server_core::{
     audit::Actor,
     codes, coupons, db,
     deletion::{self, Ending},
-    entitlements, identities,
+    entitlements,
+    hooks::Client as HookClient,
+    identities,
     orders::{self, Order, Status},
     quotes::{self, Ask, Kind, Quote},
     refunds, trials,
@@ -338,12 +340,23 @@ pub async fn start_trial(
         product,
         &request.plan,
         Actor::MiniProgram,
+        HookClient::MiniProgram,
         Some(client),
         now,
     )
     .await
     {
         Ok(Ok(_)) => {}
+        Ok(Err(trials::Refusal::Plugin(refusal))) => {
+            return json(
+                StatusCode::FORBIDDEN,
+                &serde_json::json!({
+                    "error": "refused",
+                    "reason": refusal.code,
+                    "message": refusal.message,
+                }),
+            );
+        }
         Ok(Err(trials::Refusal::Used)) => return error(StatusCode::CONFLICT, "trial_used"),
         Ok(Err(trials::Refusal::NoTrial)) => return error(StatusCode::NOT_FOUND, "no_trial"),
         Err(err) => return database(&err, "start a trial"),
@@ -468,6 +481,14 @@ fn payment_json(action: &Action) -> Value {
 fn checkout_error(err: &CheckoutError) -> Response {
     match err {
         CheckoutError::Refused(refusal) => error(StatusCode::CONFLICT, refusal.as_str()),
+        CheckoutError::Plugin(refusal) => json(
+            StatusCode::FORBIDDEN,
+            &json!({
+                "error": "refused",
+                "reason": refusal.code,
+                "message": refusal.message,
+            }),
+        ),
         CheckoutError::NotFree => error(StatusCode::CONFLICT, "not_free"),
         CheckoutError::NoMethod => error(StatusCode::CONFLICT, "no_method"),
         CheckoutError::Channel(message) => json(
@@ -490,7 +511,8 @@ async fn openid(state: &AppState, identity_id: i64) -> Result<Option<String>, Bo
 /// of `prices.methods`). `201 {order, payment}`: `payment` holds the parameters of
 /// `wx.requestPayment` (`timeStamp`, `nonceStr`, `package`, `signType`, `paySign`), or is
 /// `null` for an order that cost nothing and is paid already. `409` with a quote's refusal,
-/// `no_method`, `not_free` or `channel_refused` (with the channel's `message`); `503
+/// `no_method`, `not_free` or `channel_refused` (with the channel's `message`); `403 refused`
+/// when the product's plugin refuses the purchase (`reason`, `message`); `503
 /// channel_unavailable`.
 pub async fn create_order(
     State(state): State<AppState>,

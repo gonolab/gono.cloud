@@ -453,6 +453,16 @@ sudo systemctl restart gono-cloud
 `config check` prints the effective settings and warnings. Unknown keys are errors, so typos do
 not go unnoticed.
 
+### Several instances
+
+When several instances of the server run against one MySQL database, each periodic job runs
+on one of them at a time: the cleanup pass, renewal reminders, the ends of entitlements, the
+delivery of plugin events and the payment checks each take a lease in the database for their
+interval, and an instance
+that stops loses its leases when they run out (within about ten minutes). The admin UI's
+**Plugins** page shows which instance holds each job; an instance's name is random and new at
+each start.
+
 ## Reverse proxy
 
 Clients must reach the server only through a reverse proxy that terminates HTTPS. Set it up as
@@ -1187,9 +1197,15 @@ name = "Example Remote"
   has no price. A trial with `trial_mandate = true` (and `converts_to`, the plan it turns into)
   needs a signed automatic renewal, which comes with a later release: until then it is not
   offered, and `config check` says so.
-- **Plugins.** `plugin` names the product's plugin, `builtin:<name>` or a component file whose
-  SHA-256 `plugin_sha256` gives; `allow_grant` lets it grant its own product. They are read and
-  checked; the plugin host comes with a later release.
+- **Plugins.** `plugin` names the product's plugin, a component file whose SHA-256
+  `plugin_sha256` gives; `allow_grant` lets it grant its own product, `http_hosts` are the
+  hosts it may reach, `keys` its key files by name and `settings` a table it reads
+  ([plugins.md](plugins.md)). The plugin decides who may buy, changes grants, adds fields to
+  licence tokens, takes codes of its own, hears the product's events and serves pages below
+  `/products/<slug>/x/` and endpoints below `/gono/v1/products/<slug>/x/`. `serve` refuses to
+  start when it does not load; `gono-cloud plugin reload` loads a changed one without a
+  restart. `templates/subscription-licence` in the repository is a product to start from: a
+  plugin, a configuration and pages.
 - `gono-cloud config check` lists each product with its class, tiers and plans.
 
 ## Licences

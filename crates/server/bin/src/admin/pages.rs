@@ -28,6 +28,7 @@ page!(
     OrdersPage,
     OrderPage,
     CouponsPage,
+    PluginsPage,
 );
 
 /// What every page of the signed-in admin UI shows around its content.
@@ -51,6 +52,10 @@ pub struct Frame {
     pub sales_tab: bool,
     /// Highlight "Sales" in the navigation.
     pub on_sales: bool,
+    /// Show "Plugins" in the navigation: plugins are loaded or events wait.
+    pub plugins_tab: bool,
+    /// Highlight "Plugins" in the navigation.
+    pub on_plugins: bool,
     /// CSRF token of the session, for every form.
     pub csrf: String,
     /// Server version.
@@ -438,6 +443,23 @@ pub struct CodesPage {
     pub batches: Vec<super::codes::BatchRow>,
     /// The code looked up, and what became of it.
     pub looked_up: Option<super::codes::LookedUp>,
+}
+
+/// `admin/plugins.html`: the plugins, the events and the periodic jobs.
+#[derive(Template)]
+#[template(path = "admin/plugins.html")]
+pub struct PluginsPage {
+    pub chrome: Chrome,
+    pub frame: Frame,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    pub plugins: Vec<super::plugins::PluginRow>,
+    pub pending: Vec<super::plugins::EventRow>,
+    /// Pending events beyond those listed.
+    pub more_pending: i64,
+    pub dead: Vec<super::plugins::EventRow>,
+    pub more_dead: i64,
+    pub jobs: Vec<super::plugins::JobRow>,
 }
 
 /// `admin/orders.html`.

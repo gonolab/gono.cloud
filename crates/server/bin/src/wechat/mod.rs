@@ -1519,6 +1519,7 @@ pub async fn redeem_code(
         account.user_id,
         account.username.as_str(),
         &request.code,
+        None,
         Actor::MiniProgram,
         client,
     )
@@ -1550,6 +1551,10 @@ pub async fn redeem_code(
         crate::codes::Outcome::Used { by_this_account } => json(
             StatusCode::CONFLICT,
             &serde_json::json!({ "error": "code_used", "by_this_account": by_this_account }),
+        ),
+        crate::codes::Outcome::Refused { reason, message } => json(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({ "error": "code_refused", "reason": reason, "message": message }),
         ),
         crate::codes::Outcome::RateLimited(wait) => rate_limited(wait),
     }

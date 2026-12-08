@@ -160,13 +160,17 @@ bytes:
 
 The code may be typed loosely: case, hyphens and white space do not matter, and `I`, `L` and
 `O` count as `1`, `1` and `0`. A code may be for another product than the device's; it is
-redeemed for the account all the same, and the answer names its product.
+redeemed for the account all the same, and the answer names its product. Text that is no code
+of the server goes to the plugin of the device's product, if it takes codes of its own
+(`docs/plugins.md`, `redeem-foreign`); a plugin may also refuse a code of the server for its
+product (`redeem`).
 
 | Status | Body | Meaning |
 |---|---|---|
 | `200` | `{"product", "plan", "entitlement"}` | Redeemed: the code's product and plan, and the account's entitlement to the product afterwards (`entitlement` as in 2.1) |
 | `404` | `{"error": "code_invalid"}` | No such code, not a code at all, or its batch is disabled |
 | `409` | `{"error": "code_used", "by_this_account"}` | Redeemed before; `by_this_account` is `true` if this account redeemed it (a repeated request whose answer got lost: the plan is in the entitlement already) |
+| `403` | `{"error": "code_refused", "reason", "message"}` | The product's plugin refused the code: `reason` for programs (`[a-z0-9-]`), `message` to show as it is, in the language of the request; a code of the server stays unused |
 | `429` | `{"error": "rate_limited"}` | Too many failed attempts: wait `Retry-After` seconds |
 | `400` | `{"error": "bad_request"}` | Not JSON, or over 4096 bytes |
 
@@ -317,6 +321,12 @@ never re-serialize the JSON.
 
 Times are UNIX seconds. New fields may appear in version 1; verifiers ignore fields they do not
 know.
+
+**The plugin's fields.** A product whose plugin exports `licence-claims` (`docs/plugins.md`)
+gets fields of its own in its tokens, beside the ones above: names of 1 to 32 `a-z`, `0-9` and
+`_`, never one of the server's (the ones above, and `perpetual` and `updates_until`), any JSON
+value, at most 16 fields and 2048 bytes in all. They are signed with the rest; a verifier reads
+them after the rule below holds (`gono_protocol::account::licence::Licence::claims`).
 
 ### 5.2 The verifier's rule
 
@@ -476,6 +486,8 @@ purchase page shows the first currency of the configuration.
 - **Free trials.** A plan with `trial = true` is free, once per account and product: the
   purchase page and the mini program start it (`source` `trial`), and reminders name its end
   as a trial's. Trials that need automatic renewal come with a later release.
+- **The product's plugin** (`docs/plugins.md`) may refuse a purchase or a trial with a reason
+  the buyer reads (`may-buy`), and change the time and seats of every grant (`adjust-grant`).
 - **Refunds.** An admin refunds a paid order, in the admin UI or with the command line. An
   order paid through a payment channel is refunded through it first, under a refund number of
   the server's (`R` and digits and letters), and the refund is recorded when the channel
@@ -518,3 +530,25 @@ comes back to the page, except the purchase page, which shows its prices to anyo
 | `/account/orders/<id>` | One order of the account: its number, what it bought, the prices, its refunds, and the codes it bought to give with whether each was redeemed. While it waits for its payment: the QR code to scan, "I have paid" (`POST .../check`, which asks the channel at once), "Continue to pay" (`POST .../pay`, for a channel's page) and "Cancel the order" (`POST .../cancel`, which closes it at the channel too); the page reloads itself when `GET .../status` (`{"status": "pending"}`) changes. `?check=1`, where a channel's page sends the buyer back, asks the channel first. The products tab lists the account's orders. `404` for an order of another account. |
 | `continue` on the consent page | `/login/v2/flow/<login token>?continue=<path>`, the page a device's sign-in opens (`docs/connect-protocol.md` 4.2): once the user grants the device, the browser goes on to `<path>` instead of the page that says access was granted, so that 升级到 Pro on a device that is not signed in signs it in and opens the purchase page in one trip. Only a local path is taken: one leading `/`, not `//`, no `\`, no control characters, at most 1024 bytes, checked after decoding; anything else is ignored. The sign-in form, third-party sign-in, two-step verification and its enrolment come back to the page with it; `deny` and refusals show the usual pages. The device polls for its token as usual. |
 
+---
+
+## 9. Endpoints of the product's plugin
+
+A product whose plugin exports `handle` (`docs/plugins.md`, "Endpoints") has endpoints of its
+own below `/gono/v1/products/<product>/x/`, for its apps, with any method. A call with the
+`Authorization` of section 1 reaches the plugin as the device (its account and its id) when the
+device is of that product; a call without it reaches the plugin as nobody, for what the plugin
+serves to anyone. What the plugin answers is up to the plugin; the server adds:
+
+| Status | Body | Meaning |
+|---|---|---|
+| `404` | `{"error": "not_found"}` | No such product, its plugin serves no endpoints, or the plugin has no such endpoint |
+| `403` | `{"error": "wrong_product"}` | The device is of another product |
+| `401`, `403`, `429`, `503` | as in section 1 | The credential failed |
+| `405` | `{"error": "method_not_allowed"}` | Not `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `413` | `{"error": "too_large"}` | A body over 64 KiB |
+| `414` | `{"error": "uri_too_long"}` | A query over 2048 bytes |
+| `502` | `{"error": "plugin_failed"}` | The plugin failed, or answered something that is not JSON |
+
+The request passes `Content-Type`, `Accept` and `User-Agent` to the plugin, and the language of
+`Accept-Language` (`en` or `zh`). Answers are `no-store`.

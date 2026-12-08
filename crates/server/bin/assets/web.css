@@ -671,6 +671,7 @@ td.end .actions { justify-content: flex-end; }
 .flash.ok { background: var(--success-soft); color: var(--success); }
 .flash.bad { background: var(--danger-soft); color: var(--danger); }
 .flash.warn { background: var(--warning-soft); color: var(--warning); }
+.flash.info { background: var(--accent-soft); color: var(--accent); }
 .badge {
   display: inline-flex;
   align-items: center;
@@ -987,3 +988,10 @@ progress::-moz-progress-bar { border-radius: var(--r-pill); background: var(--ac
 /* Two-step verification: the enrolment QR code and the recovery codes. */
 .qr { display: block; width: 220px; height: 220px; margin: 16px auto; border-radius: var(--r-xs); }
 ol.codes { columns: 2; margin: 16px 0; padding-left: 1.6em; font-family: var(--font-mono); line-height: 1.9; }
+/* Pages of product plugins (files/plugin_pages.rs). */
+.plugin-page > form.actions { margin: 0 0 14px; }
+.plugin-form { margin: 0 0 18px; }
+.plugin-form textarea, .plugin-form select, .plugin-form input[type="text"], .plugin-form input[type="number"] { inline-size: 100%; }
+.field .field-error { color: var(--danger); }
+.plugin-qr { margin: 0 0 14px; text-align: center; }
+.plugin-price { font-size: 18px; }

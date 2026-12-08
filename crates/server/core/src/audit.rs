@@ -38,6 +38,8 @@ pub enum Actor {
     /// The account's user in the WeChat mini program, with a fresh sign-in code of the WeChat
     /// bound to the account.
     MiniProgram,
+    /// A product plugin, through the engine's services.
+    Plugin,
 }
 
 impl Actor {
@@ -50,6 +52,7 @@ impl Actor {
             Self::Device => "device",
             Self::Server => "server",
             Self::MiniProgram => "mini_program",
+            Self::Plugin => "plugin",
         }
     }
 }

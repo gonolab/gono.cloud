@@ -22,7 +22,8 @@
 //! - **Checks** ([`Watcher`]): every [`WATCH_INTERVAL`] the server asks the channel about
 //!   pending orders from [`orders::FIRST_CHECK_SECS`] after they were placed, backing off, and
 //!   closes them at the channel when their time to be paid is over; it asks again about refunds
-//!   the channel has not confirmed. The buyer's "I have paid" asks at once ([`Engine::check`]).
+//!   the channel has not confirmed. One instance at a time runs it, the one that holds the job's
+//!   lease (`payments`). The buyer's "I have paid" asks at once ([`Engine::check`]).
 //! - **Refunds** ([`Engine::refund`]): a refund of an order paid through a channel is asked of
 //!   the channel first, under a refund number of its own ([`payment_refunds`]); once the
 //!   channel confirms it (its answer, a notification or a check), it is recorded
@@ -77,6 +78,10 @@ pub const WATCH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The most orders and refunds one pass of the [`Watcher`] asks about; the rest wait.
 pub const WATCH_BATCH: i64 = 50;
+
+/// How long an instance holds the [`Watcher`]'s job (`payments` in `job_leases`): longer than
+/// [`WATCH_INTERVAL`], so that one instance keeps asking the channels while others wait (D33).
+const WATCH_LEASE_SECS: i64 = WATCH_INTERVAL.as_secs() as i64 + 60;
 
 /// The longest the watcher waits between two checks of a pending order, in seconds.
 const MAX_BACKOFF_SECS: i64 = 30 * 60;
@@ -193,6 +198,8 @@ pub enum Checkout {
 pub enum CheckoutError {
     /// The quote refused (not sold, a coupon that does not apply, ...).
     Refused(quotes::Refusal),
+    /// The product's plugin refused the purchase (`may-buy`), with its message for the buyer.
+    Plugin(gono_server_core::hooks::Refusal),
     /// The buyer chose to pay nothing, but the order costs money now.
     NotFree,
     /// The channel or its method is not offered here (for this currency or client).
@@ -201,6 +208,18 @@ pub enum CheckoutError {
     Channel(String),
     /// The channel could not be reached or failed: try again later.
     Unavailable,
+}
+
+/// The client of the product world's hooks (`may-buy`) for a payment's `client`.
+fn hook_client(client: Client) -> gono_server_core::hooks::Client {
+    use gono_server_core::hooks::Client as Hook;
+    match client {
+        Client::Browser => Hook::Browser,
+        Client::MobileBrowser => Hook::MobileBrowser,
+        Client::WechatBrowser => Hook::WechatBrowser,
+        Client::MiniProgram => Hook::MiniProgram,
+        Client::App => Hook::App,
+    }
 }
 
 /// What a report changed.
@@ -406,9 +425,23 @@ impl Engine {
             channel,
         };
         let now = db::unix_now();
-        let order = match orders::create(&self.db, &self.products, &new, now).await? {
+        // The product's plugin may refuse the purchase first (`may-buy`).
+        let order = match orders::create_checked(
+            &self.db,
+            &self.products,
+            &new,
+            hook_client(purchase.client),
+            now,
+        )
+        .await?
+        {
             Ok(order) => order,
-            Err(refusal) => return Ok(Err(CheckoutError::Refused(refusal))),
+            Err(orders::Refused::Quote(refusal)) => {
+                return Ok(Err(CheckoutError::Refused(refusal)));
+            }
+            Err(orders::Refused::Plugin(refusal)) => {
+                return Ok(Err(CheckoutError::Plugin(refusal)));
+            }
         };
         if order.amount == 0 {
             let reference = format!("free:{}", order.number);
@@ -1294,9 +1327,13 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// One pass: the due orders, then the due refunds.
+    /// One pass: the due orders, then the due refunds, by the one instance that holds the
+    /// job's lease.
     pub async fn run_once(&self) {
         let now = db::unix_now();
+        if !crate::janitor::holds(&self.engine.db, "payments", WATCH_LEASE_SECS, now).await {
+            return;
+        }
         match orders::due(&self.engine.db, now, WATCH_BATCH).await {
             Ok(due) => {
                 for order in due {

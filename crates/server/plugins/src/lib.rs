@@ -28,12 +28,14 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use gono_server_core::payments::PaymentConfig;
 use gono_server_core::plugin_config::PluginRef;
+use gono_server_core::products::{Product as ProductConfig, Products};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[macro_use]
 pub mod types;
 pub mod builtin;
+pub mod engine;
 pub mod events;
 pub mod fixture;
 pub mod payment_types;
@@ -142,6 +144,23 @@ impl Spec {
             allow_grant: false,
             wechat: config.wechat,
         }
+    }
+
+    /// The spec of the plugin of `[products.<slug>]`, whose paths the configuration resolved
+    /// already; `None` when the product has no plugin.
+    pub fn product(product: &ProductConfig, base_url: &str) -> Option<Spec> {
+        Some(Spec {
+            id: product.slug.clone(),
+            world: World::Product,
+            source: product.plugin.clone()?,
+            sha256: product.plugin_sha256.clone(),
+            http_hosts: product.http_hosts.clone(),
+            keys: product.keys.clone(),
+            settings: product.settings.json(),
+            base_url: base_url.to_owned(),
+            allow_grant: product.allow_grant,
+            wechat: false,
+        })
     }
 
     /// A spec for trying a plugin out (`plugin check`, `plugin test`): no keys, hosts or
@@ -508,6 +527,34 @@ pub async fn load_payments(
     } else {
         Err(errors)
     }
+}
+
+/// Loads the product plugins of `[products.*]` into `set`, all or none: the errors of every
+/// plugin that did not load.
+pub async fn load_products(
+    host: &Host,
+    products: &Products,
+    base_url: &str,
+    set: &mut Set,
+) -> Result<(), Vec<(String, LoadError)>> {
+    let mut loaded = Vec::new();
+    let mut errors = Vec::new();
+    for product in products.iter() {
+        let Some(spec) = Spec::product(product, base_url) else {
+            continue;
+        };
+        match host.load(&spec).await {
+            Ok(plugin) => loaded.push((spec.id, plugin)),
+            Err(error) => errors.push((spec.id, error)),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    for (id, plugin) in loaded {
+        set.insert(&id, plugin);
+    }
+    Ok(())
 }
 
 /// The transport of the `http` import on a server: HTTPS to the internet. Without the

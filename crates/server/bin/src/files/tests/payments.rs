@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use gono_server_core::{
     audit::Actor,
-    db,
+    db, hooks,
     orders::{self, Status},
     payment_refunds,
     products::Products,
@@ -634,6 +634,130 @@ async fn notifications_are_checked_and_fulfil_an_order_once() {
         Outcome::Paid
     );
     assert_eq!(status(&f, other.id).await, Status::Paid);
+}
+
+/// A product plugin that refuses yearly plans (`may-buy`) and exports nothing else.
+struct RefusingYears;
+
+#[async_trait]
+impl hooks::Hooks for RefusingYears {
+    fn exports(&self, _: &str) -> hooks::Exports {
+        hooks::Exports {
+            may_buy: true,
+            ..hooks::Exports::default()
+        }
+    }
+
+    async fn may_buy(
+        &self,
+        _: &str,
+        purchase: &hooks::Purchase,
+    ) -> Result<Result<(), hooks::Refusal>, String> {
+        Ok(if purchase.plan == "year" {
+            Err(hooks::Refusal {
+                code: "paid-ahead".into(),
+                message: "Not a year yet.".into(),
+            })
+        } else {
+            Ok(())
+        })
+    }
+
+    async fn adjust_grant(
+        &self,
+        product: &str,
+        draft: &hooks::Draft,
+    ) -> Result<hooks::Draft, String> {
+        hooks::NoHooks.adjust_grant(product, draft).await
+    }
+
+    async fn redeem(
+        &self,
+        product: &str,
+        code: &hooks::CodeInfo,
+        draft: &hooks::Draft,
+    ) -> Result<Result<hooks::Draft, hooks::Refusal>, String> {
+        hooks::NoHooks.redeem(product, code, draft).await
+    }
+
+    async fn redeem_foreign(
+        &self,
+        product: &str,
+        text: &str,
+        user_id: i64,
+    ) -> Result<Result<Option<hooks::Draft>, hooks::Refusal>, String> {
+        hooks::NoHooks.redeem_foreign(product, text, user_id).await
+    }
+
+    async fn licence_claims(
+        &self,
+        product: &str,
+        user_id: i64,
+        device: &hooks::Device,
+    ) -> Result<Vec<hooks::Claim>, String> {
+        hooks::NoHooks
+            .licence_claims(product, user_id, device)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn the_products_plugin_may_refuse_a_checkout() {
+    let (mut f, _fake) = paying().await;
+    let mut products = (*f.state.products).clone();
+    products.set_hooks(Arc::new(RefusingYears));
+    f.state.products = Arc::new(products);
+
+    match checkout(&f, "year", None, "fake-pay:qr").await {
+        Err(CheckoutError::Plugin(refusal)) => {
+            assert_eq!(refusal.code, "paid-ahead");
+            assert_eq!(refusal.message, "Not a year yet.");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    // A refused purchase places no order.
+    let user_id = alice(&f).await;
+    assert!(
+        orders::of_user(&f.state.db, user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // The checkout page shows the plugin's words.
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+    let refused = browser
+        .post(
+            "/account/purchase/example-app/checkout",
+            &[
+                ("csrf", csrf.as_str()),
+                ("kind", "plan"),
+                ("plan", "year"),
+                ("currency", "CNY"),
+                ("pay", "fake-pay:qr"),
+                ("agree", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::OK);
+    assert!(
+        refused.text().contains("Not a year yet."),
+        "{}",
+        refused.text()
+    );
+    assert!(
+        orders::of_user(&f.state.db, user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // What the plugin lets through is ordered.
+    assert!(matches!(
+        checkout(&f, "month", None, "fake-pay:qr").await,
+        Ok(Checkout::Pay { .. })
+    ));
 }
 
 #[tokio::test]

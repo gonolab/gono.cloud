@@ -205,15 +205,16 @@ pub async fn run(config_path: &Path, command: OrdersCommand) -> anyhow::Result<(
 
 /// The payment engine of `config`, with its plugins loaded unless only recording.
 async fn engine(config: &Config, pool: &db::Pool, record_only: bool) -> anyhow::Result<Engine> {
+    let products = Arc::new(config.products.clone());
     let set = if record_only || config.payments.is_empty() {
         gono_server_plugins::Set::default()
     } else {
-        let host = crate::plugins::host(pool)?;
+        let host = crate::plugins::host(pool, &products)?;
         crate::plugins::load(&host, config).await?
     };
     Ok(Engine {
         db: pool.clone(),
-        products: Arc::new(config.products.clone()),
+        products,
         plugins: Arc::new(gono_server_plugins::Plugins::new(set)),
         base_url: Arc::new(config.server.base_url.clone()),
     })

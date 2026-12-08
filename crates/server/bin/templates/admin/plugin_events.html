@@ -1,0 +1,14 @@
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.a_event }}</th><th>{{ chrome.t.a_user }}</th><th>{{ chrome.t.a_event_tries }}</th><th class="end"></th></tr></thead>
+      <tbody>
+      {%- for event in rows %}
+        <tr><td><b class="mono">{{ event.kind }}</b> <span class="muted small mono">#{{ event.id }}</span><div class="muted small">{{ event.product }} · {{ event.at }}</div>{% if let Some(next) = event.next %}<div class="muted small">{{ next }}</div>{% endif %}{% if let Some(error) = event.last_error %}<div class="small mono">{{ error }}</div>{% endif %}</td>
+          <td>{% if let Some(account) = event.account %}<a class="mono" href="{{ account.1 }}">{{ account.0 }}</a>{% else %}<span class="muted">{{ chrome.t.a_order_account_deleted }}</span>{% endif %}</td>
+          <td class="num">{{ event.tries }}</td>
+          <td class="end"><form method="post" action="{{ frame.prefix }}/plugins/events/{{ event.id }}/retry" class="inline-form"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn sm" type="submit">{{ chrome.t.a_event_retry }}</button></form> <form method="post" action="{{ frame.prefix }}/plugins/events/{{ event.id }}/discard" class="inline-form"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn danger sm" type="submit">{{ chrome.t.a_event_discard }}</button></form></td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    {%- if *more > 0 %}
+    <p class="muted small panel-body">+{{ more }}</p>
+    {%- endif %}

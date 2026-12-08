@@ -2,7 +2,7 @@
 //!
 //! | Request | Answer |
 //! |---|---|
-//! | `POST /gono/v1/codes/redeem` `{code}` | A registered device redeems a code for its account (`docs/account-api.md`): `200` with the product, the plan and the entitlement afterwards; `404 code_invalid`, `409 code_used`, `429 rate_limited` with `Retry-After`. |
+//! | `POST /gono/v1/codes/redeem` `{code}` | A registered device redeems a code for its account (`docs/account-api.md`): `200` with the product, the plan and the entitlement afterwards; `404 code_invalid`, `409 code_used`, `403 code_refused` with the plugin's `reason` and `message`, `429 rate_limited` with `Retry-After`. |
 //!
 //! The account page ([`crate::files::account`]) and the mini program ([`crate::wechat`]) redeem
 //! through [`redeem`] as well, so that the three share one limit: failed attempts count against
@@ -11,6 +11,12 @@
 //! hopeless anyway; the limit keeps the attempts and the database's work bounded. A repeated
 //! request for a code the account has redeemed already does not count: its first answer may
 //! have been lost.
+//!
+//! Text that is no code of the engine goes to the product plugins that export `redeem-foreign`
+//! (their own codes, a partner's vouchers): on the account API only the plugin of the device's
+//! product, elsewhere each such plugin in turn. A product plugin may also refuse a valid code
+//! of the engine (`redeem`); its refusal is shown with its own message and counts as no failed
+//! attempt.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -102,17 +108,26 @@ pub enum Outcome {
         /// By this account.
         by_this_account: bool,
     },
+    /// The product's plugin refused it, for this reason.
+    Refused {
+        /// Its code for programs.
+        reason: String,
+        /// Its message for people.
+        message: String,
+    },
     /// Too many failed attempts: try again after this long.
     RateLimited(Duration),
 }
 
 /// Redeems `typed`, a code as the user typed it, for account `user_id` (`username`, for the
-/// log) asking from `client`.
+/// log) asking from `client`. Text that is no code of the engine goes to the plugins that
+/// redeem their own (`redeem-foreign`): `product`'s only, if given.
 pub async fn redeem(
     state: &AppState,
     user_id: i64,
     username: &str,
     typed: &str,
+    product: Option<&str>,
     actor: Actor,
     client: IpAddr,
 ) -> gono_server_core::Result<Outcome> {
@@ -120,20 +135,37 @@ pub async fn redeem(
     if let Some(wait) = attempts.wait(user_id, client) {
         return Ok(Outcome::RateLimited(wait));
     }
-    let Some(code) = Code::parse(typed) else {
-        attempts.failed(user_id, client);
-        return Ok(Outcome::Invalid);
+    let now = db::unix_now();
+    let redeemed = match Code::parse(typed) {
+        Some(code) => {
+            codes::redeem(
+                &state.db,
+                &state.products,
+                user_id,
+                &code,
+                actor,
+                Some(client),
+                now,
+            )
+            .await?
+        }
+        None => Redeemed::Unknown,
     };
-    let redeemed = codes::redeem(
-        &state.db,
-        &state.products,
-        user_id,
-        &code,
-        actor,
-        Some(client),
-        db::unix_now(),
-    )
-    .await?;
+    let redeemed = match redeemed {
+        Redeemed::Unknown => codes::redeem_foreign(
+            &state.db,
+            &state.products,
+            user_id,
+            typed,
+            product,
+            actor,
+            Some(client),
+            now,
+        )
+        .await?
+        .unwrap_or(Redeemed::Unknown),
+        redeemed => redeemed,
+    };
     Ok(match redeemed {
         Redeemed::Granted {
             batch,
@@ -165,6 +197,18 @@ pub async fn redeem(
             }
             tracing::info!(%client, user = %username, by_this_account, "activation code used before");
             Outcome::Used { by_this_account }
+        }
+        Redeemed::Refused(refusal) => {
+            tracing::info!(
+                %client,
+                user = %username,
+                reason = %refusal.code,
+                "activation code refused by the product's plugin"
+            );
+            Outcome::Refused {
+                reason: refusal.code,
+                message: refusal.message,
+            }
         }
     })
 }
@@ -204,6 +248,7 @@ pub async fn redeem_api(
         device.user_id,
         &username,
         &request.code,
+        Some(&device.product),
         Actor::Device,
         client_ip,
     )
@@ -233,6 +278,14 @@ pub async fn redeem_api(
                 by_this_account,
             })
             .unwrap_or_default(),
+        ),
+        Outcome::Refused { reason, message } => json(
+            403,
+            &serde_json::json!({
+                "error": errors::CODE_REFUSED,
+                "reason": reason,
+                "message": message,
+            }),
         ),
         Outcome::RateLimited(wait) => rate_limited(wait),
     }

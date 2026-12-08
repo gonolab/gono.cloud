@@ -5,6 +5,7 @@ members = [
   "crates/plugins/*",
   "crates/protocol",
   "crates/server/*",
+  "templates/*/plugin",
 ]
 # What a plain `cargo build` / `cargo test` in the repository root builds. Client crates (and the
 # desktop, Android and iOS apps) will be workspace members but stay out of this list, so default

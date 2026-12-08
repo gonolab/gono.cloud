@@ -35,19 +35,33 @@
 //! be sent is tried again in the next pass; an account without an address is only told on its
 //! account pages.
 //!
+//! It queues the events `entitlement.ending` and `entitlement.lapsed` for the product plugins
+//! that take events ([`events::queue_ends`]).
+//!
 //! Every pass is independent: a failure is logged and the next pass tries again.
+//!
+//! **Several instances** may share the database: each job of a pass (cleanup, reminders, the
+//! ends of entitlements) runs on the instance that holds its lease ([`leases`]), which it keeps
+//! while it runs the job every [`INTERVAL`]; another instance takes over once a lease ran out.
+//!
+//! **Events of product plugins** go out apart from the passes, every [`EVENT_INTERVAL`]
+//! ([`EventDelivery`]): in order per product and account, at least once, under the lease
+//! `events` and a claim per event, failures tried again with backoff up to a day and dead after
+//! seven days ([`events`]).
 
 use std::{sync::Arc, time::Duration};
 
 use gono_server_core::{
     audit::{self, Actor},
-    db, devices, direct_downloads, email, identities, login_flows, orders, plugin_store,
+    db, devices, direct_downloads, email, events, identities, leases, login_flows, orders,
+    plugin_store,
     products::Products,
     sales, sign_in_codes,
     storage::DataLayout,
     users, web_sessions, wechat,
 };
 use gono_server_nextcloud::chunking::ChunkedUploads;
+use gono_server_plugins::Plugins;
 use gono_server_s3::S3State;
 use tokio::task::JoinHandle;
 use url::Url;
@@ -59,6 +73,33 @@ pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// The most renewal reminders one pass sends; the rest wait for the next pass.
 pub const REMINDERS_PER_PASS: i64 = 100;
+
+/// The most ends of entitlements of each kind one pass queues events for.
+pub const ENDS_PER_PASS: i64 = 500;
+
+/// How long an instance holds a job of the passes: longer than [`INTERVAL`], so that the
+/// instance that runs a job keeps it while it runs.
+const LEASE_SECS: i64 = INTERVAL.as_secs() as i64 + 60;
+
+/// Time between two deliveries of events.
+pub const EVENT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long an instance holds the delivery of events.
+const EVENT_LEASE_SECS: i64 = 60;
+
+/// The most events one delivery hands out.
+pub const EVENTS_PER_PASS: i64 = 100;
+
+/// Whether this instance holds the lease of `job` at `now`, claimed for `secs`.
+pub(crate) async fn holds(pool: &db::Pool, job: &str, secs: i64, now: i64) -> bool {
+    match leases::claim(pool, job, leases::instance(), secs, now).await {
+        Ok(held) => held,
+        Err(err) => {
+            tracing::warn!(job, error = %err, "cannot claim a job's lease");
+            false
+        }
+    }
+}
 
 /// What the janitor cleans.
 #[derive(Debug, Clone)]
@@ -94,8 +135,30 @@ pub struct Reminders {
 }
 
 impl Janitor {
-    /// Runs one cleanup pass.
+    /// Runs one pass: the jobs whose lease this instance holds.
     pub async fn run_once(&self) {
+        let now = db::unix_now();
+        if holds(&self.db, "cleanup", LEASE_SECS, now).await {
+            self.clean_up().await;
+        }
+        if let Some(reminders) = &self.reminders
+            && holds(&self.db, "reminders", LEASE_SECS, now).await
+        {
+            self.remind(reminders, now).await;
+        }
+        if holds(&self.db, "entitlement-ends", LEASE_SECS, now).await {
+            match events::queue_ends(&self.db, sales::REMIND_SECS, now, ENDS_PER_PASS).await {
+                Ok(0) => {}
+                Ok(queued) => tracing::debug!(queued, "queued events of entitlements that end"),
+                Err(err) => {
+                    tracing::warn!(error = %err, "cannot queue events of entitlements that end");
+                }
+            }
+        }
+    }
+
+    /// Removes what expired.
+    async fn clean_up(&self) {
         match self.uploads.purge().await {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "removed expired chunked uploads"),
@@ -145,9 +208,6 @@ impl Janitor {
         self.delete_due_accounts(now).await;
         self.purge_deleted(now).await;
         self.purge_records(now).await;
-        if let Some(reminders) = &self.reminders {
-            self.remind(reminders, now).await;
-        }
         if let Some(s3) = &self.s3 {
             match gono_server_s3::multipart::purge(s3).await {
                 Ok(0) => {}
@@ -288,5 +348,261 @@ impl Janitor {
                 self.run_once().await;
             }
         })
+    }
+}
+
+/// Hands the events of product plugins to their plugins (`on-event`).
+#[derive(Debug, Clone)]
+pub struct EventDelivery {
+    /// The database.
+    pub db: db::Pool,
+    /// The plugins, as loaded now.
+    pub plugins: Arc<Plugins>,
+}
+
+impl EventDelivery {
+    /// Delivers the events that are due, if this instance holds the delivery. Returns how many
+    /// it delivered.
+    pub async fn run_once(&self) -> usize {
+        let now = db::unix_now();
+        if !holds(&self.db, "events", EVENT_LEASE_SECS, now).await {
+            return 0;
+        }
+        let due = match events::due(&self.db, now, EVENTS_PER_PASS).await {
+            Ok(due) => due,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot read the events that are due");
+                return 0;
+            }
+        };
+        let holder = leases::instance();
+        let mut delivered = 0;
+        for queued in due {
+            match events::claim(&self.db, queued.id, holder, db::unix_now()).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    tracing::warn!(event = queued.id, error = %err, "cannot claim an event");
+                    continue;
+                }
+            }
+            let outcome = self.deliver(&queued).await;
+            let recorded = match &outcome {
+                Ok(()) => events::delivered(&self.db, queued.id).await.map(|()| false),
+                Err(error) => events::failed(&self.db, queued.id, error, db::unix_now()).await,
+            };
+            match (outcome, recorded) {
+                (Ok(()), Ok(_)) => delivered += 1,
+                (Err(error), Ok(dead)) => {
+                    tracing::warn!(
+                        product = %queued.product,
+                        event = queued.id,
+                        kind = %queued.kind,
+                        dead,
+                        error = %error,
+                        "a product plugin did not take an event"
+                    );
+                }
+                (_, Err(err)) => {
+                    tracing::warn!(event = queued.id, error = %err, "cannot record the delivery of an event");
+                }
+            }
+        }
+        delivered
+    }
+
+    /// Hands `queued` to its plugin.
+    async fn deliver(&self, queued: &events::Queued) -> Result<(), String> {
+        let Some(event) = gono_server_plugins::engine::event_of(queued) else {
+            return Err(format!(
+                "this server cannot read events of kind {}",
+                queued.kind
+            ));
+        };
+        let Some(plugin) = self.plugins.product(&queued.product) else {
+            return Err("the product has no plugin loaded".to_owned());
+        };
+        if !plugin.hooks().on_event {
+            return Err("the product's plugin takes no events".to_owned());
+        }
+        match plugin.on_event(&event).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(message)) => Err(message),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    /// Starts the background task. It runs until the runtime shuts down.
+    pub fn spawn(self) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(EVENT_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                self.run_once().await;
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use gono_server_core::{
+        Username,
+        entitlements::{self, NewGrant, Source},
+        products,
+        users::NewUser,
+    };
+    use gono_server_plugins::{
+        CallError, Hooks, Product, Set,
+        events::{Event, EventKind},
+        product_types::{Claim, CodeInfo, Device, Grant, Purchase, Request, Response},
+        types::{AccountId, Refusal},
+    };
+
+    use super::*;
+
+    /// A plugin of `example-app` that takes the events of every account but `refused`.
+    struct Listener {
+        refused: i64,
+        taken: Mutex<Vec<Event>>,
+    }
+
+    #[async_trait]
+    impl Product for Listener {
+        fn id(&self) -> &str {
+            "example-app"
+        }
+
+        fn hooks(&self) -> Hooks {
+            Hooks {
+                on_event: true,
+                ..Hooks::default()
+            }
+        }
+
+        async fn may_buy(&self, _: &Purchase) -> Result<Result<(), Refusal>, CallError> {
+            unreachable!()
+        }
+
+        async fn adjust_grant(&self, _: &Grant) -> Result<Grant, CallError> {
+            unreachable!()
+        }
+
+        async fn licence_claims(&self, _: AccountId, _: &Device) -> Result<Vec<Claim>, CallError> {
+            unreachable!()
+        }
+
+        async fn redeem(
+            &self,
+            _: &CodeInfo,
+            _: &Grant,
+        ) -> Result<Result<Grant, Refusal>, CallError> {
+            unreachable!()
+        }
+
+        async fn redeem_foreign(
+            &self,
+            _: &str,
+            _: AccountId,
+        ) -> Result<Result<Option<Grant>, Refusal>, CallError> {
+            unreachable!()
+        }
+
+        async fn on_event(&self, event: &Event) -> Result<Result<(), String>, CallError> {
+            if event.account == self.refused {
+                return Ok(Err("the shop is closed".into()));
+            }
+            self.taken.lock().unwrap().push(event.clone());
+            Ok(Ok(()))
+        }
+
+        async fn handle(&self, _: &Request) -> Result<Response, CallError> {
+            unreachable!()
+        }
+    }
+
+    async fn user(pool: &db::Pool, name: &str) -> i64 {
+        users::create(
+            pool,
+            &NewUser {
+                username: &Username::new(name).unwrap(),
+                display_name: name,
+                password_hash: "x",
+                is_admin: false,
+                services: gono_server_core::services::Services::ALL,
+            },
+            |_| Ok(()),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn events_go_to_their_plugin_and_failures_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::testing::database(dir.path()).await;
+        let registry = products::testing();
+        let alice = user(&pool, "alice").await;
+        let bob = user(&pool, "bob").await;
+        let now = db::unix_now();
+        events::set_listeners(&pool, &["example-app".to_owned()], now)
+            .await
+            .unwrap();
+        let (product, plan) = registry.plan("example-app", "month").unwrap();
+        for account in [alice, bob, alice] {
+            entitlements::grant(
+                &pool,
+                &registry,
+                account,
+                &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+                now,
+            )
+            .await
+            .unwrap();
+        }
+        let delivery = EventDelivery {
+            db: pool.clone(),
+            plugins: Arc::new(Plugins::default()),
+        };
+
+        // No plugin loaded: every event waits.
+        assert_eq!(delivery.run_once().await, 0);
+        let waiting = events::list(&pool, false, 10).await.unwrap();
+        assert_eq!(waiting.len(), 3);
+        assert_eq!(
+            waiting[0].last_error.as_deref(),
+            Some("the product has no plugin loaded")
+        );
+
+        let listener = Arc::new(Listener {
+            refused: bob,
+            taken: Mutex::new(Vec::new()),
+        });
+        let mut set = Set::default();
+        set.products.insert("example-app".into(), listener.clone());
+        delivery.plugins.replace(set);
+        for id in waiting.iter().map(|queued| queued.id) {
+            events::retry(&pool, id, now).await.unwrap();
+        }
+        // Alice's first, then (in the next pass) her second; Bob's is refused and waits.
+        assert_eq!(delivery.run_once().await, 1);
+        assert_eq!(delivery.run_once().await, 1);
+        assert_eq!(delivery.run_once().await, 0);
+        let taken = listener.taken.lock().unwrap().clone();
+        assert_eq!(taken.len(), 2);
+        assert!(taken.iter().all(|event| event.account == alice
+            && matches!(&event.kind, EventKind::EntitlementGranted(granted) if granted.plan == "month")));
+        assert!(taken[0].id < taken[1].id);
+        let left = events::list(&pool, false, 10).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            (left[0].user_id, left[0].last_error.as_deref()),
+            (bob, Some("the shop is closed"))
+        );
+        assert!(left[0].next_at > now);
     }
 }

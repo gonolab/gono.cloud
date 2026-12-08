@@ -22,6 +22,8 @@
 //! grace period, so a token never outlives what was paid for. `tier` and `features` say what
 //! the device may use; `plan` and `paid_until` are for display.
 
+use std::collections::BTreeMap;
+
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
@@ -33,8 +35,9 @@ pub const CONTEXT: &str = "gono-licence v1";
 /// The payload version this crate reads and writes ([`Licence::v`]).
 pub const VERSION: u32 = 1;
 
-/// The largest payload, in bytes. A payload is about 360 bytes, and a feature adds up to 67.
-pub const MAX_PAYLOAD_BYTES: usize = 2048;
+/// The largest payload, in bytes. A payload is about 360 bytes, a feature adds up to 67, and
+/// the fields of a product's plugin up to 2048 together.
+pub const MAX_PAYLOAD_BYTES: usize = 4096;
 
 /// The length of an Ed25519 signature.
 pub const SIGNATURE_BYTES: usize = 64;
@@ -74,9 +77,38 @@ pub struct Licence {
     pub expires_at: i64,
     /// The token's own ID.
     pub id: String,
+    /// Fields the product's plugin added (`licence-claims`), by name: never one of the
+    /// engine's ([`Licence::is_engine_field`]). Verifiers that do not know them ignore them.
+    #[serde(flatten, default)]
+    pub claims: BTreeMap<String, serde_json::Value>,
 }
 
+/// The fields of a token that are the engine's: a product's plugin may add others only.
+pub const ENGINE_FIELDS: &[&str] = &[
+    "v",
+    "kid",
+    "issuer",
+    "product",
+    "account",
+    "device",
+    "plan",
+    "tier",
+    "features",
+    "paid_until",
+    "issued_at",
+    "expires_at",
+    "id",
+    "perpetual",
+    "updates_until",
+];
+
 impl Licence {
+    /// Whether `name` is a field of the engine's ([`ENGINE_FIELDS`], with the ones a later
+    /// version may add).
+    pub fn is_engine_field(name: &str) -> bool {
+        ENGINE_FIELDS.contains(&name)
+    }
+
     /// Whether it licenses its device at `now` (UNIX seconds): `now < expires_at`.
     pub fn is_live(&self, now: i64) -> bool {
         now < self.expires_at
@@ -213,6 +245,7 @@ mod tests {
             issued_at: 1_764_892_800,
             expires_at: 1_767_484_800,
             id: "l_Xq3MZb7RkT0aVd9L".to_owned(),
+            claims: BTreeMap::new(),
         }
     }
 
@@ -262,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_payload_fields_are_ignored() {
+    fn other_payload_fields_are_claims() {
         let mut value = serde_json::to_value(licence()).unwrap();
         value["later"] = "field".into();
         let payload = serde_json::to_vec(&value).unwrap();
@@ -272,8 +305,33 @@ mod tests {
             URL_SAFE_NO_PAD.encode([0; SIGNATURE_BYTES])
         );
         let parts = split(&token).unwrap();
-        assert_eq!(parts.licence, licence());
+        let mut expected = licence();
+        expected
+            .claims
+            .insert("later".to_owned(), serde_json::json!("field"));
+        assert_eq!(parts.licence, expected);
         // The signature covers the payload as sent, unknown fields included.
         assert_eq!(parts.payload, payload);
+    }
+
+    #[test]
+    fn plugin_claims_sit_beside_the_engine_fields() {
+        let mut with_claims = licence();
+        with_claims
+            .claims
+            .insert("edition".to_owned(), serde_json::json!("school"));
+        with_claims
+            .claims
+            .insert("max_rooms".to_owned(), serde_json::json!(40));
+        let value = serde_json::to_value(&with_claims).unwrap();
+        assert_eq!(value["edition"], "school");
+        assert_eq!(value["max_rooms"], 40);
+        assert_eq!(value["product"], "example-app");
+        let token = sign_with(&with_claims, |_| Ok::<_, ()>([7; SIGNATURE_BYTES])).unwrap();
+        assert_eq!(split(&token).unwrap().licence, with_claims);
+        for field in ["plan", "paid_until", "features", "id"] {
+            assert!(Licence::is_engine_field(field), "{field}");
+        }
+        assert!(!Licence::is_engine_field("edition"));
     }
 }
