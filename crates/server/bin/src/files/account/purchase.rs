@@ -800,10 +800,21 @@ fn plan_row(
 ) -> Option<PlanRow> {
     let plan = product.plan(&quote.plan)?;
     let lower = quote.price < quote.list;
-    let (until, until_iso) = when(lang, now, plan.length().end(starts));
+    // Credits run until they are spent: the row says how much they come to instead.
+    let ((until, until_iso), months) = if plan.credits {
+        (
+            (String::new(), String::new()),
+            fill(t.buy_credits_amount, &[&money(quote.list, &quote.currency)]),
+        )
+    } else {
+        (
+            when(lang, now, plan.length().end(starts)),
+            products::plan_length(t, plan.length()),
+        )
+    };
     Some(PlanRow {
         name: products::plan_name(t, lang, plan),
-        months: products::plan_length(t, plan.length()),
+        months,
         price: money(quote.amount, &quote.currency),
         list: lower.then(|| money(quote.list, &quote.currency)),
         badge: badge(t, quote.basis),

@@ -118,6 +118,38 @@ pub enum Event {
     /// The account is gone.
     #[serde(rename = "account.deleted")]
     AccountDeleted,
+    /// The account's prepaid credits ran low: below a fifth of its last top-up
+    /// ([`crate::credits`]).
+    #[serde(rename = "credits.low")]
+    CreditsLow {
+        /// The balance, in minor units.
+        balance: i64,
+        /// Its currency.
+        currency: String,
+    },
+    /// A monthly bill of postpaid usage was issued ([`crate::bills`]).
+    #[serde(rename = "bill.issued")]
+    BillIssued {
+        /// The bill's number.
+        number: String,
+        /// What it comes to, in minor units.
+        amount: i64,
+        /// Its currency.
+        currency: String,
+        /// When it is due.
+        due_at: i64,
+    },
+    /// A bill was not paid by its due date: the account's metered services fell to their free
+    /// tier.
+    #[serde(rename = "bill.overdue")]
+    BillOverdue {
+        /// The bill's number.
+        number: String,
+        /// What it comes to, in minor units.
+        amount: i64,
+        /// Its currency.
+        currency: String,
+    },
 }
 
 impl Event {
@@ -133,6 +165,9 @@ impl Event {
             Self::DeviceRemoved { .. } => "device.removed",
             Self::AccountDeleting => "account.deleting",
             Self::AccountDeleted => "account.deleted",
+            Self::CreditsLow { .. } => "credits.low",
+            Self::BillIssued { .. } => "bill.issued",
+            Self::BillOverdue { .. } => "bill.overdue",
         }
     }
 

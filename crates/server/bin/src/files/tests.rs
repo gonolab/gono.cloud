@@ -109,6 +109,7 @@ async fn fixture_with(files: bool) -> Fixture {
         products: Arc::new(gono_server_core::products::testing()),
         pages: None,
         billing_retention_years: 10,
+        metering: None,
         licences: None,
     };
     Fixture {

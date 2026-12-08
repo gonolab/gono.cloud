@@ -2,10 +2,15 @@
 
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
-use gono_server_core::{db::Pool, locks::LockStore, sealing::Key};
+use gono_server_core::{
+    db::Pool,
+    locks::LockStore,
+    metering::{Counters, Meter},
+    sealing::Key,
+};
 use gono_server_dav::ScopedFs;
 
 /// The settings of `[s3]` the API needs.
@@ -39,6 +44,8 @@ struct Inner {
     settings: S3Settings,
     /// Multipart uploads being completed: their parts must not change meanwhile.
     completing: Mutex<HashSet<String>>,
+    /// Where requests and the bytes of objects read are counted, once metering is on.
+    counters: OnceLock<Counters>,
 }
 
 /// Marks a multipart upload as being completed until it is dropped.
@@ -83,7 +90,21 @@ impl S3State {
                 sealing,
                 settings,
                 completing: Mutex::new(HashSet::new()),
+                counters: OnceLock::new(),
             }),
+        }
+    }
+
+    /// Counts requests and the bytes of objects read in `counters`, as the metered usage of
+    /// the buckets' owners ([`gono_server_core::metering`]). Once; later calls change nothing.
+    pub fn meter_with(&self, counters: Counters) {
+        let _ = self.inner.counters.set(counters);
+    }
+
+    /// Adds `amount` to `user_id`'s `meter`, when metering is on.
+    pub(crate) fn count(&self, user_id: i64, meter: Meter, amount: u64) {
+        if let Some(counters) = self.inner.counters.get() {
+            counters.add(user_id, meter, amount);
         }
     }
 

@@ -130,6 +130,9 @@ pub enum Refusal {
     NoSeats,
     /// The coupon does not apply.
     Coupon(coupons::Refusal),
+    /// Credits are bought by an account in its own currency (D32): the account's credits are
+    /// in another one.
+    Currency,
 }
 
 impl Refusal {
@@ -143,6 +146,7 @@ impl Refusal {
             Self::NothingToUpgrade => "nothing_to_upgrade",
             Self::NoSeats => "no_seats",
             Self::Coupon(refusal) => refusal.as_str(),
+            Self::Currency => "other_currency",
         }
     }
 }
@@ -393,8 +397,25 @@ pub(crate) async fn quote_in(
     if ask.kind == Kind::Upgrade && user_id.is_none() {
         return Ok(Err(Refusal::SignIn));
     }
-    let offer = sale.offer_price(&plan.id, ask.currency, now);
+    if plan.credits {
+        // Credits are bought one at a time by an account, in its currency, at no kept price.
+        let Some(user_id) = user_id else {
+            return Ok(Err(Refusal::SignIn));
+        };
+        if ask.kind != Kind::Plan {
+            return Ok(Err(Refusal::NotSold));
+        }
+        if let Some(account) = crate::credits::get_in(conn, user_id).await?
+            && account.currency != ask.currency
+        {
+            return Ok(Err(Refusal::Currency));
+        }
+    }
+    let offer = sale
+        .offer_price(&plan.id, ask.currency, now)
+        .filter(|_| !plan.credits);
     let kept = match (ask.kind, user_id) {
+        _ if plan.credits => None,
         (Kind::Plan | Kind::Upgrade, Some(user_id)) => {
             sqlx::query_scalar(
                 "SELECT amount FROM price_locks \

@@ -15,7 +15,7 @@ use std::{
 use anyhow::anyhow;
 use bytes::Bytes;
 use futures_util::{Sink, Stream};
-use gono_server_core::config::RelayConfig;
+use gono_server_core::{config::RelayConfig, metering::Slot};
 use iroh_relay::{
     protos::streams::StreamError,
     server::{
@@ -122,17 +122,32 @@ pub(crate) struct Throttled<S> {
     /// Whether this connection was held back yet, for `conns_rx_ratelimited_total`.
     held_back: bool,
     metrics: Arc<Metrics>,
+    /// Counts the bytes of the frames read, as the account's metered usage.
+    meter: Option<Slot>,
 }
 
 impl<S> Throttled<S> {
-    /// Reads `inner` at the rate of `bucket`, or as fast as it comes without one.
-    pub(crate) fn new(inner: S, bucket: Option<Bucket>, metrics: Arc<Metrics>) -> Self {
+    /// Reads `inner` at the rate of `bucket`, or as fast as it comes without one, counting the
+    /// bytes read in `meter`.
+    pub(crate) fn new(
+        inner: S,
+        bucket: Option<Bucket>,
+        metrics: Arc<Metrics>,
+        meter: Option<Slot>,
+    ) -> Self {
         Self {
             inner,
             bucket,
             refilled: None,
             held_back: false,
             metrics,
+            meter,
+        }
+    }
+
+    fn count(&self, item: &Option<Result<Bytes, StreamError>>) {
+        if let (Some(meter), Some(Ok(frame))) = (&self.meter, item) {
+            meter.add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
         }
     }
 
@@ -157,7 +172,9 @@ where
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = &mut *self;
         if this.bucket.is_none() {
-            return Pin::new(&mut this.inner).poll_next(cx);
+            let item = ready!(Pin::new(&mut this.inner).poll_next(cx));
+            this.count(&item);
+            return Poll::Ready(item);
         }
         if let Some(refilled) = &mut this.refilled {
             ready!(refilled.as_mut().poll(cx));
@@ -172,6 +189,7 @@ where
             this.record_held_back(bytes);
             this.refilled = Some(Box::pin(tokio::time::sleep_until(refilled_at)));
         }
+        this.count(&item);
         Poll::Ready(item)
     }
 }
@@ -252,7 +270,7 @@ mod tests {
         // 10 000 bytes per second in bursts of 2 000: 20 frames of 500 bytes are 10 000 bytes,
         // of which the burst takes 2 000 at once, so the rest takes 0.8 s.
         let bucket = Rate::new(10_000, 2_000, "test").unwrap().bucket().unwrap();
-        let mut throttled = Throttled::new(frames(20, 500), Some(bucket), metrics.clone());
+        let mut throttled = Throttled::new(frames(20, 500), Some(bucket), metrics.clone(), None);
         let start = Instant::now();
         let mut read = 0;
         while let Some(frame) = throttled.next().await {
@@ -269,7 +287,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_bucket_frames_pass_at_once() {
         let metrics = Arc::new(Metrics::default());
-        let mut throttled = Throttled::new(frames(1_000, 1_000), None, metrics.clone());
+        let mut throttled = Throttled::new(frames(1_000, 1_000), None, metrics.clone(), None);
         let start = Instant::now();
         let mut read = 0;
         while let Some(frame) = throttled.next().await {

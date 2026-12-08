@@ -1,0 +1,66 @@
+{%- extends "account/frame.html" -%}
+{%- block content %}
+<div class="stack">
+  <section class="panel" aria-labelledby="balance-title">
+    <div class="panel-head"><div><h2 id="balance-title">{{ chrome.t.billing_balance }}</h2></div>{% if let Some(top_up) = top_up %}<a class="btn sm primary" href="{{ top_up }}">{{ chrome.t.billing_top_up }}</a>{% endif %}</div>
+    <div class="panel-body">
+      {%- if let Some(balance) = balance %}
+      {%- if let Some(limited) = balance.limited %}
+      <div class="flash bad" role="alert">{{ limited }}</div>
+      {%- else if balance.low %}
+      <div class="flash warn" role="status">{{ chrome.t.billing_low }}</div>
+      {%- endif %}
+      <dl class="facts">
+        <dt>{{ chrome.t.billing_mode }}</dt><dd>{{ balance.mode }}{% if let Some(cap) = balance.cap %}<div class="muted small">{{ cap }}</div>{% endif %}</dd>
+        <dt>{{ chrome.t.billing_credits }}</dt><dd><b>{{ balance.balance }}</b></dd>
+        <dt>{{ chrome.t.billing_currency }}</dt><dd class="mono">{{ balance.currency }}</dd>
+      </dl>
+      {%- else %}
+      <p class="muted">{{ chrome.t.billing_none }}</p>
+      {%- endif %}
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="usage-title">
+    <div class="panel-head"><div><h2 id="usage-title">{{ chrome.t.billing_usage }} <span class="mono muted">{{ month }}</span></h2><p class="muted small">{{ chrome.t.billing_usage_note }}</p></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.billing_meter }}</th><th>{{ chrome.t.billing_used }}</th><th>{{ chrome.t.billing_charged }}</th><th>{{ chrome.t.billing_price }}</th></tr></thead>
+      <tbody>
+      {%- for row in usage %}
+        <tr><td>{{ row.meter }}</td><td class="num">{{ row.used }}</td><td class="num">{{ row.charged }}</td><td>{{ row.price }}{% if !row.included.is_empty() %}<div class="muted small">{{ row.included }}</div>{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  {%- if !bills.is_empty() %}
+  <section class="panel" aria-labelledby="bills-title">
+    <div class="panel-head"><div><h2 id="bills-title">{{ chrome.t.billing_bills }}</h2></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.bill_number }}</th><th>{{ chrome.t.bill_month }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
+      <tbody>
+      {%- for bill in bills %}
+        <tr><td><a class="mono" href="{{ bill.href }}">{{ bill.number }}</a></td><td class="mono">{{ bill.month }}</td><td class="num">{{ bill.amount }}</td><td>{% if bill.unpaid %}<span class="badge warn">{{ bill.state }}</span><div class="muted small">{{ bill.due }}</div>{% else %}<span class="badge off">{{ bill.state }}</span>{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  {%- endif %}
+  <section class="panel" aria-labelledby="ledger-title">
+    <div class="panel-head"><div><h2 id="ledger-title">{{ chrome.t.billing_ledger }}</h2></div></div>
+    {%- if entries.is_empty() %}
+    <div class="empty">{{ chrome.t.billing_ledger_none }}</div>
+    {%- else %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.order_when }}</th><th>{{ chrome.t.billing_entry }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.billing_credits }}</th></tr></thead>
+      <tbody>
+      {%- for entry in entries %}
+        <tr><td><time datetime="{{ entry.when_iso }}">{{ entry.when }}</time></td><td>{% if let Some(order) = entry.order %}<a href="{{ order }}">{{ entry.kind }}</a>{% else %}{{ entry.kind }}{% endif %}{% if !entry.note.is_empty() %}<div class="muted small">{{ entry.note }}</div>{% endif %}</td><td class="num">{% if entry.negative %}<span class="muted">{{ entry.amount }}</span>{% else %}{{ entry.amount }}{% endif %}</td><td class="num">{{ entry.balance }}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    {%- if let Some(older) = older %}
+    <div class="panel-body sep"><a class="btn sm ghost" href="{{ older }}">{{ chrome.t.billing_older }}</a></div>
+    {%- endif %}
+    {%- endif %}
+  </section>
+</div>
+{%- endblock %}

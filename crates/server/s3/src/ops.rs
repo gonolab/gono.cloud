@@ -31,6 +31,7 @@ use gono_server_core::{
     audit::{self, Actor, Record},
     db,
     meta::{ListEntry, ObjectMeta, ObjectQuery},
+    metering::Meter,
     s3::{self, Anonymous, Bucket, BucketName},
 };
 use gono_server_dav::{Identity, Mount, ObjectError, WriteCondition, locks, metadata::Entry};
@@ -1859,6 +1860,9 @@ impl S3 for GonoS3 {
                         .await
                         .map_err(error::io)?;
                 }
+                // The bytes sent are metered usage of the bucket's owner.
+                self.state
+                    .count(auth.bucket()?.owner_id, Meter::DownloadBytes, length);
                 file_body(file, length)
             }
             None => dto::StreamingBlob::from(Bytes::new()),

@@ -176,7 +176,10 @@ pub async fn download(
     let Ok(inner) = inner.body(Body::empty()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    state.dav.handle(identity, inner).await.map(Body::new)
+    let user_id = identity.user_id;
+    let response = state.dav.handle(identity, inner).await.map(Body::new);
+    crate::metered::count_response(&state, user_id, request.method(), &response);
+    response
 }
 
 fn unavailable(err: &gono_server_core::Error) -> Response {

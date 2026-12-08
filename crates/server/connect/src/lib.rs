@@ -44,6 +44,7 @@ use gono_server_core::{
     db::{self, Pool},
     devices::{self, Device, EndpointId, NewDevice, Registration},
     login_flows::{self, DeviceCompletion, DevicePoll},
+    metering::{Counters, Meter, Slot},
     products::Products,
 };
 use gono_server_relay::{Admission, RelayStatus, Tier};
@@ -667,9 +668,11 @@ pub struct Directory {
     products: Arc<Products>,
     /// Held while the directory is read, so that an older read never replaces a newer one.
     refreshing: tokio::sync::Mutex<()>,
-    /// The admitted devices with their tier: full with the relay service, limited with direct
-    /// connections alone.
-    admitted: RwLock<HashMap<EndpointId, Tier>>,
+    /// The admitted devices with their tier (full with the relay service, limited with direct
+    /// connections alone) and their account.
+    admitted: RwLock<HashMap<EndpointId, (Tier, i64)>>,
+    /// Where the bytes relayed at the full rate are counted, once metering is on.
+    counters: OnceLock<Counters>,
     /// Tombstones, with their accounts, so that a revoked key that tries the relay is recorded.
     revoked: RwLock<HashMap<EndpointId, i64>>,
     /// When a refused tombstone was last recorded.
@@ -684,6 +687,7 @@ impl Directory {
             products,
             refreshing: tokio::sync::Mutex::new(()),
             admitted: RwLock::new(HashMap::new()),
+            counters: OnceLock::new(),
             revoked: RwLock::new(HashMap::new()),
             recorded: Mutex::new(HashMap::new()),
         }
@@ -692,11 +696,14 @@ impl Directory {
     /// Reads the admitted keys and the tombstones from the database.
     pub async fn refresh(&self) -> gono_server_core::Result<()> {
         let _serialized = self.refreshing.lock().await;
-        let admitted: HashMap<EndpointId, Tier> =
+        let admitted: HashMap<EndpointId, (Tier, i64)> =
             devices::admissible(&self.pool, &self.products, self.require_two_factor)
                 .await?
                 .into_iter()
-                .map(|(key, relay)| (key, if relay { Tier::Full } else { Tier::Limited }))
+                .map(|(key, relay, user_id)| {
+                    let tier = if relay { Tier::Full } else { Tier::Limited };
+                    (key, (tier, user_id))
+                })
                 .collect();
         let revoked: HashMap<EndpointId, i64> = devices::revoked_keys(&self.pool)
             .await?
@@ -715,7 +722,13 @@ impl Directory {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)
-            .copied()
+            .map(|(tier, _)| *tier)
+    }
+
+    /// Counts the bytes devices relay at the full rate in `counters`, as their accounts'
+    /// metered usage ([`gono_server_core::metering`]). Once; later calls change nothing.
+    pub fn meter_with(&self, counters: Counters) {
+        let _ = self.counters.set(counters);
     }
 }
 
@@ -724,6 +737,17 @@ impl Admission for Directory {
     /// connections alone at the limited rate, enough to set up a direct connection.
     fn tier(&self, device: &iroh_base::EndpointId) -> Option<Tier> {
         self.tier_of(&EndpointId(*device.as_bytes()))
+    }
+
+    fn meter(&self, device: &iroh_base::EndpointId) -> Option<Slot> {
+        let counters = self.counters.get()?;
+        let (_, user_id) = self
+            .admitted
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&EndpointId(*device.as_bytes()))
+            .copied()?;
+        Some(counters.slot(user_id, Meter::RelayBytes))
     }
 
     fn count(&self) -> usize {

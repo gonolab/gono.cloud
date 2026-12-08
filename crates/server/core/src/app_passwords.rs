@@ -365,9 +365,12 @@ pub async fn device(pool: &Pool, id: i64, now: i64) -> Result<Option<Device>> {
 }
 
 /// The columns of [`DeviceRow`].
-const DEVICE_QUERY: &str = "SELECT a.id, a.user_id, a.expires_at, a.last_used_at, u.username, \
-     u.display_name, u.enabled, u.service_files, u.service_webdav, u.service_s3, \
-     u.service_direct, u.service_relay FROM app_passwords a JOIN users u ON u.id = a.user_id";
+const DEVICE_QUERY: &str = concat!(
+    "SELECT a.id, a.user_id, a.expires_at, a.last_used_at, u.username, u.display_name, \
+     u.enabled, ",
+    crate::services::open_user_columns!(),
+    " FROM app_passwords a JOIN users u ON u.id = a.user_id"
+);
 
 /// The device of `row` with its scopes, unless the account is disabled or the app password
 /// expired at `now`.

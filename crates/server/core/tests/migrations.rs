@@ -81,6 +81,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         35,
         "0d69e0b53fdcbadb89e7c9d83a00f287a39ac816229f4f57a595b59749c1c999d7bbd7358e8284cb4ab4dba0e7b5e540",
     ),
+    (
+        45,
+        "38b609dafd7d2a0f48b89a8766606af0a84d8bcdf6f3df8d78e9d0468fe6da50f606bd9dd85ff2e8fc32dca3a1ee0faf",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -142,6 +146,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         35,
         "59c3d13e9ecec33f86e2163c9e3fadadf1dfa2098f34c9da614607fda6ae3c31baa84bf2fbd7fe0d3cc7f72d73f05d44",
     ),
+    (
+        45,
+        "933a31d5fe0ffdbb413f4ae1cbc972a5ffe17fe28e7ae5228942d2b457bbce19ae974cc8fb9cb0a468b7e5afc8dfb603",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -149,11 +157,14 @@ const TABLES: &[&str] = &[
     "app_password_scopes",
     "app_passwords",
     "audit_log",
+    "billing_accounts",
+    "bills",
     "change_log",
     "code_batches",
     "codes",
     "coupon_uses",
     "coupons",
+    "credit_entries",
     "dead_props",
     "device_approvals",
     "device_events",
@@ -197,6 +208,8 @@ const TABLES: &[&str] = &[
     "trials_used",
     "two_factor",
     "upload_sessions",
+    "usage_charges",
+    "usage_counters",
     "users",
     "web_sessions",
     "wechat_bind_tickets",

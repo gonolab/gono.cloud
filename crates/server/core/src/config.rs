@@ -148,14 +148,19 @@ impl Default for QuotaConfig {
 pub struct BillingConfig {
     /// How many years the orders, refunds and coupon uses of a deleted account are kept,
     /// anonymized, after their last change (1 to 30; 10 by default, as accounting records are
-    /// kept in China).
+    /// kept in China). Credit ledgers, usage charges and bills too.
     pub retention_years: u32,
+    /// How many days after it is issued a monthly bill of postpaid metered usage is due
+    /// ([`crate::bills`]): unpaid then, the account's metered services fall to their free tier
+    /// (1 to 90; 7 by default).
+    pub due_days: u32,
 }
 
 impl Default for BillingConfig {
     fn default() -> Self {
         Self {
             retention_years: 10,
+            due_days: 7,
         }
     }
 }
@@ -1608,6 +1613,9 @@ impl Config {
                 "billing.retention_years",
                 "must be 1 to 30 years".to_owned(),
             );
+        }
+        if !(1..=90).contains(&self.billing.due_days) {
+            reject("billing.due_days", "must be 1 to 90 days".to_owned());
         }
 
         // [quota]

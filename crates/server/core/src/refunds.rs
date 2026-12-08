@@ -14,6 +14,10 @@
 //! - **Shrink** (plans and upgrades): the grant keeps the part of its time that what is left
 //!   paid for, in proportion, rounded down to whole seconds.
 //!
+//! A refund of a top-up of credits ([`crate::credits`]) takes back the credits it bought: all
+//! of them in full, or in proportion with Shrink; the balance may go below zero when they were
+//! spent. A full refund of a bill's payment ([`crate::bills`]) reopens the bill.
+//!
 //! A refund is at most what the order's payment has left after its refunds; refunds stay with
 //! their order, anonymized with it when the account is deleted.
 
@@ -23,7 +27,7 @@ use sqlx::{AnyConnection, FromRow};
 
 use crate::{
     audit::{self, Actor, Record},
-    codes,
+    bills, codes, credits,
     db::{self, Pool, Tx},
     entitlements::{self, Grant},
     error::Result,
@@ -285,6 +289,9 @@ pub(crate) async fn refund_in(
         },
         Effect::Shrink => shrink_in(tx, products, &order, refunded + new.amount, now).await?,
     };
+    if account.is_some() {
+        metered_in(tx, products, &order, new.effect, refunded + new.amount, now).await?;
+    }
     if new.effect == Effect::Full {
         sqlx::query("UPDATE orders SET status = 'refunded', updated_at = ? WHERE id = ?")
             .bind(now)
@@ -361,6 +368,40 @@ pub(crate) async fn refund_in(
         .await?;
     }
     Ok(Ok(refund))
+}
+
+/// Takes back the credits a top-up `order` bought, or reopens the bill it paid, for refunds
+/// of `refunded` in all, the last with `effect`.
+async fn metered_in(
+    tx: &mut Tx,
+    products: &Products,
+    order: &Order,
+    effect: Effect,
+    refunded: i64,
+    now: i64,
+) -> Result<()> {
+    if bills::pays_bill(order) {
+        if effect == Effect::Full {
+            bills::refunded_in(tx, order, now).await?;
+        }
+        return Ok(());
+    }
+    let credits = order.kind == Kind::Plan
+        && products
+            .plan(&order.product, &order.plan)
+            .is_some_and(|(_, plan)| plan.credits);
+    let bought = match effect {
+        _ if !credits => return Ok(()),
+        Effect::Keep => return Ok(()),
+        Effect::Full => order.list_amount,
+        Effect::Shrink => {
+            let share = i128::from(order.list_amount) * i128::from(refunded)
+                / i128::from(order.amount.max(1));
+            i64::try_from(share.min(i128::from(order.list_amount))).unwrap_or(0)
+        }
+    };
+    credits::take_back_in(tx, order.user_id, order.id, bought, now).await?;
+    Ok(())
 }
 
 /// The grants of order `order_id`.

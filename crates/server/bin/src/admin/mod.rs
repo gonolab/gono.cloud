@@ -48,6 +48,7 @@
 //!   transaction), and an admin cannot disable, demote or delete the account they are signed in
 //!   with.
 
+mod billing;
 mod codes;
 mod entitlements;
 mod pages;
@@ -302,6 +303,18 @@ pub fn routes(prefix: &str) -> Router<AppState> {
         .route(&format!("{p}/users/{{name}}/enable"), post(enable))
         .route(&format!("{p}/users/{{name}}/services"), post(set_services))
         .route(&format!("{p}/users/{{name}}/quota"), post(quota::set))
+        .route(
+            &format!("{p}/users/{{name}}/billing/currency"),
+            post(billing::set_currency),
+        )
+        .route(
+            &format!("{p}/users/{{name}}/billing/adjust"),
+            post(billing::adjust),
+        )
+        .route(
+            &format!("{p}/users/{{name}}/billing/postpaid"),
+            post(billing::set_postpaid),
+        )
         .route(&format!("{p}/users/{{name}}/disable"), post(disable))
         .route(&format!("{p}/users/{{name}}/promote"), post(promote))
         .route(&format!("{p}/users/{{name}}/demote"), post(demote))
@@ -1465,6 +1478,10 @@ async fn user_page_response(
         Ok(panel) => panel,
         Err(err) => return internal_error(&session.chrome, &err),
     };
+    let billing = match billing::panel(state, t, &admin.url("/orders"), user.id, now).await {
+        Ok(panel) => panel,
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
     let app_passwords = passwords
         .into_iter()
         .map(|password| AppPasswordRow {
@@ -1559,6 +1576,7 @@ async fn user_page_response(
         s3,
         products,
         quota,
+        billing,
     };
     web::render(status, &page)
 }
@@ -1820,6 +1838,7 @@ async fn user_page(
         Some("enabled") => Some(t.a_notice_enabled.to_owned()),
         Some("services") => Some(t.a_notice_services.to_owned()),
         Some("quota") => Some(t.a_notice_quota.to_owned()),
+        Some("billing") => Some(t.a_notice_billing.to_owned()),
         Some("disabled") => Some(t.a_notice_disabled.to_owned()),
         Some("promoted") => Some(fill(t.a_notice_promoted, &[name])),
         Some("demoted") => Some(fill(t.a_notice_demoted, &[name])),
@@ -2313,7 +2332,7 @@ async fn delete_confirmation(
         review
             .blockers
             .iter()
-            .map(crate::files::account::orders::blocker_line)
+            .map(|blocker| crate::files::account::orders::blocker_line(t, blocker))
             .chain(review.endings.iter().map(|ending| {
                 crate::files::account::orders::ending_line(state, t, t.lang(), ending)
             }))

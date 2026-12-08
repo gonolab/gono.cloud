@@ -391,6 +391,28 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         plugins: Arc::clone(&plugins),
     }
     .spawn();
+    // Metered usage, when a product prices it (`crate::metered`): the relay, S3 and the HTTP
+    // server count; the task writes the counts and charges them.
+    let metering = products.metered().map(|product| {
+        tracing::info!(product = %product.slug, "metered usage priced");
+        crate::metered::Metering {
+            db: pool.clone(),
+            products: Arc::clone(&products),
+            counters: gono_server_core::metering::Counters::default(),
+            due_days: config.billing.due_days,
+            mailer: mailer.as_ref().map(|(_, mailer)| mailer.clone()),
+            base_url: config.server.base_url.clone(),
+        }
+    });
+    if let Some(metering) = &metering {
+        if let Some(connect) = &connect {
+            connect.directory().meter_with(metering.counters.clone());
+        }
+        if let Some((state, _)) = &s3 {
+            state.meter_with(metering.counters.clone());
+        }
+    }
+    let metering_task = metering.clone().map(crate::metered::Metering::spawn);
     let auth = Arc::new(Authenticator::new(
         pool.clone(),
         Arc::new(RateLimiter::new()),
@@ -489,6 +511,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         products,
         pages: config.pages.dir.clone().map(Arc::new),
         billing_retention_years: config.billing.retention_years,
+        metering: metering.as_ref().map(|metering| metering.counters.clone()),
         licences,
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));
@@ -557,6 +580,13 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     janitor.abort();
     payments_task.abort();
     delivery.abort();
+    // What was counted since the last minute is written before the server stops.
+    if let Some(task) = metering_task {
+        task.abort();
+    }
+    if let Some(metering) = &metering {
+        metering.flush(db::unix_now()).await;
+    }
     plugins_task.abort();
     pool.close().await;
     tracing::info!("stopped");

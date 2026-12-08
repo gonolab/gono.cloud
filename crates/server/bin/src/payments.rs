@@ -41,6 +41,7 @@ use axum::{
 use gono_server_core::{
     Error,
     audit::{self, Actor, Record},
+    bills,
     db::{self, Pool},
     orders::{self, Fulfilment, Kind, NewOrder, Order, Status},
     payment_refunds::{
@@ -443,6 +444,18 @@ impl Engine {
                 return Ok(Err(CheckoutError::Plugin(refusal)));
             }
         };
+        self.start(order, purchase).await
+    }
+
+    /// Starts paying pending `order`, placed a moment ago for `purchase` (its `ask` is not
+    /// read): fulfils it at once when it costs nothing, else starts the payment at the chosen
+    /// channel and closes the order when that fails.
+    async fn start(
+        &self,
+        order: Order,
+        purchase: &Purchase<'_>,
+    ) -> Result<Result<Checkout, CheckoutError>, Error> {
+        let now = db::unix_now();
         if order.amount == 0 {
             let reference = format!("free:{}", order.number);
             return match orders::fulfil(
@@ -512,6 +525,44 @@ impl Engine {
         // Nothing to pay at the channel: a payment that turns up anyway reopens it.
         orders::close(&self.db, order.id, db::unix_now()).await?;
         Ok(Err(failure))
+    }
+
+    /// Places the order that pays bill `number` of `purchase.user_id` and starts paying it
+    /// through `purchase.pay`, as [`Engine::checkout`] does for a plan ([`bills::order`]); the
+    /// purchase's `ask` names the metered product and the bill's currency.
+    pub async fn pay_bill(
+        &self,
+        number: &str,
+        purchase: &Purchase<'_>,
+    ) -> Result<Result<Checkout, CheckoutError>, Error> {
+        let Pay::Channel { channel, method } = purchase.pay else {
+            return Ok(Err(CheckoutError::NoMethod));
+        };
+        let Some(sale) = self.products.metered().and_then(|p| p.sale.as_ref()) else {
+            return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotOnSale)));
+        };
+        let offered = self
+            .offers(sale, purchase.ask.currency, purchase.client, purchase.lang)
+            .await
+            .into_iter()
+            .any(|offer| offer.channel == channel && offer.method.id == method);
+        if !offered {
+            return Ok(Err(CheckoutError::NoMethod));
+        }
+        let order = match bills::order(
+            &self.db,
+            &self.products,
+            purchase.user_id,
+            number,
+            channel,
+            db::unix_now(),
+        )
+        .await?
+        {
+            Ok(order) => order,
+            Err(_) => return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotSold))),
+        };
+        self.start(order, purchase).await
     }
 
     /// Starts paying pending `order` again with the method it started with: the channel's
@@ -1233,10 +1284,14 @@ pub fn describe_item(
     let name = products
         .find(product)
         .map_or(product, |found| found.name(lang == Lang::Zh));
-    let plan = products.plan(product, plan).map_or_else(
-        || plan.to_owned(),
-        |(_, plan)| crate::files::account::products::plan_name(t, lang, plan),
-    );
+    let plan = match products.plan(product, plan) {
+        Some((_, plan)) => crate::files::account::products::plan_name(t, lang, plan),
+        // The order of a bill of metered usage names the bill.
+        None if kind == Kind::Plan && plan.starts_with(bills::NUMBER_PREFIX) => {
+            fill(t.order_kind_bill, &[plan])
+        }
+        None => plan.to_owned(),
+    };
     let count = quantity.to_string();
     let item = match kind {
         Kind::Plan => plan,

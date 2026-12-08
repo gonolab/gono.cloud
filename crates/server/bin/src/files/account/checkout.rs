@@ -256,7 +256,7 @@ pub(super) fn go(state: &AppState, visitor: &Visitor, order: &Order, url: String
 }
 
 /// What a failed checkout says.
-fn checkout_error(t: &Text, err: &CheckoutError) -> String {
+pub(super) fn checkout_error(t: &Text, err: &CheckoutError) -> String {
     match err {
         CheckoutError::Refused(refusal) => refusal_text(t, *refusal).to_owned(),
         CheckoutError::Plugin(refusal) => refusal.message.clone(),
@@ -283,6 +283,7 @@ pub(crate) fn refusal_text(t: &Text, refusal: quotes::Refusal) -> &'static str {
             t.buy_coupon_used
         }
         quotes::Refusal::Coupon(_) => t.buy_coupon_not_for,
+        quotes::Refusal::Currency => t.pay_err_currency,
     }
 }
 
@@ -348,6 +349,7 @@ async fn render(
     // A plan runs from the end of the time it queues behind; an upgrade and seats say.
     let until = match quote.kind {
         Kind::Plan => match on_sale.product.plan(&quote.plan) {
+            Some(plan) if plan.credits => None,
             Some(plan) => {
                 match entitlements::start_for(
                     &state.db,
@@ -368,6 +370,19 @@ async fn render(
     };
     page.facts = facts(state, t, lang, &quote);
     page.disclosures = disclosures(t, lang, &quote, until, page.terms_url.is_some(), now);
+    if on_sale
+        .product
+        .plan(&quote.plan)
+        .is_some_and(|plan| plan.credits && quote.kind == Kind::Plan)
+    {
+        page.disclosures.insert(
+            1,
+            fill(
+                t.pay_credits,
+                &[&money(quote.list, &quote.currency), &quote.currency],
+            ),
+        );
+    }
     page.payable = true;
     if quote.amount == 0 {
         page.free = true;
@@ -397,7 +412,7 @@ async fn render(
 }
 
 /// The ways to pay, the first chosen.
-fn choices(offers: &[Offer]) -> Vec<Choice> {
+pub(super) fn choices(offers: &[Offer]) -> Vec<Choice> {
     offers
         .iter()
         .enumerate()

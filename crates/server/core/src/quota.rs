@@ -23,7 +23,8 @@
 //!   `[quota] grace_days` from then, with notices when it starts, after 30 and 90 days, then
 //!   monthly, and 30, 7 and 1 days before it ends ([`notice_days`]). So does an account that
 //!   stores files while the file services a tier gave it lapsed (D18; `over_reason` =
-//!   `service`): its whole store is then over. Getting back under the quota (renewing,
+//!   `service`), or while metered usage keeps it at its free tier ([`crate::credits`]): its
+//!   whole store is then over. Getting back under the quota (renewing,
 //!   upgrading, deleting files) ends the grace period.
 //! - **Cleanup** ([`plan_cleanup`]): after the grace period, `gono-cloud quota cleanup` lists
 //!   and, when told to, deletes unfinished uploads and then the least recently modified files
@@ -733,7 +734,8 @@ pub async fn review(quotas: &Quotas, now: i64, max: usize) -> Result<Reviewed> {
         let ids: Vec<i64> = rows.iter().map(|row| row.user_id).collect();
         let mut uploads = upload_bytes_of(pool, &ids).await?;
         let mut tiers = running_tiers(pool, &ids, now).await?;
-        let closed = closed_services(quotas, &ids, &tiers, now).await?;
+        let mut closed = closed_services(quotas, &ids, &tiers, now).await?;
+        closed.extend(crate::credits::limited_among(pool, &ids).await?);
         for row in rows {
             let facts = Facts {
                 uploads: uploads.remove(&row.user_id).unwrap_or(0),

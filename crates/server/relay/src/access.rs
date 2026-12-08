@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::anyhow;
+use gono_server_core::metering::Slot;
 use iroh_base::EndpointId;
 use iroh_relay::server::{Access, AccessControl, ClientRequest, ConnectionId};
 
@@ -38,6 +39,14 @@ pub trait Admission: Debug + Send + Sync + 'static {
     /// Called when `device` was refused, by this and by the static list.
     fn refused(&self, device: &EndpointId) {
         let _ = device;
+    }
+
+    /// Where the bytes `device` relays at the full rate are counted, as its account's metered
+    /// usage ([`gono_server_core::metering`]); `None`: they are not. Called once per connection
+    /// admitted at [`Tier::Full`].
+    fn meter(&self, device: &EndpointId) -> Option<Slot> {
+        let _ = device;
+        None
     }
 }
 
@@ -167,6 +176,15 @@ impl Allowlist {
         self.admission
             .as_ref()
             .and_then(|admission| admission.tier(device))
+    }
+
+    /// Where the bytes of a connection of `device` admitted at `tier` are counted: those the
+    /// admission admitted at the full rate, not the devices of the static list.
+    pub(crate) fn meter(&self, device: &EndpointId, tier: Tier) -> Option<Slot> {
+        if tier != Tier::Full || self.allowed.contains(device) {
+            return None;
+        }
+        self.admission.as_ref()?.meter(device)
     }
 
     /// Decides whether the connection of `request` is admitted, and at which tier.

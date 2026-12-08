@@ -27,7 +27,9 @@
 //! - audit records older than 180 days ([`audit::RETENTION_SECS`]), the device event log
 //!   older than 45 days ([`devices::EVENT_RETENTION_SECS`]), and the orders of deleted
 //!   accounts, with their refunds and coupon uses, `[billing] retention_years` after their last
-//!   change ([`orders::purge`]).
+//!   change ([`orders::purge`]), their credit ledgers, usage charges and bills too
+//!   ([`credits::purge`]); usage counters charged more than 400 days ago
+//!   ([`metering::purge`]).
 //!
 //! It also reminds accounts by mail that their subscription to a product on sale ends within
 //! [`sales::REMIND_SECS`] ([`sales::due_reminders`]), when mail and licences are on
@@ -59,8 +61,8 @@ use std::{sync::Arc, time::Duration};
 
 use gono_server_core::{
     audit::{self, Actor},
-    db, devices, direct_downloads, email, events, identities, leases, login_flows, orders,
-    plugin_store,
+    credits, db, devices, direct_downloads, email, events, identities, leases, login_flows,
+    metering, orders, plugin_store,
     products::Products,
     quota::{self, Quotas},
     sales, sign_in_codes,
@@ -326,6 +328,18 @@ impl Janitor {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "removed the orders of deleted accounts"),
             Err(err) => tracing::warn!(error = %err, "cannot clean up orders"),
+        }
+        match credits::purge(&self.db, self.billing_retention_years, now).await {
+            Ok(0) => {}
+            Ok(removed) => {
+                tracing::info!(removed, "removed the credit ledgers of deleted accounts");
+            }
+            Err(err) => tracing::warn!(error = %err, "cannot clean up credit ledgers"),
+        }
+        match metering::purge(&self.db, now).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::debug!(removed, "removed old usage counters"),
+            Err(err) => tracing::warn!(error = %err, "cannot clean up usage counters"),
         }
     }
 

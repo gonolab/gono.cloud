@@ -17,6 +17,7 @@
 //! | `GET /gono/v1/wechat/products/<product>/prices`, `.../quote`, `POST .../trial` | Prices, one quote, the free trial ([`commerce`]). |
 //! | `GET /gono/v1/wechat/orders`, `GET /gono/v1/wechat/orders/<id>` | The account's orders ([`commerce`]). |
 //! | `GET /gono/v1/wechat/account/deletion` | What deleting the account would end, and what stops it ([`commerce`]). |
+//! | `GET /gono/v1/wechat/billing`, `GET /gono/v1/wechat/bills/<number>`, `POST .../pay` | Credits, usage, bills and the ledger of metered usage, and paying a bill ([`billing`]). |
 //! | `POST /gono/v1/wechat/codes/redeem` | Redeems an activation code for the session's account, with the session alone ([`crate::codes`]). |
 //! | `POST /gono/v1/wechat/unbind` | Unbinds the WeChat from the account (every session of it ends), with a fresh code; never its last way in. |
 //! | `POST /gono/v1/wechat/signup` | With `[wechat] allow_signup`: creates an account (no service, no password, a generated username) for the WeChat of a signup token, and opens a session. |
@@ -86,6 +87,7 @@
 
 pub mod api;
 pub mod app_login;
+pub mod billing;
 pub mod commerce;
 pub mod messages;
 pub mod sign_in;
@@ -662,6 +664,18 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
             .route(
                 &format!("{API_PATH}/orders/{{id}}/cancel"),
                 post(commerce::cancel_order).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/billing"),
+                get(billing::page).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/bills/{{number}}"),
+                get(billing::bill).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/bills/{{number}}/pay"),
+                post(billing::pay).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/account/deletion"),

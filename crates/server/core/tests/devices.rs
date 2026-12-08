@@ -122,9 +122,9 @@ fn account_ids(accounts: Vec<(i64, bool)>) -> Vec<i64> {
 }
 
 /// The keys of an `admissible` answer, all of accounts with every service (relay included).
-fn admitted_keys(admitted: Vec<(EndpointId, bool)>) -> Vec<EndpointId> {
-    assert!(admitted.iter().all(|(_, relay)| *relay));
-    admitted.into_iter().map(|(key, _)| key).collect()
+fn admitted_keys(admitted: Vec<(EndpointId, bool, i64)>) -> Vec<EndpointId> {
+    assert!(admitted.iter().all(|(_, relay, _)| *relay));
+    admitted.into_iter().map(|(key, _, _)| key).collect()
 }
 
 #[tokio::test]

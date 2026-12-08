@@ -652,7 +652,7 @@ pub async fn lookup(pool: &Pool, app_id: &str, token: &str, now: i64) -> Result<
          FROM mp_sessions s JOIN external_identities i ON i.id = s.identity_id \
          JOIN users u ON u.id = i.user_id \
          WHERE s.token_hash = ? AND i.provider = 'wechat' AND i.realm = ?",
-        crate::services::USER_COLUMNS,
+        crate::services::OPEN_USER_COLUMNS,
         account_columns("u")
     );
     let row: Option<SessionRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))

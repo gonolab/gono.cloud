@@ -84,6 +84,9 @@ pub(crate) fn plan_name(t: &Text, lang: Lang, plan: &Plan) -> String {
     if let Some(name) = plan.configured_name(lang == Lang::Zh) {
         return name.to_owned();
     }
+    if plan.credits {
+        return t.plan_credits.to_owned();
+    }
     match plan.length() {
         Length::Months(1) => t.plan_month.to_owned(),
         Length::Months(3) => t.plan_quarter.to_owned(),

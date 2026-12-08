@@ -394,6 +394,104 @@ pub fn quota_cleaned(
     })
 }
 
+/// The link to the billing page, where an account sees its credits and bills.
+fn billing_link(base_url: &Url) -> String {
+    format!(
+        "{}/account/billing",
+        base_url.as_str().trim_end_matches('/')
+    )
+}
+
+/// The notice that `username`'s prepaid credits ran low, or that its metered services fell to
+/// their free tier ([`gono_server_core::credits`]); `balance` and `cap` as people read them.
+pub fn credits_notice(
+    base_url: &Url,
+    username: &str,
+    notice: &gono_server_core::credits::Notice,
+    balance: &str,
+    cap: &str,
+) -> Composed {
+    use gono_server_core::credits::{Limit, Notice};
+
+    let origin = origin(base_url);
+    let link = billing_link(base_url);
+    bilingual(|lang| {
+        let t = lang.t();
+        match notice {
+            Notice::Low => (
+                t.mail_credits_low_subject.to_owned(),
+                fill(
+                    t.mail_credits_low_text,
+                    &[username, &origin, balance, &link],
+                ),
+            ),
+            Notice::Limited(limit) => {
+                let why = match limit {
+                    Limit::Credits => fill(t.mail_limited_credits, &[balance]),
+                    Limit::Cap => fill(t.mail_limited_cap, &[cap]),
+                    Limit::Overdue => t.mail_limited_overdue.to_owned(),
+                };
+                (
+                    t.mail_limited_subject.to_owned(),
+                    fill(t.mail_limited_text, &[username, &origin, &why, &link]),
+                )
+            }
+        }
+    })
+}
+
+/// A notice of `bill` of `username` ([`gono_server_core::bills`]): issued, due soon or
+/// overdue; its amount as people read it, times in `utc_offset`.
+pub fn bill_notice(
+    base_url: &Url,
+    username: &str,
+    bill: &gono_server_core::bills::Bill,
+    notice: gono_server_core::bills::Notice,
+    amount: &str,
+    utc_offset: i64,
+) -> Composed {
+    use gono_server_core::bills::Notice;
+
+    let origin = origin(base_url);
+    let link = billing_link(base_url);
+    bilingual(|lang| {
+        let t = lang.t();
+        let zoned = |at: i64| crate::files::view::zoned(lang, at, utc_offset);
+        let due = zoned(bill.due_at.unwrap_or(bill.period_end));
+        match notice {
+            Notice::Issued => (
+                fill(t.mail_bill_issued_subject, &[&bill.number, amount]),
+                fill(
+                    t.mail_bill_issued_text,
+                    &[
+                        username,
+                        &origin,
+                        amount,
+                        &zoned(bill.period_start),
+                        &zoned(bill.period_end),
+                        &due,
+                        &link,
+                    ],
+                ),
+            ),
+            Notice::Due => (
+                fill(t.mail_bill_due_subject, &[&bill.number]),
+                fill(
+                    t.mail_bill_due_text,
+                    &[username, &origin, &bill.number, amount, &due, &link],
+                ),
+            ),
+            Notice::Overdue => (
+                fill(t.mail_bill_overdue_subject, &[&bill.number]),
+                fill(
+                    t.mail_bill_overdue_text,
+                    &[username, &origin, &bill.number, amount, &due, &link],
+                ),
+            ),
+        }
+    })
+}
+
 /// Sends `message` to `to` on a task of its own, so that the request does not wait for the mail
 /// server (and its time does not depend on whether a message was sent at all). Failures are
 /// logged with `what`.

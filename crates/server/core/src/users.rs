@@ -394,7 +394,8 @@ async fn keep_an_admin(tx: &mut db::Tx, username: &Username) -> Result<()> {
 /// devices is retired: it is never given to another account (protocol 9.1). Its audit records
 /// stay until their retention ends ([`audit::RETENTION_SECS`]); `account.deleted`, by `actor`,
 /// records the username they belonged to. Its orders, refunds and coupon uses stay for the
-/// books, anonymized ([`crate::orders::anonymize_in`]): a random number replaces the account in
+/// books, anonymized ([`crate::orders::anonymize_in`]), with its credit ledger, usage charges
+/// and bills; credits left are forfeited: a random number replaces the account in
 /// them. The last enabled admin cannot be deleted.
 pub async fn delete(
     pool: &Pool,
@@ -430,6 +431,9 @@ pub async fn delete(
         .bind(user.id)
         .execute(&mut *tx)
         .await?;
+    // Credits left are forfeited (D19), and the usage of open bills is not billed.
+    crate::credits::forfeit_in(&mut tx, user.id, db::unix_now()).await?;
+    crate::bills::void_open_in(&mut tx, user.id, db::unix_now()).await?;
     crate::orders::anonymize_in(&mut tx, user.id).await?;
     events::queue_all_in(&mut tx, user.id, &Event::AccountDeleted, db::unix_now()).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")
@@ -550,6 +554,16 @@ pub async fn set_enabled(pool: &Pool, username: &Username, enabled: bool) -> Res
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// The username and email address of account `user_id`, for a message to it.
+pub async fn addressee(pool: &Pool, user_id: i64) -> Result<Option<(String, Option<String>)>> {
+    let row: Option<(Text, Option<Text>)> =
+        sqlx::query_as("SELECT username, email FROM users WHERE id = ?")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(username, email)| (username.0, email.map(|email| email.0))))
 }
 
 /// Whether the account `user_id` has an email address.

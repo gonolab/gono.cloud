@@ -107,6 +107,12 @@ pub fn ending_json(ending: &Ending) -> Value {
             json!({ "product": product, "count": count })
         }
         Ending::Records { orders, years } => json!({ "orders": orders, "years": years }),
+        Ending::Credits { balance, currency } => {
+            json!({ "amount": balance, "currency": currency })
+        }
+        Ending::UnbilledUsage { amount, currency } => {
+            json!({ "amount": amount, "currency": currency })
+        }
         _ => json!({}),
     };
     value["kind"] = ending.as_str().into();
@@ -470,7 +476,7 @@ struct OrderRequest {
 }
 
 /// The parameters a channel returned for `wx.requestPayment`, as JSON.
-fn payment_json(action: &Action) -> Value {
+pub(super) fn payment_json(action: &Action) -> Value {
     match action {
         Action::ClientCall(params) => serde_json::from_str(params).unwrap_or(Value::Null),
         Action::Qr(_) | Action::Redirect(_) => Value::Null,
@@ -478,7 +484,7 @@ fn payment_json(action: &Action) -> Value {
 }
 
 /// What a failed checkout answers.
-fn checkout_error(err: &CheckoutError) -> Response {
+pub(super) fn checkout_error(err: &CheckoutError) -> Response {
     match err {
         CheckoutError::Refused(refusal) => error(StatusCode::CONFLICT, refusal.as_str()),
         CheckoutError::Plugin(refusal) => json(
@@ -500,7 +506,10 @@ fn checkout_error(err: &CheckoutError) -> Response {
 }
 
 /// The openid of the session's WeChat identity, which pays.
-async fn openid(state: &AppState, identity_id: i64) -> Result<Option<String>, Box<Response>> {
+pub(super) async fn openid(
+    state: &AppState,
+    identity_id: i64,
+) -> Result<Option<String>, Box<Response>> {
     identities::subject(&state.db, identity_id)
         .await
         .map_err(|err| Box::new(database(&err, "read the identity of a session")))
@@ -685,9 +694,11 @@ pub async fn cancel_order(
     }
 }
 
-/// `GET /gono/v1/wechat/account/deletion`: `{blockers: [...], endings: [...]}`, what deleting
-/// the account would end (each with its `kind`: `subscription`, `kept_prices`,
-/// `unredeemed_codes`, `records`) and what stops it.
+/// `GET /gono/v1/wechat/account/deletion`: `{blockers: [...], blocking: [...], endings:
+/// [...]}`, what deleting the account would end (each with its `kind`: `subscription`,
+/// `kept_prices`, `unredeemed_codes`, `records`, `credits`, `unbilled_usage`) and what stops
+/// it: `blockers` the codes, `blocking` each with its details (`unpaid_bill`: `number`,
+/// `amount`, `currency`).
 pub async fn deletion_review(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -715,6 +726,7 @@ pub async fn deletion_review(
             StatusCode::OK,
             &json!({
                 "blockers": review.blockers.iter().map(|blocker| blocker.as_str()).collect::<Vec<_>>(),
+                "blocking": review.blockers.iter().map(super::billing::blocker_json).collect::<Vec<_>>(),
                 "endings": review.endings.iter().map(ending_json).collect::<Vec<_>>(),
             }),
         ),

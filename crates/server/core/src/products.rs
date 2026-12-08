@@ -31,6 +31,7 @@ use crate::{
     coupons::CouponConfig,
     entitlements::{self, DEFAULT_SEATS, MAX_SEATS},
     hooks::{HookSlot, Hooks},
+    metering::{Meter, MeterConfig},
     plugin_config::{self, PluginRef},
     sales::Sale,
     services::Service,
@@ -176,6 +177,11 @@ pub struct Plan {
     /// The plan a trial with a mandate converts to at its end. Kept for trials.
     #[serde(default)]
     pub converts_to: Option<String>,
+    /// A top-up of prepaid credits ([`crate::credits`]) instead of time: its list price in a
+    /// currency is what a paid order adds to the account's balance. Only a product with meters
+    /// has one; it gives neither months nor days and is never granted.
+    #[serde(default)]
+    pub credits: bool,
 }
 
 fn default_tier() -> String {
@@ -183,8 +189,8 @@ fn default_tier() -> String {
 }
 
 impl Plan {
-    /// How long a grant of it runs. A plan that gives neither months nor days (which
-    /// [`Products::validate`] refuses) runs no time.
+    /// How long a grant of it runs. A plan that gives neither months nor days (a credits plan;
+    /// [`Products::validate`] refuses any other) runs no time.
     pub fn length(&self) -> Length {
         match (self.months, self.days) {
             (Some(months), _) => Length::Months(months),
@@ -266,6 +272,10 @@ pub struct Product {
     /// `[products.<slug>.coupons.<id>]`: coupons buyers type at checkout, by ID.
     #[serde(default, deserialize_with = "keyed")]
     pub coupons: Vec<CouponConfig>,
+    /// `[products.<slug>.meters.<meter>]`: the price of each meter of metered usage
+    /// ([`crate::metering`]), by meter. At most one product of a server has meters.
+    #[serde(default, deserialize_with = "keyed")]
+    pub meters: Vec<MeterConfig>,
 }
 
 /// A plugin's settings: a TOML table, handed to the plugin as JSON.
@@ -317,6 +327,18 @@ impl Product {
         self.tier(tier)
             .and_then(|tier| tier.seats)
             .unwrap_or(self.seats)
+    }
+
+    /// The price of meter `meter`, if the product meters it.
+    pub fn meter(&self, meter: Meter) -> Option<&MeterConfig> {
+        self.meters
+            .iter()
+            .find(|config| config.id == meter.as_str())
+    }
+
+    /// Its plans that top up credits, in its order.
+    pub fn credits_plans(&self) -> impl Iterator<Item = &Plan> {
+        self.plans.iter().filter(|plan| plan.credits)
     }
 
     /// The features licence tokens of tier `tier` carry: none for a tier it does not have.
@@ -378,6 +400,12 @@ impl Keyed for Tier {
 }
 
 impl Keyed for Plan {
+    fn set_id(&mut self, id: String) {
+        self.id = id;
+    }
+}
+
+impl Keyed for MeterConfig {
     fn set_id(&mut self, id: String) {
         self.id = id;
     }
@@ -476,6 +504,11 @@ impl Products {
         )
     }
 
+    /// The product whose meters price metered usage ([`crate::metering`]), if one has any.
+    pub fn metered(&self) -> Option<&Product> {
+        self.list.iter().find(|product| !product.meters.is_empty())
+    }
+
     /// The licence-only products, by slug.
     pub fn licence_only(&self) -> impl Iterator<Item = &Product> {
         self.list.iter().filter(|product| product.is_licence_only())
@@ -521,6 +554,22 @@ impl Products {
             validate_product(product, licences, &mut |message| {
                 reject("products", message);
             });
+        }
+        let metered: Vec<&str> = self
+            .list
+            .iter()
+            .filter(|product| !product.meters.is_empty())
+            .map(|product| product.slug.as_str())
+            .collect();
+        if metered.len() > 1 {
+            reject(
+                "products",
+                format!(
+                    "meters: only one product may meter usage, which every account's usage is \
+                     priced by; {} do",
+                    metered.join(", ")
+                ),
+            );
         }
     }
 
@@ -713,7 +762,20 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
                 "{table}: a plan ID is 1 to 32 lower-case letters, digits and '-'"
             ));
         }
+        if plan.credits {
+            if plan.months.is_some() || plan.days.is_some() || plan.trial {
+                fail(format!(
+                    "{table}: a credits plan gives credits, not months, days or a trial"
+                ));
+            }
+            if product.meters.is_empty() {
+                fail(format!(
+                    "{table}: credits pay for metered usage; the product has no meters"
+                ));
+            }
+        }
         match (plan.months, plan.days) {
+            _ if plan.credits => {}
             (Some(_), Some(_)) | (None, None) => {
                 fail(format!("{table}: give months or days, one of them"));
             }
@@ -749,7 +811,7 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
                 None => fail(format!(
                     "{table}: converts_to names no plan of the product: {target:?}"
                 )),
-                Some(target) if target.trial => {
+                Some(target) if target.trial || target.credits => {
                     fail(format!(
                         "{table}: converts_to must name a plan that is no trial"
                     ));
@@ -765,6 +827,7 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
         fail(format!("{table}: coupons need a sale"));
     }
     crate::coupons::validate(product, fail);
+    crate::metering::validate(product, fail);
 }
 
 /// A size written `"200 GB"`, in bytes: a whole number and a unit, `B`, `kB`, `MB`, `GB`, `TB`

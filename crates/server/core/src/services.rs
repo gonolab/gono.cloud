@@ -140,6 +140,54 @@ pub const COLUMNS: &str =
 pub const USER_COLUMNS: &str =
     "u.service_files, u.service_webdav, u.service_s3, u.service_direct, u.service_relay";
 
+/// SQL, for a query that joins `users` as `u`: whether metered usage keeps the account at its
+/// free tier ([`crate::credits`]): its file services are closed and the relay serves its
+/// devices at the limited rate, whatever its switches say.
+macro_rules! metered_limited {
+    () => {
+        "EXISTS (SELECT 1 FROM billing_accounts lb WHERE lb.user_id = u.id \
+         AND lb.limited_since IS NOT NULL)"
+    };
+}
+pub(crate) use metered_limited;
+
+/// SQL, for a query that joins `users` as `u`: the services the account may use now, named as
+/// [`USER_COLUMNS`]: its switches, less the file services and the full-rate relay while metered
+/// usage keeps it at its free tier ([`metered_limited!`]). Requests check these; the admin UI
+/// shows and changes the switches themselves.
+macro_rules! open_user_columns {
+    () => {
+        concat!(
+            "(u.service_files = 1 AND NOT ",
+            crate::services::metered_limited!(),
+            ") AS service_files, (u.service_webdav = 1 AND NOT ",
+            crate::services::metered_limited!(),
+            ") AS service_webdav, (u.service_s3 = 1 AND NOT ",
+            crate::services::metered_limited!(),
+            ") AS service_s3, u.service_direct, (u.service_relay = 1 AND NOT ",
+            crate::services::metered_limited!(),
+            ") AS service_relay"
+        )
+    };
+}
+pub(crate) use open_user_columns;
+
+/// [`open_user_columns!`] as a constant.
+pub const OPEN_USER_COLUMNS: &str = open_user_columns!();
+
+/// SQL, for a query that joins `users` as `u`: whether the account's devices relay at the full
+/// rate now: it has the relay service and metered usage does not keep it at its free tier.
+macro_rules! full_relay {
+    () => {
+        concat!(
+            "(u.service_relay = 1 AND NOT ",
+            crate::services::metered_limited!(),
+            ")"
+        )
+    };
+}
+pub(crate) use full_relay;
+
 impl Services {
     /// No service: the state of every new account.
     pub const NONE: Self = Self {

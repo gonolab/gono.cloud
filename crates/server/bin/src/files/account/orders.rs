@@ -505,12 +505,26 @@ pub(crate) fn ending_line(state: &AppState, t: &Text, lang: Lang, ending: &Endin
         Ending::Records { orders, years } => {
             fill(t.ending_records, &[&orders.to_string(), &years.to_string()])
         }
+        Ending::Credits { balance, currency } => {
+            fill(t.ending_credits, &[&money(*balance, currency)])
+        }
+        Ending::UnbilledUsage { amount, currency } => {
+            fill(t.ending_unbilled_usage, &[&money(*amount, currency)])
+        }
         _ => String::new(),
     }
 }
 
-/// What refuses the account's own deletion, in words: its code until the blockers later
-/// features add have words of their own here.
-pub(crate) fn blocker_line(blocker: &Blocker) -> String {
-    blocker.as_str().to_owned()
+/// What refuses the account's own deletion, in words; its code for blockers later features
+/// add until they have words of their own here.
+pub(crate) fn blocker_line(t: &Text, blocker: &Blocker) -> String {
+    match blocker {
+        Blocker::UnpaidBill {
+            number,
+            amount,
+            currency,
+        } => fill(t.blocker_unpaid_bill, &[number, &money(*amount, currency)]),
+        #[allow(unreachable_patterns)]
+        other => other.as_str().to_owned(),
+    }
 }
