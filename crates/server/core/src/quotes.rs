@@ -13,8 +13,8 @@
 //!   counts for what was paid for it, in proportion to the time left ([`credit`]); other time
 //!   (free, or paid in another currency) turns into time of the new tier at the ratio of the
 //!   two tiers' prices per second, never more than one to one. The buyer pays the price less
-//!   the credit, never below 0; credit beyond the price buys more time of the new plan
-//!   ([`upgrade_secs`]).
+//!   the credit, never below 0; credit beyond the price buys more time of the new plan at its
+//!   list price, never at an offer's or a coupon's ([`upgrade_secs`]).
 //! - **Add-on seats** cost their price per seat and month (`sale.seat_prices`), to the day:
 //!   from now until the current tier ends, and the seats held before are lengthened to the
 //!   same end ([`seats_price`]).
@@ -339,15 +339,20 @@ pub fn credit(
 }
 
 /// The seconds an upgrade's money buys: the plan's `plan_secs` in proportion to what the
-/// money and the credit pay of `price`; credit beyond the price buys more. A price of 0 (a
-/// coupon of 100%) gives the plan and the credit's worth at the list price.
+/// money and the credit pay of `price` (the plan, when they pay all of it), and what they pay
+/// beyond the price buys more at the `list` price, never at an offer's or a coupon's. A price
+/// of 0 (a coupon of 100%) gives the plan and the credit's worth at the list price.
 pub fn upgrade_secs(plan_secs: i64, list: i64, price: i64, amount: i64, credit: i64) -> i64 {
     let plan_secs = i128::from(plan_secs.max(0));
-    let secs = if price > 0 {
-        plan_secs * i128::from(amount + credit) / i128::from(price)
+    let paid = i128::from(amount.max(0)) + i128::from(credit.max(0));
+    let price = i128::from(price.max(0));
+    let plan = if price > 0 {
+        plan_secs * paid.min(price) / price
     } else {
-        plan_secs + plan_secs * i128::from(credit) / i128::from(list.max(1))
+        plan_secs
     };
+    let beyond = (paid - price).max(0);
+    let secs = plan + plan_secs * beyond / i128::from(list.max(1));
     i64::try_from(secs).unwrap_or(i64::MAX)
 }
 
@@ -875,6 +880,10 @@ mod tests {
         assert_eq!(upgrade_secs(1000, 3000, 3000, 0, 4500), 1500);
         // A coupon of 100%: the plan, and the credit at the list price.
         assert_eq!(upgrade_secs(1000, 3000, 0, 0, 1500), 1500);
+        // A coupon of 50%: credit up to the price covers the plan, the rest buys time at the
+        // list price, not at the coupon's.
+        assert_eq!(upgrade_secs(1000, 3000, 1500, 0, 4500), 2000);
+        assert_eq!(upgrade_secs(1000, 3000, 1500, 500, 1000), 1000);
     }
 
     #[test]

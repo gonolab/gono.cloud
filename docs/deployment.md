@@ -1627,9 +1627,11 @@ sudo systemctl restart gono-cloud
   moves the rest after it; a lower tier starts when the higher one ends (a downgrade at the end
   of the period). The purchase page also offers each plan of a higher tier as an **upgrade**:
   what is left of the time paid for, in the same currency, is worth what it cost per day and
-  is taken off the price ("credit"); time that cost nothing (codes, admin grants, trials) or
-  was paid in another currency moves to the new tier, shortened by the ratio of the tiers'
-  prices. Tokens end when the tier does, so devices take the next tier's at once.
+  is taken off the price ("credit"); credit beyond the price buys more time of the new plan,
+  at its list price even when an offer or a coupon lowered the price. Time that cost nothing
+  (codes, admin grants, trials) or was paid in another currency moves to the new tier,
+  shortened by the ratio of the tiers' prices. Tokens end when the tier does, so devices take
+  the next tier's at once.
 - **Add-on seats.** `seat_prices` per currency and tier puts seats on sale on top of the
   tier's, per seat and month, prorated to the day until the current tier ends; they end then
   (or are extended by buying more), and devices may hold that many more licences. An account
