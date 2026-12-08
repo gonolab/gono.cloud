@@ -381,7 +381,7 @@ are the reference; this section is the map.
 | `http` | both | HTTPS requests to `http_hosts`. |
 | `crypto` | both | SHA-256, HMAC-SHA256, keyed digests, signatures, AES-256-GCM and certificate chains, with keys of the configuration by name. |
 | `store` | both | A key-value store of the plugin's own, in the server's database. |
-| `accounts` | product | An account's name, language, age and whether it has an email address. |
+| `accounts` | product | An account's name, language, age, whether it has an email address and the organization it holds; what it stores, its quota and grace period (`get-storage`). |
 | `commerce` | product | The product's own entitlements and orders; `grant`, `set-seats` and `revoke` with `allow_grant`. |
 | `wechat` | payment | The mini program's access token and HMAC with a user's session key, with `wechat = true`. |
 
@@ -467,6 +467,7 @@ that "exports" a hook has it in this sense.
 | `redeem-foreign` | for text that is no code of the engine | not accepted |
 | `on-event` | for each event of the product, at least once, in order per account | nothing |
 | `handle` | `/products/<slug>/x/<path>` and `/gono/v1/products/<slug>/x/<path>` | `404` |
+| `top-up-bonus` | before a paid order of a credits plan adds its credits | no bonus |
 
 Pages are blocks the server renders in the site's layout and style (Markdown, buttons, forms,
 QR codes, notices, tables, prices, polling), so a plugin never writes HTML and never sees
@@ -492,8 +493,9 @@ what asked it: the order is not placed, the grant or the token is refused for no
 caller sees an error; nothing is half done.
 
 **`may-buy`** is asked before an order is placed (at checkout, through the payment channels)
-and before a free trial starts, after the engine's own checks: the purchase carries the plan,
-the channel, the price the order would have (`0` and no channel for a trial) and the client. A
+and before a free trial starts, after the engine's own checks: the purchase carries the plan and
+its tier, the channel, the price the order would have (`0` and no channel for a trial), the
+client, and the `organization` (id and name) when the buyer is an organization's holder. A
 refusal stops it, and the buyer reads its `message` as it is: on the purchase page, or as
 `{"error": "refused", "reason": <code>, "message": ...}` from the mini program's API. Write
 the message in the account's language (`accounts.get`).
@@ -529,14 +531,39 @@ operator's opt-in to the codes it accepts; `allow_grant` is for grants nobody as
 `commerce`. A plugin keeps the codes it accepted in `store` (`store.add`) so that each is used
 once. A refusal is shown as `code_refused` (`account-api.md`).
 
+**`top-up-bonus`** is asked before a paid order of a credits plan (template T5) adds its credits,
+outside the order's transaction: the top-up carries the account, the plan, the order, the credits
+bought (the plan's list price) and what the buyer paid, in the order's currency. The engine adds
+the bonus's `amount` with the credits in the same ledger entry, so the balance, its low notice
+(a fifth of the last top-up) and the account's ledger see one top-up; it takes 0 up to the
+credits bought, and the `note` (at most 200 characters without control characters) is kept with
+the entry for the account and admins to read. A bonus is recorded in the audit log
+(`credits.bonus`, actor `plugin`). It is part of the balance like the rest: spent on usage,
+forfeited when the account is deleted (D19), and taken back by a refund of the top-up with the
+credits it came with, in proportion for a refund of part of the price (D20). A top-up in
+another currency than the account's adds nothing (an admin sees it), so it gets no bonus either.
+
 **`commerce`** reads the product's entitlements and orders (newest first; `number` is the order's
-number that the buyer and the payment channel see, `G` and digits and letters). With
+number that the buyer and the payment channel see, `G` and digits and letters). An entitlement
+gives the plan and tier that run now, the end of all the time paid, whether the period that runs
+is a trial, the seats, and the tier that follows when another one does (`next-tier`, with
+`tier-until`, when the current one gives way, such as a smaller tier bought to run after a larger
+one). Of a perpetual licence (`perpetual`) it gives the end of the update period
+(`updates-until`): the end of the last time of the licence's tier or a higher one, which time of
+a lower tier (a subscription beside the licence) never lengthens. With
 `allow_grant`, `grant` grants a plan as an admin would, `set-seats` sets the base seats of an
 entitlement (1 to 50; devices that hold a seat keep it) and `revoke` takes back what a paid order
 granted, as a full refund without money does. Each is recorded in the account's audit log with the
 actor `plugin`, and `adjust-grant` is asked for `grant` too. **`accounts`** gives an account's
-name, age, whether it has an email address and its language: `zh` for accounts made in the mini
-program, `en` otherwise (the server keeps no language per account).
+name, age, whether it has an email address, its language (`zh` for accounts made in the mini
+program, `en` otherwise: the server keeps no language per account) and, for an organization's
+holder, the organization's id and name. `get-storage` gives what the account stores in files
+and open uploads (bytes), its quota (none: unlimited) and where it comes from (an admin's,
+a tier of a product, the default, unlimited), whether it is read-only, and its grace period:
+why it runs (`quota`, `service`, `unfunded`), since when and until when (`docs/deployment.md`,
+"Quotas"). Quotas and grace periods are the account's, across products, and the engine sends
+their notices itself, so no event tells of them: a plugin reads them when it needs them, in
+`may-buy`, on its pages or on an entitlement's events.
 
 ### Endpoints
 
@@ -617,8 +644,8 @@ event keeps the ids it handled (`store.add` with an expiry of a few weeks).
 **Organizations** (`docs/deployment.md`, "Organizations"; template T6). What an organization buys
 belongs to an account of its own, its holder, so the hooks and events of its orders and grants
 (`may-buy`, `adjust-grant`, `order-paid`, `entitlement-granted`, ...) carry the holder's account:
-`accounts.get` names it `org-<id>-...`, and `commerce` lists its entitlements and orders like any
-account's. A member with a seat holds tokens as itself, so `licence-claims` is asked with the
+`accounts.get` names it `org-<id>-...` with its `organization`, a purchase names the
+organization too, and `commerce` lists its entitlements and orders like any account's. A member with a seat holds tokens as itself, so `licence-claims` is asked with the
 member's own account; the organization's entitlement is the holder's.
 
 Members and seats are told with the member's account, not the holder's. `member-joined` and
@@ -657,11 +684,11 @@ repository as T1's is (`crates/server/plugins/tests/templates/`).
 
 | Template | Hooks | What the sample plugin adds |
 | --- | --- | --- |
-| T2 | `adjust-grant` | More months of updates for a holder that renews while its updates run, and for licences, renewals and upgrades paid during a launch. |
+| T2 | `adjust-grant` | More months of updates for a holder that renews its licence's tier while its updates run (by the entitlement's tier and `updates-until`), and for licences, renewals and upgrades paid during a launch. |
 | T3 | `may-buy` | No membership bought or tried without a verified email address, since the notices of a lapse and of the files' cleanup go by mail. |
-| T4 | `may-buy` | A smaller plan than the one running only in the last days of its time, with the plans' sizes in its settings. |
+| T4 | `may-buy` | A smaller tier than the one running only in the last days of that tier's time (`tier-until`), with the tiers' sizes in its settings. |
 | T5 | `on-event` | Signed alerts of `credits-low`, `bill-issued` and `bill-overdue` for the operator, with a line of text for a team chat. |
-| T6 | `on-event`, `licence-claims` | The organization's id and name in the tokens of members with a seat, from a roster of seats it keeps in `store`; a signed directory of members and seats for the app's own server. |
+| T6 | `may-buy`, `on-event`, `licence-claims` | Organizations only, when set (`purchase.organization`); the organization's id and name in the tokens of members with a seat, from a roster of seats it keeps in `store`; a signed directory of members and seats for the app's own server. |
 
 A plugin of a product with meters hears `credits-low`, `bill-issued` and `bill-overdue` of its
 own credits and bills; an organization's grants and events carry its holder's account, its
@@ -673,12 +700,11 @@ licence. An upgrade of a licence to a higher tier is an order of kind `upgrade` 
 plan, priced by the difference of the two plans' list prices: `may-buy` sees that amount, and
 `adjust-grant` may change the new licence's update period as for any purchase.
 
-What the hooks do not see, so the samples work around it: `may-buy` gets a plan, not its tier
-(T4 keeps sizes by plan); `commerce.get-entitlement` gives the plan that runs now and the end of
-all the time paid, not whether a perpetual licence is held or when its updates end (T2 compares
-plans, so a holder in a trial of a higher tier is not taken for renewing); no import or event
-tells of an account's storage or quota; and a top-up of credits is no grant, so no hook changes
-it.
+What the hooks do not see, so the samples work around it: the configuration's tier ranks and
+quotas (T4 keeps the tiers' sizes in its settings), and the tier of a perpetual licence while
+time of a higher tier runs, when the entitlement names that tier (T2 does not take a holder in a
+trial of a higher tier for renewing). A top-up of credits is no grant, so `adjust-grant` never
+sees it; `top-up-bonus` may add to it.
 
 ## Imports and limits
 
@@ -729,7 +755,7 @@ missing, for work done once.
   mandates;
 - `product::Product` and `export_product!`, with the defaults of the table above, and helpers
   for answers: `page`, `json`, `markdown`, `notice`. The macro exports every hook and `hooks`,
-  which lists the hooks of `hooks: [...]` (by the names of `Product`'s functions), or all seven
+  which lists the hooks of `hooks: [...]` (by the names of `Product`'s functions), or all eight
   for `export_product!(Plugin)`;
 - `payment::{json_answer, notified, header}` for notifications;
 - `settings::<T>()` (the settings into a `serde` type), `now()`, and the log macros `debug!`,

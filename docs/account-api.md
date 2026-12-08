@@ -605,7 +605,8 @@ one a payment channel of the sale charges, else the first of the configuration.
   amounts; each product with meters has its own (`docs/deployment.md`, "Automatic payment of
   bills").
 - **The product's plugin** (`docs/plugins.md`) may refuse a purchase or a trial with a reason
-  the buyer reads (`may-buy`), and change the time and seats of every grant (`adjust-grant`).
+  the buyer reads (`may-buy`), change the time and seats of every grant (`adjust-grant`), and
+  add bonus credits to a top-up (`top-up-bonus`), shown with the top-up in the ledger.
 - **Refunds.** An admin refunds a paid order, in the admin UI or with the command line. An
   order paid through a payment channel is refunded through it first, under a refund number of
   the server's (`R` and digits and letters), and the refund is recorded when the channel

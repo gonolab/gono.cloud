@@ -414,12 +414,14 @@ compatible within a major version: released clients keep working with newer serv
   product the organization holds; template T1 posts them to its webhook.
 - **Sample plugins of templates T2 to T6** (`templates/*/plugin`, `docs/plugins.md`,
   "Templates"), optional, built and tested with the repository as T1's is: T2 adds months of
-  updates for renewing on time and during a launch (`adjust-grant`); T3 asks for an email
-  address before a membership is bought or tried (`may-buy`); T4 sells a smaller storage plan
-  only in the last days of a larger one (`may-buy`); T5 posts signed alerts of low credits and of
-  bills for the operator (`on-event`); T6 names the organization in the tokens of members with a
-  seat (`licence-claims`, from the seat events) and posts a signed directory of members and seats
-  for the app's server (`on-event`). Each README says what its template does without it.
+  updates for renewing a licence's tier while its update time runs and during a launch
+  (`adjust-grant`); T3 asks for an email address before a membership is bought or tried
+  (`may-buy`); T4 sells a smaller storage tier only in the last days of a larger one's time
+  (`may-buy`, with the tiers' sizes in its settings); T5 posts signed alerts of low credits and of
+  bills for the operator (`on-event`); T6 may sell to organizations only (`may-buy`,
+  `organizations_only`), names the organization in the tokens of members with a seat
+  (`licence-claims`, from the seat events) and posts a signed directory of members and seats for
+  the app's server (`on-event`). Each README says what its template does without it.
 - Migration 55: `organizations`, `organization_members`, `organization_invitations` and
   `organization_seats`.
 - Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
@@ -464,6 +466,16 @@ compatible within a major version: released clients keep working with newer serv
   the upgrade moves it back to the plan and price before. Audited as `mandate.plan_changed`.
 - Migration 86: `payment_mandates.upgrade_order_id`, `plan_before` and `price_before`.
 - Mails about an organization's auto-renewal link to the Organization tab.
+- **Product plugins learn more** (`gono:commerce@1.0.0`, `docs/plugins.md`): a purchase names
+  its plan's tier and, for an organization's holder, the organization (id and name), and so does
+  `accounts.get`; `accounts.get-storage` tells what an account stores, its quota and where it
+  comes from, whether it is read-only and its grace period; an entitlement tells the tier that
+  follows the current one and when (`next-tier`, `tier-until`), a trial, a perpetual licence
+  and its update time (`updates-until`). The example product shows them.
+- Plugin hook **`top-up-bonus`**: the plugin of a product with meters may add credits to a paid
+  top-up, up to the credits bought, in the top-up's ledger entry with its note; audited as
+  `credits.bonus`. A refund of the top-up takes the bonus back with the credits, in proportion
+  for part of the price.
 
 ### Changed
 
