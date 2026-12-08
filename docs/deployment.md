@@ -472,12 +472,14 @@ quota = "200 GB"   # while a plan of this tier runs
   [wechat-miniprogram.md](wechat-miniprogram.md)).
 - **Grace periods.** Every ten minutes the server looks at what accounts store. An account over
   its quota starts a grace period of `grace_days`; so does one that stores files while the file
-  services a plan gave it lapsed, or those its metered usage gave it while paid for ("Metered
-  usage"), and no admin switched one on. It is told by mail (`[smtp]`)
+  services a plan gave it lapsed, those an organization's seat gave it ended
+  ([Organizations](#organizations)), or those its metered usage gave it while paid for
+  ("Metered usage"), and no admin switched one on. It is told by mail (`[smtp]`)
   when the grace period starts, after 30 and 90 days, then every 30 days, and 30, 7 and 1 days
   before it ends; a notice missed while mail was off is not sent late, only the latest due one.
   The account page and the mini program show the grace period without mail. It ends when the
-  account fits again, by a renewal, a larger plan, a top-up or deleting files.
+  account fits again, by a renewal, a larger plan, a seat given again, a top-up or deleting
+  files.
 - **Nothing is deleted on its own.** After a grace period ended, `gono quota cleanup` lists, for
   every such account, what is beyond its quota: its unfinished uploads, then its files, least
   recently modified first, until it fits (all of them when its file services lapsed). Only
@@ -627,7 +629,7 @@ When several instances of the server run against one MySQL database, each period
 on one of them at a time: the cleanup pass (`cleanup`), renewal reminders (`reminders`), the
 grace periods of quotas (`quota`), the ends of entitlements (`entitlement-ends`), the delivery
 of plugin events (`events`), the payment checks (`payments`), auto-renewal charges
-(`mandates`), the service grants (`service-grants`), the charges of metered usage
+(`mandates`), the service grants and ends of seats (`service-grants`), the charges of metered usage
 (`metering`) and the mini program's messages (`wechat-messages`) each take a lease in the
 database for their interval, and an instance that stops loses its leases when they run out
 (within about ten minutes). The admin UI's
@@ -1489,6 +1491,26 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   once, and the seat goes back to the organization. When an organization has fewer seats than
   it assigned (add-on seats ended, a tier with fewer seats), the latest assignments are taken
   back within a minute; a lapsed entitlement keeps its assignments for when it is renewed.
+- **Seat history.** The server keeps who held which seat of which organization and product,
+  of which tier, from when to when, and why it ended: taken back, left, removed, reduced (fewer
+  seats), lapsed (the organization's entitlement ended; the seat stays assigned, and a renewal
+  opens a new period) or dissolved. The rows stay when the organization is dissolved, with the
+  name it had, and go with the member's account. The payer sees the organization's history on
+  the Organization tab, every account its own seats there (also of organizations it left), an
+  admin the organization's on its page; `gono-cloud org show Acme` prints the latest and
+  `gono-cloud org history alice` all of an account's, and the mini program's `GET organization`
+  has them ([wechat-miniprogram.md](wechat-miniprogram.md)). Product plugins hear
+  `member-joined`, `member-left`, `seat-assigned` and `seat-removed` ([plugins.md](plugins.md),
+  "Events").
+- **When a seat ends.** The file services a seat gave close like those of a plan of the
+  member's own, and if the member still stores files through them its grace period of storage
+  starts, with the same notices ([Quotas](#quotas), reason "service"): a seat given again, an
+  entitlement of its own that opens them, or an admin's switch ends it. Licence-only products
+  keep their rule: the devices' tokens run until they expire. The member is told by mail
+  (`[smtp]`) when the seat was taken back, the member was removed, the organization has fewer
+  seats, its entitlement lapsed or it was dissolved, once and within 7 days of the end (the
+  janitor job of [Service grants](#service-grants), under the lease `service-grants`); leaving
+  of its own accord sends none.
 - **Its own and a seat.** A member that also holds an entitlement of the same product itself
   uses the better of the two at each moment: the one whose time runs, then the higher tier,
   then the one that runs longer; at a tie its own. The products tab says when a product comes
@@ -1509,7 +1531,8 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   until it is paid.
 - **Audit.** Every change is in the audit log of the accounts it touches (`organization.*`),
   with the account, the mini program, the admin or the CLI as actor. `gono-cloud org list` and
-  `gono-cloud org show Acme` print the organizations, their members, seats and bills.
+  `gono-cloud org show Acme` print the organizations, their members, seats, seat history and
+  bills.
 
 ## Licences
 

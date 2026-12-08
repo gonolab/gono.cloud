@@ -586,6 +586,10 @@ plugins; a product without such a plugin gets none, and none are kept for it:
 | `credits-low` | the account's prepaid credits run low (below a fifth of its last top-up), once until the next top-up; to the metered product (`balance`) |
 | `bill-issued` | a monthly bill of metered usage was issued (`number`, `amount`, `due-at`); to the metered product |
 | `bill-overdue` | it was not paid by its due date, and the account fell to its free tier (`number`, `amount`) |
+| `member-joined` | an account joined an organization holding the product (`invited`: with an invitation; `payer`: made its payer) |
+| `member-left` | a member left such an organization (`left`, `removed` by the payer or an admin, `dissolved`) |
+| `seat-assigned` | a member got a seat of the product (`assigned`), or a seat still assigned gives the product again after the organization renewed (`renewed`) |
+| `seat-removed` | a member's seat of the product stopped giving it: `taken-back`, `left`, `removed`, `reduced` (the organization has fewer seats now), `lapsed` (its entitlement ended; the seat stays assigned), `dissolved` |
 
 The server delivers each event at least once, in
 the order they happened for each account of a product: an event waits while an earlier one of
@@ -604,9 +608,20 @@ belongs to an account of its own, its holder, so the hooks and events of its ord
 (`may-buy`, `adjust-grant`, `order-paid`, `entitlement-granted`, ...) carry the holder's account:
 `accounts.get` names it `org-<id>-...`, and `commerce` lists its entitlements and orders like any
 account's. A member with a seat holds tokens as itself, so `licence-claims` is asked with the
-member's own account; the organization's entitlement is the holder's. Seats and members send no
-events: joining, leaving, assigning and taking back a seat are only in the audit log
-(`organization.*`).
+member's own account; the organization's entitlement is the holder's.
+
+Members and seats are told with the member's account, not the holder's. `member-joined` and
+`member-left` (a `member-event`: the organization's `organization` id and `name`, and the
+`reason`) go to the plugin of every product the organization holds or held, running or not;
+`seat-assigned` and `seat-removed` (a `seat-event`: also its `product` and `tier`) go to the
+plugin of the seat's product. They follow the seat history (`docs/deployment.md`,
+"Organizations"): a seat-assigned opens a period, a seat-removed closes it, so a seat whose
+organization's entitlement lapses sends `seat-removed` with `lapsed` though it stays assigned,
+and `seat-assigned` with `renewed` once the organization renews. Dissolving an organization
+sends `seat-removed` for each seat and `member-left` for each member, the payer too. Creating an
+organization tells nothing (it holds nothing yet), and a deleted account's seats and membership
+end without events: `account-deleting` and `account-deleted` tell of it. The changes are in the
+audit log as well (`organization.*`).
 
 ### Template T1
 
@@ -626,7 +641,8 @@ while a membership runs; `templates/storage-plans` (T4) sells storage by size;
 The engine does all five from the configuration, so they have sample configurations and pages
 but no plugin; to add rules, start from the plugin of T1. A plugin of a metered product hears
 `credits-low`, `bill-issued` and `bill-overdue`; an organization's grants and events carry its
-holder's account ("Organizations" in [Events](#events)). A plugin of a perpetual product sees
+holder's account, its members' and seats' events the member's ("Organizations" in
+[Events](#events)). A plugin of a perpetual product sees
 the licence in its grants (`adjust-grant` gets the plan, whose kind the configuration says) and
 in its events: `entitlement-ending` and `entitlement-lapsed` then tell of the update period,
 never of the licence.

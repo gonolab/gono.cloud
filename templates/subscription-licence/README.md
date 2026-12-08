@@ -44,7 +44,12 @@ A webhook's body:
 `order.paid`), the batch's name for a code. `kind` is one of `order.paid`, `order.refunded`,
 `entitlement.granted`, `entitlement.ending`, `entitlement.lapsed`, `mandate.created`,
 `mandate.cancelled`, `mandate.charge_failed`, `device.registered`, `device.removed`,
-`account.deleting`, `account.deleted`, `credits.low`, `bill.issued` and `bill.overdue`. An event
+`account.deleting`, `account.deleted`, `credits.low`, `bill.issued`, `bill.overdue`,
+`member.joined`, `member.left`, `seat.assigned` and `seat.removed`. The facts of the last four
+name the `organization` (its id) and its `name` and give the `reason` (`invited`, `payer`,
+`left`, `removed` or `dissolved` of a member; `assigned`, `renewed`, `taken_back`, `left`,
+`removed`, `reduced`, `lapsed` or `dissolved` of a seat); a seat's also its `product` and
+`tier`. An event
 may come twice (after a failure the server could not see): `X-Gono-Event` (the same as `id`)
 tells.
 

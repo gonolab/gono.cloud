@@ -971,6 +971,11 @@ happen on the account page (`/account/organization`) only.
   "organization": { "id": 1, "name": "Acme", "payer": true, "payer_username": "alice",
                     "payer_display_name": "Alice", "joined_at": 1796428800 },
   "seats": [ { "product": "team", "name": "团队版", "assigned_at": 1796432400 } ],
+  "seat_history": [
+    { "organization": 1, "organization_name": "Acme", "product": "team", "name": "团队版",
+      "tier": "team", "user_id": 1, "username": "alice", "started_at": 1796432400,
+      "ended_at": null, "reason": null }
+  ],
   "offered": true,
   "members": [
     { "user_id": 1, "username": "alice", "display_name": "Alice", "joined_at": 1796428800,
@@ -989,6 +994,14 @@ happen on the account page (`/account/organization`) only.
       "active": true, "seats": 5, "member_devices": 3,
       "assigned": [ { "user_id": 1, "username": "alice", "assigned_at": 1796432400 } ] }
   ],
+  "history": [
+    { "organization": 1, "organization_name": "Acme", "product": "team", "name": "团队版",
+      "tier": "team", "user_id": 1, "username": "alice", "started_at": 1796432400,
+      "ended_at": null, "reason": null },
+    { "organization": 1, "organization_name": "Acme", "product": "team", "name": "团队版",
+      "tier": "team", "user_id": 2, "username": "bob", "started_at": 1796431200,
+      "ended_at": 1796432000, "reason": "taken_back" }
+  ],
   "account": null,
   "bills": [],
   "orders": []
@@ -998,10 +1011,17 @@ happen on the account page (`/account/organization`) only.
 `organization` is `null` (and `seats` empty) while the account belongs to none; `offered` says
 whether the server sells a product to organizations (show 加入组织 only then, or while the
 account belongs to one). `payer` is whether the session's account pays. `seats` are the seats
-the account holds. The payer's answer adds what it manages: `members`; `invitations` waiting
+the account holds. `seat_history` has the latest 20 periods of seats organizations gave the
+account, latest first, also of organizations it left or that were dissolved (so it is there
+without an organization too): `ended_at` and `reason` are `null` while a period runs, else
+`reason` is `taken_back`, `left`, `removed`, `reduced` (the organization has fewer seats),
+`lapsed` (its entitlement ended; the seat stays assigned, and a renewal opens a new period) or
+`dissolved`; show the product's `name` and the `organization_name`. The payer's answer adds
+what it manages: `members`; `invitations` waiting
 (`open` is false once expired: withdraw it); `products`, each product sold to organizations
 with the organization's `entitlement` (as in `products` of `GET account`, `null` before it
-buys), its `seats` for members and the `assigned` ones; `account`, the organization's billing
+buys), its `seats` for members and the `assigned` ones; `history`, the latest 20 periods of the
+organization's seats, as `seat_history`; `account`, the organization's billing
 account (`{currency, balance, postpaid, cap, limited}`, `null` without one); and its latest
 `bills` and `orders`, as `billing` and `orders` list them, which the payer opens and pays with
 `bills/<number>` and `orders/<id>`.
