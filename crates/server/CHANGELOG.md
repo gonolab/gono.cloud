@@ -283,6 +283,24 @@ compatible within a major version: released clients keep working with newer serv
   storage quotas.
 - Migration 50: `entitlement_grants.perpetual`, `entitlements.perpetual_tier`,
   `perpetual_plan` and `services_at`, and the table `service_grants`.
+- **Auto-renewals in the admin UI and the CLI** (`docs/deployment.md`, "Auto-renewal"): an
+  account's page lists its mandates (product and plan, channel, price and a higher one waiting
+  for consent, state, next charge, history and the orders they paid), and an admin cancels a
+  live one, at its channel too; `gono-cloud mandates list`, `show` and `cancel` do the same. The
+  end reason is `admin`, the account is told, and the audit log names the admin or the CLI.
+- **Mini program messages of auto-renewal** (`docs/wechat-miniprogram.md`, "Subscription
+  messages"): `renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price` and
+  `renewal_ended` templates in `[wechat.templates]`, sent beside the mails to a WeChat that
+  accepted them and opening the product's page. The renewal reminder runs without `[smtp]` when
+  those templates are set.
+- Perpetual plans have their own date: the purchase page's column says "Updates until, if
+  bought now" (or a note beside a perpetual plan among others), and the mini program's quotes
+  of a perpetual plan carry `updates_until`.
+- `export_product!(Plugin, hooks: [...])` of the plugin SDK, and the optional `hooks` export of
+  the `product` world: a plugin says which hooks it implements, and the server calls only
+  those and queues events only for one that implements `on-event`. `gono-cloud plugin check`
+  prints the hooks. Plugins without the export load as before.
+- Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
 
 ### Changed
 
@@ -299,6 +317,10 @@ compatible within a major version: released clients keep working with newer serv
   admin UI and `gono-cloud user services` change the switches alone.
 - The usage of the web file UI and of WebDAV and the Nextcloud apps is read from
   `storage_usage` instead of summing the account's files on every request.
+- An auto-renewal that an admin cancels mails the account, like the other ends it did not
+  choose.
+- `builtin:test`, the test payment plugin, is no longer built into the server: only the
+  plugin host's tests embed it (the feature `builtin-test` of `gono-server-plugins`).
 
 ## [3.3.0] - 2026-12-07
 

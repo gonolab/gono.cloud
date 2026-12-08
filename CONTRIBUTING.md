@@ -17,8 +17,10 @@ protocol changes.
 ## Building
 
 You need Rust 1.100 or newer (the `rust-version` of the workspace); CI uses the latest stable
-release. SQLite is compiled in, so no system libraries are needed. The server embeds the plugins
-of `crates/plugins/`, which its build compiles for WebAssembly, so add that target once:
+release. SQLite is compiled in, so no system libraries are needed. The server embeds the official
+plugins of `crates/plugins/`, which its build compiles for WebAssembly, so add that target once
+(the test plugin, `builtin:test`, is embedded only in the plugin host's tests, by the
+`builtin-test` feature of `gono-server-plugins`):
 
 ```sh
 rustup target add wasm32-wasip2
