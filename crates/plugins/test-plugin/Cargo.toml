@@ -15,7 +15,8 @@ crate-type = ["cdylib"]
 gono-plugin-sdk = { workspace = true, features = ["payment"] }
 serde_json.workspace = true
 
-# Embedded in the server's binary as `builtin:test` (crates/server/plugins/build.rs).
+# Embedded as `builtin:test` only with the `builtin-test` feature of gono-server-plugins, which
+# its tests turn on and the server never does (crates/server/plugins/build.rs).
 [package.metadata.gono]
 builtin = "test"
 

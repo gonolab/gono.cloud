@@ -6,7 +6,9 @@
 //! plugin is built by a cargo of its own (so the features of one never reach another) into
 //! `target/plugins-wasm`, in release mode: the components are small and fast that way, and the
 //! host's own profile does not matter to them. Tests find every built plugin, built-in or not,
-//! through `GONO_PLUGIN_WASM_<CRATE>` (the crate's name in upper case, `-` as `_`).
+//! through `GONO_PLUGIN_WASM_<CRATE>` (the crate's name in upper case, `-` as `_`). The test
+//! plugin is built always but embedded as `builtin:test` only with the `builtin-test` feature,
+//! which this crate's tests turn on and the server never does.
 
 use std::env;
 use std::fmt::Write as _;
@@ -54,6 +56,7 @@ fn main() {
         );
 
         let target_dir = root.join("target/plugins-wasm");
+        let embed_test = env::var_os("CARGO_FEATURE_BUILTIN_TEST").is_some();
         for (package, builtin) in plugins(&plugin_dirs) {
             let wasm = build(&root, &target_dir, &package);
             let variable = format!(
@@ -61,7 +64,7 @@ fn main() {
                 package.to_uppercase().replace('-', "_")
             );
             println!("cargo::rustc-env={variable}={}", wasm.display());
-            if let Some(name) = builtin {
+            if let Some(name) = builtin.filter(|name| name != "test" || embed_test) {
                 writeln!(
                     source,
                     "    ({name:?}, include_bytes!({:?})),",

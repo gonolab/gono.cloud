@@ -1972,6 +1972,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "gono-server-core",
+ "gono-server-plugins",
  "md-5",
  "reqwest",
  "ring",
