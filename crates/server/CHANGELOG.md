@@ -425,6 +425,14 @@ compatible within a major version: released clients keep working with newer serv
   non-fixed amounts, for mandates of bills.
 - Migration 85: `payment_mandates.kind`, `orders.seats` (the add-on seats a renewal renews),
   `bills.mandate_id` and `bills.collection`.
+- **Auto-renewal follows an upgrade** (`docs/deployment.md`, "Auto-renewal"): an upgrade paid
+  while auto-renewal renews a plan of a lower tier, of an account or an organization, perpetual
+  licences included, moves it to the upgrade's plan. At a price not above the one agreed to it
+  renews at that price, with a mail; a higher one waits for consent (mail, mini program
+  message, "Accept the new price"); a plan not sold in its currency ends it. A full refund of
+  the upgrade moves it back to the plan and price before. Audited as `mandate.plan_changed`.
+- Migration 86: `payment_mandates.upgrade_order_id`, `plan_before` and `price_before`.
+- Mails about an organization's auto-renewal link to the Organization tab.
 
 ### Changed
 

@@ -839,7 +839,9 @@ auto-renewal of the product, or `null`:
 
 `state` is `pending` (waiting for the user's signature), `active`, or `awaiting_consent` (the
 price went up to `new_price`: nothing is charged until the user accepts; without that the
-subscription ends at `paid_until`).
+subscription ends at `paid_until`). An upgrade moves auto-renewal of a lower plan to the
+upgrade's plan: `plan` changes, and a higher price of that plan waits for consent the same
+way, with the `renewal_price` message.
 
 **`POST /gono/v1/wechat/products/<product>/renewal`**
 `{"plan", "currency", "coupon", "channel", "trial", "organization"}`: starts auto-renewal of `plan` through

@@ -586,7 +586,9 @@ one a payment channel of the sale charges, else the first of the configuration.
   agreed to without its consent: a higher price waits until the account accepts it, or the
   subscription ends with the time paid. The account cancels on the purchase page or in the
   mini program at any time, and the time paid stays. One auto-renewal per account and
-  product (`docs/deployment.md`, "Auto-renewal").
+  product (`docs/deployment.md`, "Auto-renewal"). An upgrade moves auto-renewal of a lower
+  plan to the upgrade's plan, asking for consent when its price is higher; a full refund of
+  the upgrade moves it back.
 - **Organizations.** The payer buys for an organization (`org=1` on the checkout) with
   auto-renewal too: each period's price includes the add-on seats the organization holds then,
   and the charge renews them with the plan. Handing the organization over or dissolving it ends

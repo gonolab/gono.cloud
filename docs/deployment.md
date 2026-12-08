@@ -1886,6 +1886,15 @@ its `channels` charges.
   old price. Without acceptance it
   ends when the time paid ends, with a mail. A lower price is simply charged. A plan no longer
   sold in the currency ends auto-renewal.
+- **Upgrades.** An upgrade paid while auto-renewal renews a plan of a lower tier (both
+  perpetual licences, or neither) moves auto-renewal to the upgrade's plan. If what the
+  account pays for that plan now is not above the price it agreed to, it renews at that price
+  from then on, with a mail. If it is higher, auto-renewal waits for the account's consent as
+  for any higher price (mail, mini program message, "Accept the new price"), and ends when the
+  time paid ends without it; a plan not sold in auto-renewal's currency ends it. A renewal
+  order of the lower plan waiting for its charge is closed. A full refund of the upgrade moves
+  auto-renewal back to the plan and the price it had before, without a mail; a partial refund
+  leaves it on the higher plan. The audit log records `mandate.plan_changed`.
 - **Cancelling.** "Cancel auto-renewal" on the purchase page or in the mini program ends it at
   once, at the channel too (asked again every hour until it confirms); the time paid stays.
   Cancelling at the channel (in WeChat) is reported and ends it here, with a mail. Deleting
