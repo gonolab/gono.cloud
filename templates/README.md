@@ -10,6 +10,7 @@ with the server of the same version.
 | --- | --- |
 | [subscription-licence](subscription-licence/) (T1) | An app's paid features for a period on a number of devices, checked offline with licence tokens. |
 | [storage-plans](storage-plans/) (T4) | Storage by size on top of a free quota, for the web files, WebDAV, the Nextcloud apps and S3; no plugin. |
+| [metered-usage](metered-usage/) (T5) | Usage by the meter (relaying, downloads, storage, requests), paid from prepaid credits or on monthly bills; no plugin. |
 
 [docs/plugins.md](../docs/plugins.md) explains the plugins;
 [docs/deployment.md](../docs/deployment.md) the configuration and the pages.
