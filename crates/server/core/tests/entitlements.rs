@@ -714,3 +714,47 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
         .unwrap();
     assert_eq!(view.seats_limit, DEFAULT_SEATS);
 }
+
+/// A licence-only product left out of the configuration is found with its records: `serve`
+/// refuses to start rather than turn its devices into remote ones (design 3).
+#[tokio::test]
+async fn products_left_out_of_the_configuration_are_found() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let (product, plan) = REGISTRY.plan("example-app", "month").unwrap();
+    entitlements::grant(
+        &pool,
+        &REGISTRY,
+        alice,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        NOW,
+    )
+    .await
+    .unwrap();
+    let device = register(&pool, alice, 1, "example-app").await;
+    issued(issue(&pool, &device, NOW).await);
+    // A remote product's devices need no declaration.
+    register(&pool, alice, 2, "some-remote-app").await;
+    assert!(
+        entitlements::undeclared(&pool, &REGISTRY)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let without = Products::from_toml(
+        "[products.example-tiered]\nname = \"Tiered\"\nclass = \"licence-only\"\n\
+         [products.example-tiered.plans.month]\nmonths = 1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        entitlements::undeclared(&pool, &without).await.unwrap(),
+        [entitlements::Undeclared {
+            product: "example-app".to_owned(),
+            licences: 1,
+            entitlements: 1,
+            code_batches: 0,
+            orders: 0,
+        }]
+    );
+}

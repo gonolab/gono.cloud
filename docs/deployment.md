@@ -1362,7 +1362,10 @@ name = "Example Remote"
 
 - **Classes.** A `remote` product's devices use remote access ([The relay](#the-relay)); a
   `licence-only` product's devices sign in to hold a licence only ([Licences](#licences)). A
-  slug the configuration does not name is remote.
+  slug the configuration does not name is remote. So that taking a product out of the
+  configuration cannot turn its devices into remote ones, `serve` refuses to start while the
+  database holds licences, entitlements, codes or orders (of accounts that exist) of a product
+  it does not declare, and names them: declare such a product again, on sale or not.
 - **Tiers** are what an entitlement unlocks: seats (the product's when unset) and features,
   which licence tokens carry for the product to check. A higher `rank` is an upgrade. A product
   without tiers has one, `default`. `quota` is the storage quota the tier gives while it runs

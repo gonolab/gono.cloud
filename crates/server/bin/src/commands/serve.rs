@@ -64,6 +64,34 @@ pub async fn run(config_path: &Path) -> anyhow::Result<()> {
     result
 }
 
+/// Why `serve` does not start when the database holds records of products the configuration
+/// does not declare.
+fn undeclared_products(undeclared: &[gono_server_core::entitlements::Undeclared]) -> String {
+    let products: Vec<String> = undeclared
+        .iter()
+        .map(|product| {
+            let counts: Vec<String> = [
+                (product.licences, "devices with a licence"),
+                (product.entitlements, "entitlements"),
+                (product.code_batches, "batches of codes"),
+                (product.orders, "orders"),
+            ]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, what)| format!("{count} {what}"))
+            .collect();
+            format!("{} ({})", product.product, counts.join(", "))
+        })
+        .collect();
+    format!(
+        "the database holds records of products that the configuration does not declare: {}. \
+         Without [products.<slug>] a product is a remote one, and the devices of a licence-only \
+         product would lose their licences. Declare each again (a product need not be on \
+         sale), then start the server again.",
+        products.join("; ")
+    )
+}
+
 async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Result<()> {
     let started_at = db::unix_now();
     for warning in config.warnings() {
@@ -78,6 +106,12 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         .context("apply database migrations")?;
     if users::count(&pool).await? == 0 {
         tracing::warn!("no user accounts exist; run `gono-cloud init`");
+    }
+    // A product left out of the configuration would be a remote one, and its devices would
+    // lose their licences without a word (design 3): its records stop the start.
+    let undeclared = gono_server_core::entitlements::undeclared(&pool, &config.products).await?;
+    if !undeclared.is_empty() {
+        anyhow::bail!(undeclared_products(&undeclared));
     }
     let layout = DataLayout::new(&config.storage.data_dir);
     layout.open().context("open data directory")?;
@@ -750,4 +784,27 @@ pub(crate) async fn dav_service(
         .methods(methods)
         .build_handler();
     Ok(DavService::new(handler, fs))
+}
+
+#[cfg(test)]
+mod tests {
+    use gono_server_core::entitlements::Undeclared;
+
+    use super::*;
+
+    #[test]
+    fn undeclared_products_are_named_with_their_records() {
+        let message = undeclared_products(&[Undeclared {
+            product: "old-app".to_owned(),
+            licences: 2,
+            entitlements: 3,
+            code_batches: 0,
+            orders: 1,
+        }]);
+        assert!(
+            message.contains("old-app (2 devices with a licence, 3 entitlements, 1 orders)"),
+            "{message}"
+        );
+        assert!(message.contains("Declare each again"), "{message}");
+    }
 }
