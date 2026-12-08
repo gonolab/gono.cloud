@@ -38,8 +38,8 @@ service-membership/
 1. Copy the directory out of the repository and rename the product: `my-plus` in
    `gono-cloud.toml`, the folder `pages/my-plus` and the links in its pages.
 2. Choose the services: the ones every tier opens in the product's `services`, the ones only a
-   higher tier opens in its own. A service the server does not run (`[s3]`, `[relay]`, `[connect]`
-   off) opens nothing.
+   higher tier opens in its own. A service the server does not run (`[s3]` or `[relay]` off;
+   remote access runs only with the relay) opens nothing.
 3. Set `[quota] default` to what an account without a membership may store, a `quota` for each
    tier, and `grace_days` to how long a lapsed account keeps its files.
 4. Set the prices in `[products.my-plus.sale.prices.<currency>]` and the payment channels of the
