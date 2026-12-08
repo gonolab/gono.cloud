@@ -366,6 +366,8 @@
             attempt -= 1;
             continue;
           }
+          // 507: the quota (or the server's disk) has no room; trying again would not help.
+          if (status === 507) return this.finish(item, "failed", T.storage);
           if (status !== 0 && status < 500) return this.finish(item, "failed", `${T.failed} (${status})`);
           item.state.textContent = T.retrying;
           await sleep(1000 * 2 ** attempt);
@@ -380,6 +382,7 @@
       const total = item.file.size;
       const query = (step, extra = "") => `${url}?chunked=${step}&id=${id}&total=${total}${extra}`;
       const start = await send("POST", query("start"));
+      if (start === 507) return this.finish(item, "failed", T.storage);
       if (start < 200 || start >= 300) return this.finish(item, "failed", `${T.failed} (${start})`);
       let offset = 0;
       while (offset < total) {
@@ -393,6 +396,9 @@
           else if (status === -1) {
             await send("DELETE", query("cancel"));
             return this.finish(item, "failed", T.cancelled);
+          } else if (status === 507) {
+            await send("DELETE", query("cancel"));
+            return this.finish(item, "failed", T.storage);
           } else if (status !== 0 && status < 500) {
             await send("DELETE", query("cancel"));
             return this.finish(item, "failed", `${T.failed} (${status})`);
@@ -424,6 +430,10 @@
           replace = true;
           attempt -= 1;
           continue;
+        }
+        if (status === 507) {
+          await send("DELETE", query("cancel"));
+          return this.finish(item, "failed", T.storage);
         }
         if (status !== 0 && status < 500) break;
         await sleep(1000 * 2 ** attempt);

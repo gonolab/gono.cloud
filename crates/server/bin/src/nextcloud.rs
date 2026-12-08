@@ -223,18 +223,23 @@ async fn user_reply(
     version: ApiVersion,
     format: Format,
 ) -> Response {
-    let (used, free) = match state.dav.fs().usage(identity.user_id).await {
-        Ok(usage) => usage,
+    let space = match state.dav.fs().usage(identity.user_id).await {
+        Ok(space) => space,
         Err(err) => {
             tracing::error!(error = ?err, "cannot determine storage usage");
-            (0, None)
+            gono_server_dav::fs::Space {
+                used: 0,
+                quota: None,
+                free: None,
+            }
         }
     };
     let data = ocs::user(&ocs::UserInfo {
         username: identity.username.as_str(),
         display_name: &identity.display_name,
-        used,
-        free,
+        used: space.used,
+        quota: space.quota,
+        free: space.free,
     });
     reply(version, format, &Outcome::Ok, data)
 }

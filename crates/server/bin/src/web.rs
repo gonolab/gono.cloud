@@ -1787,6 +1787,7 @@ fn script_text(t: &Text) -> String {
         "themeLight": t.theme_light,
         "themeDark": t.theme_dark,
         "linkCopied": t.js_link_copied,
+        "storage": t.err_storage,
     });
     embed_json(&value)
 }

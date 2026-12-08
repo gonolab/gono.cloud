@@ -234,15 +234,21 @@ fn body_error(err: s3s::StdError) -> S3Error {
 }
 
 /// Receives `body` into a new synced file in `tmp/`, computing the MD5 and the checksums of
-/// `algorithms`. A body announced larger than the free space is refused up front.
+/// `algorithms`. A body announced larger than the free space is refused up front, and one larger
+/// than `allowance` (what the owner's quota leaves, if it has one) with `QuotaExceeded`, up front
+/// or as soon as it passes it.
 pub(crate) async fn receive(
     state: &S3State,
     body: StreamingBlob,
     content_length: Option<i64>,
     algorithms: &[&'static str],
+    allowance: Option<u64>,
 ) -> S3Result<Received> {
     let tmp_dir = state.fs().layout().tmp_dir();
     if let Some(length) = content_length.and_then(|length| u64::try_from(length).ok()) {
+        if allowance.is_some_and(|allowance| length > allowance) {
+            return Err(error::quota_exceeded());
+        }
         let dir = tmp_dir.clone();
         let free = tokio::task::spawn_blocking(move || gono_server_dav::fs::free_space(&dir))
             .await
@@ -273,8 +279,12 @@ pub(crate) async fn receive(
         let chunk = chunk.map_err(body_error)?;
         md5.update(&chunk);
         hasher.update(&chunk);
-        file.write_all(&chunk).await.map_err(error::io)?;
         size += chunk.len() as u64;
+        // A body without a length is cut off where the quota ends.
+        if allowance.is_some_and(|allowance| size > allowance) {
+            return Err(error::quota_exceeded());
+        }
+        file.write_all(&chunk).await.map_err(error::io)?;
     }
     if let Some(length) = content_length
         && u64::try_from(length).ok() != Some(size)

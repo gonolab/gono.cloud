@@ -878,8 +878,20 @@ impl GonoS3 {
                 .map(dto::ChecksumAlgorithm::as_str),
             &req.headers,
         );
-        let received =
-            upload::receive(&self.state, body, input.content_length, &algorithms).await?;
+        let allowance = self
+            .state
+            .fs()
+            .object_allowance(identity.clone(), target.path())
+            .await
+            .map_err(|err| error::object(err, false))?;
+        let received = upload::receive(
+            &self.state,
+            body,
+            input.content_length,
+            &algorithms,
+            allowance,
+        )
+        .await?;
         let trailers = req
             .trailing_headers
             .as_ref()
@@ -2652,6 +2664,9 @@ impl GonoS3 {
     }
 
     /// Installs an assembled multipart upload as `key`; see [`crate::multipart::complete`].
+    /// The account's usage counts its `counted` bytes already, as the upload's parts.
+    // The arguments of an install and the bytes it counts.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn install(
         &self,
         auth: &Authorized,
@@ -2660,6 +2675,7 @@ impl GonoS3 {
         temp: std::path::PathBuf,
         meta: ObjectMeta,
         condition: WriteCondition,
+        counted: u64,
     ) -> S3Result<Arc<Entry>> {
         let Target::File(client) = target(bucket, key)? else {
             return Err(s3_error!(InvalidArgument));
@@ -2668,13 +2684,14 @@ impl GonoS3 {
         let identity = Self::bucket_identity(auth, bucket, true)?;
         self.state
             .fs()
-            .put_object(
+            .put_counted_object(
                 identity,
                 &client,
                 Some(&keys::spelled(&bucket.name, key)),
                 temp,
                 meta,
                 condition,
+                counted,
             )
             .await
             .map_err(|err| error::object(err, false))

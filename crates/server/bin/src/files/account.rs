@@ -78,6 +78,7 @@ pub(crate) mod products;
 pub(crate) mod purchase;
 pub(crate) mod relay;
 pub(crate) mod s3;
+pub(crate) mod storage;
 
 use std::{
     collections::HashMap,
@@ -421,6 +422,7 @@ struct OverviewPage {
     chrome: Chrome,
     frame: AccountFrame,
     services: Vec<ServiceLine>,
+    storage: storage::StorageView,
     methods: methods::MethodsView,
     email: email::EmailView,
     display_name: String,
@@ -750,8 +752,13 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
             } else {
                 deletion::Review::default()
             };
+            let storage = match storage::status(state, visitor.user.user_id, now).await {
+                Ok(status) => storage::view(state, visitor.lang(), &status, now),
+                Err(err) => return internal(visitor, "storage", &err),
+            };
             let t = visitor.t();
             let page = OverviewPage {
+                storage,
                 rename,
                 deletable,
                 delete_note: fill(t.delete_note, &[&state.billing_retention_years.to_string()]),

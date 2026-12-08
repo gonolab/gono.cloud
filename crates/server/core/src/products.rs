@@ -769,7 +769,7 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
 
 /// A size written `"200 GB"`, in bytes: a whole number and a unit, `B`, `kB`, `MB`, `GB`, `TB`
 /// (powers of 1000) or `KiB`, `MiB`, `GiB`, `TiB` (powers of 1024).
-fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+pub(crate) fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
     let text = Option::<String>::deserialize(deserializer)?;
     text.map(|text| parse_size(&text).map_err(D::Error::custom))
         .transpose()
@@ -800,6 +800,27 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
         .checked_mul(factor)
         .filter(|bytes| *bytes > 0)
         .ok_or_else(wrong)
+}
+
+/// `bytes` written as [`parse_size`] reads it back: in the largest unit that divides it.
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [(&str, u64); 8] = [
+        ("TiB", 1 << 40),
+        ("TB", 1_000_000_000_000),
+        ("GiB", 1 << 30),
+        ("GB", 1_000_000_000),
+        ("MiB", 1 << 20),
+        ("MB", 1_000_000),
+        ("KiB", 1 << 10),
+        ("kB", 1_000),
+    ];
+    UNITS
+        .iter()
+        .find(|(_, factor)| bytes >= *factor && bytes.is_multiple_of(*factor))
+        .map_or_else(
+            || format!("{bytes} B"),
+            |(unit, factor)| format!("{} {unit}", bytes / factor),
+        )
 }
 
 /// The registry of the tests of this repository's crates: a licence-only product

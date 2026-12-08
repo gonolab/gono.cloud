@@ -113,6 +113,33 @@ pub struct Config {
     /// `[billing]`: how long the records of sales are kept.
     #[serde(default)]
     pub billing: BillingConfig,
+    /// `[quota]`: the storage quota of accounts without one of their own or of a tier, and the
+    /// grace period of accounts over their quota ([`crate::quota`]).
+    #[serde(default)]
+    pub quota: QuotaConfig,
+}
+
+/// `[quota]`: storage quotas ([`crate::quota`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuotaConfig {
+    /// The quota of every account, unless an active tier gives a larger one or an admin set
+    /// the account's own: a size like `"5 GB"`. Unset: unlimited.
+    #[serde(deserialize_with = "crate::products::size")]
+    pub default: Option<u64>,
+    /// How many days an account over its quota after a lapse or a downgrade (or storing files
+    /// with its file services lapsed) keeps its files before `gono-cloud quota cleanup` may
+    /// delete them: 1 to 3650, 365 by default.
+    pub grace_days: u32,
+}
+
+impl Default for QuotaConfig {
+    fn default() -> Self {
+        Self {
+            default: None,
+            grace_days: 365,
+        }
+    }
 }
 
 /// `[billing]`: the books of sales.
@@ -1581,6 +1608,11 @@ impl Config {
                 "billing.retention_years",
                 "must be 1 to 30 years".to_owned(),
             );
+        }
+
+        // [quota]
+        if !(1..=3650).contains(&self.quota.grace_days) {
+            reject("quota.grace_days", "must be 1 to 3650 days".to_owned());
         }
 
         // [pages]

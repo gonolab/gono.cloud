@@ -322,16 +322,23 @@ pub struct UserInfo<'a> {
     pub username: &'a str,
     /// Display name.
     pub display_name: &'a str,
-    /// Bytes stored by the user (`oc:size` of the root).
+    /// Bytes stored by the user.
     pub used: u64,
+    /// The user's quota, if it has one.
+    pub quota: Option<u64>,
     /// Free bytes on the storage, if known.
     pub free: Option<u64>,
 }
 
-/// The user document (`ocs.data` of `/cloud/user`). There are no per-user quotas in v1, so
-/// the quota is unlimited (`-3`) and `free` is the free space of the storage.
+/// The user document (`ocs.data` of `/cloud/user`). `free` is what the user may still store:
+/// what its quota leaves, or less when the storage has less free space; without a quota it is
+/// the free space of the storage and the quota is unlimited (`-3`).
 pub fn user(info: &UserInfo<'_>) -> Value {
-    let free = info.free.unwrap_or(0);
+    let left = info.quota.map(|quota| quota.saturating_sub(info.used));
+    let free = match (left, info.free) {
+        (Some(left), Some(free)) => left.min(free),
+        (left, free) => left.or(free).unwrap_or(0),
+    };
     let total = info.used.saturating_add(free);
     // Two decimals, as Nextcloud reports it.
     #[allow(clippy::cast_precision_loss)]
@@ -372,8 +379,8 @@ pub fn user(info: &UserInfo<'_>) -> Value {
             "used": info.used,
             "total": total,
             "relative": relative,
-            // SPACE_UNLIMITED: there are no per-user quotas.
-            "quota": -3,
+            // SPACE_UNLIMITED without a quota.
+            "quota": info.quota.map_or(json!(-3), |quota| json!(quota)),
         }),
     );
     Value::Object(data)
@@ -519,6 +526,7 @@ mod tests {
             username: "alice",
             display_name: "Alice",
             used: 25,
+            quota: None,
             free: Some(75),
         });
         assert_eq!(data["id"], "alice");
@@ -526,5 +534,27 @@ mod tests {
         assert_eq!(data["quota"]["total"], 100);
         assert_eq!(data["quota"]["relative"], 25.0);
         assert_eq!(data["quota"]["quota"], -3);
+    }
+
+    #[test]
+    fn user_quota_leaves_what_is_left_of_it() {
+        let quota = |used, quota, free| {
+            user(&UserInfo {
+                username: "alice",
+                display_name: "Alice",
+                used,
+                quota: Some(quota),
+                free,
+            })["quota"]
+                .clone()
+        };
+        let below = quota(25, 100, Some(1000));
+        assert_eq!(below["free"], 75);
+        assert_eq!(below["total"], 100);
+        assert_eq!(below["quota"], 100);
+        assert_eq!(quota(25, 100, Some(10))["free"], 10, "the disk has less");
+        let over = quota(150, 100, None);
+        assert_eq!(over["free"], 0);
+        assert_eq!(over["total"], 150);
     }
 }

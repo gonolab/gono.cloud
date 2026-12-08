@@ -323,6 +323,8 @@ pub struct Pager {
 pub struct Usage {
     pub used: String,
     pub free: Option<String>,
+    /// That the account is over its quota, and may only read and delete.
+    pub over: Option<String>,
 }
 
 /// What a listing page lists.

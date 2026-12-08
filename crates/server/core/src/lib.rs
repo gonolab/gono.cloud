@@ -78,6 +78,7 @@ pub mod payments;
 pub mod plugin_config;
 pub mod plugin_store;
 pub mod products;
+pub mod quota;
 pub mod quotes;
 pub mod refunds;
 pub mod rescan;

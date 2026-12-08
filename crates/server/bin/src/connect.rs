@@ -457,7 +457,7 @@ mod tests {
             .unwrap();
         }
         let meta = gono_server_core::meta::MetaStore::new(pool.clone());
-        let dav = crate::commands::serve::dav_service(Duration::from_secs(600), layout, meta)
+        let dav = crate::commands::serve::dav_service(Duration::from_secs(600), layout, meta, None)
             .await
             .unwrap();
         let uploads = ChunkedUploads::new(
@@ -984,6 +984,8 @@ mod tests {
         assert!(info.devices[0].last_seen_at.is_some(), "the call was seen");
         assert!(info.licences_offered);
         assert_eq!(info.licence, None);
+        let storage = info.storage.unwrap();
+        assert_eq!((storage.quota, storage.read_only), (None, false));
         let (status, body) = f
             .call("POST", account::LICENCE.to_owned(), first.clone())
             .await;

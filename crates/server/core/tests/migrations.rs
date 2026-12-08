@@ -77,6 +77,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         30,
         "a0870e09a14ff91de2c1eb0d82e2d912256b2f8eee2684e5ac29ce5c617b2b221dc3344fec09d6eba1a3bc5680541dee",
     ),
+    (
+        35,
+        "0d69e0b53fdcbadb89e7c9d83a00f287a39ac816229f4f57a595b59749c1c999d7bbd7358e8284cb4ab4dba0e7b5e540",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -134,6 +138,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         30,
         "5cc0412016c4ada5e36f2ccf1e620a92ab3d71c15eb415d8d34e3b83e1e2dcdc96a773ad7d0db8bbcbd4ca5e6f02cf3f",
     ),
+    (
+        35,
+        "59c3d13e9ecec33f86e2163c9e3fadadf1dfa2098f34c9da614607fda6ae3c31baa84bf2fbd7fe0d3cc7f72d73f05d44",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -185,6 +193,7 @@ const TABLES: &[&str] = &[
     "s3_uploads",
     "settings",
     "sign_in_codes",
+    "storage_usage",
     "trials_used",
     "two_factor",
     "upload_sessions",

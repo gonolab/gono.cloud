@@ -85,6 +85,9 @@ pub enum ObjectError {
     KeyConflict,
     /// The file system is full.
     InsufficientStorage,
+    /// The write does not fit the account's quota, or the account is over it
+    /// ([`gono_server_core::quota`]).
+    QuotaExceeded,
     /// Anything else; logged where it happened.
     Failed,
 }
@@ -99,6 +102,7 @@ impl std::fmt::Display for ObjectError {
             Self::PreconditionFailed => "precondition failed",
             Self::KeyConflict => "stored with another spelling",
             Self::InsufficientStorage => "insufficient storage",
+            Self::QuotaExceeded => "the account's quota is used up",
             Self::Failed => "failed",
         })
     }
@@ -272,6 +276,29 @@ impl ScopedFs {
         Ok((entry, meta))
     }
 
+    /// What an object written to client path `client` may hold under the quota of the
+    /// account: `None` without a limit, else what the quota leaves once the object it would
+    /// replace is credited. [`ObjectError::QuotaExceeded`] while the account is over its quota.
+    /// Writes check again when they install; this lets uploads fail before their body arrives.
+    pub async fn object_allowance(
+        &self,
+        identity: Arc<Identity>,
+        client: &RelPath,
+    ) -> Result<Option<u64>, ObjectError> {
+        let room = self.room(identity.user_id).await?;
+        if room.over() {
+            return Err(ObjectError::QuotaExceeded);
+        }
+        if room.limit.is_none() {
+            return Ok(None);
+        }
+        let replaced = match self.stat(identity, client).await {
+            Ok(entry) if !entry.is_dir() => entry.size,
+            _ => 0,
+        };
+        Ok(room.allowance(replaced))
+    }
+
     /// The S3 metadata of the file version `entry` describes, while it is the recorded version.
     async fn version_meta(
         &self,
@@ -301,7 +328,7 @@ impl ScopedFs {
     /// S3 key spelled it (see the module documentation); `None` keeps what is stored.
     ///
     /// `temp` must be a complete, synced file on the data directory's file system (in `tmp/`).
-    /// On error it is left for the caller to remove.
+    /// On error it is left for the caller to remove. It must fit the account's quota.
     pub async fn put_object(
         &self,
         identity: Arc<Identity>,
@@ -310,6 +337,25 @@ impl ScopedFs {
         temp: PathBuf,
         object: ObjectMeta,
         condition: WriteCondition,
+    ) -> Result<Arc<Entry>, ObjectError> {
+        self.put_counted_object(identity, client, spelled, temp, object, condition, 0)
+            .await
+    }
+
+    /// [`Self::put_object`] for content of which the account's usage counts `counted` bytes
+    /// already (the parts of a multipart upload): only the rest must fit its quota, so
+    /// completing an upload never fails on it.
+    // The arguments of `put_object` and one more.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn put_counted_object(
+        &self,
+        identity: Arc<Identity>,
+        client: &RelPath,
+        spelled: Option<&str>,
+        temp: PathBuf,
+        object: ObjectMeta,
+        condition: WriteCondition,
+        counted: u64,
     ) -> Result<Arc<Entry>, ObjectError> {
         let target = self.object_target(identity, client, Method::PUT).await?;
         let spelled = self.spelled_storage(&target, spelled).await?;
@@ -320,7 +366,7 @@ impl ScopedFs {
             .and_then(gono_server_core::meta::md5_from_hex);
         let fs = self.clone();
         detached(async move {
-            fs.install_object(target, temp, object, condition, spelled, md5)
+            fs.install_object(target, temp, object, condition, spelled, md5, counted)
                 .await
         })
         .await
@@ -384,7 +430,7 @@ impl ScopedFs {
             })
             .await?;
             let result = fs
-                .install_object(target, temp.clone(), object, condition, spelled, md5)
+                .install_object(target, temp.clone(), object, condition, spelled, md5, 0)
                 .await;
             if result.is_err() {
                 let _ = tokio::fs::remove_file(&temp).await;
@@ -423,6 +469,10 @@ impl ScopedFs {
         let storage = location.storage().cloned().ok_or(ObjectError::Forbidden)?;
         let owner = identity.user_id;
         self.ensure_user(owner).await?;
+        // Nothing is created while the account is over its quota.
+        if !self.room(owner).await?.admits(0, 0) {
+            return Err(ObjectError::QuotaExceeded);
+        }
         let spelled = match spelled {
             Some(spelled) => Some(
                 self.spelled_below(owner, &mount_root, &mount_path, spelled)
@@ -804,7 +854,9 @@ impl ScopedFs {
     }
 
     /// The body of [`Self::put_object`] and [`Self::copy_object`], run detached. `md5` is the
-    /// MD5 of `temp`'s content, if known.
+    /// MD5 of `temp`'s content, if known; the account's usage counts `counted` of its bytes
+    /// already, and the rest must fit its quota.
+    #[allow(clippy::too_many_arguments)]
     async fn install_object(
         &self,
         target: Target,
@@ -813,6 +865,7 @@ impl ScopedFs {
         condition: WriteCondition,
         spelled: Option<String>,
         md5: Option<[u8; 16]>,
+        counted: u64,
     ) -> Result<Arc<Entry>, ObjectError> {
         let Target {
             ctx,
@@ -822,6 +875,10 @@ impl ScopedFs {
             mount_root,
             ..
         } = target;
+        let room = self.room(owner).await?;
+        if counted == 0 && !room.admits(0, 0) {
+            return Err(ObjectError::QuotaExceeded);
+        }
         let _path = self.object_locks().path(owner, &storage).await;
         // Under the path's lock: a key that differs only in Unicode normalization from what is
         // stored on its path cannot be stored too. The spellings stay held until the record.
@@ -881,10 +938,18 @@ impl ScopedFs {
         let rel = storage.clone();
         let create_only = condition == WriteCondition::CreateOnly;
         let stat = blocking(move || {
-            match lstat_beneath(&root, &rel).map_err(object_io_error)? {
+            let freed = match lstat_beneath(&root, &rel).map_err(object_io_error)? {
                 Some(meta) if meta.is_dir() => return Err(ObjectError::IsFolder),
                 Some(_) if create_only => return Err(ObjectError::PreconditionFailed),
-                _ => {}
+                Some(meta) => meta.len(),
+                None => 0,
+            };
+            let adding = std::fs::metadata(&temp)
+                .map_err(object_io_error)?
+                .len()
+                .saturating_sub(counted);
+            if adding > 0 && !room.admits(adding, freed) {
+                return Err(ObjectError::QuotaExceeded);
             }
             let path = rel.to_fs_path(&root);
             if create_only {

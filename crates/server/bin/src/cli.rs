@@ -84,6 +84,11 @@ pub enum Command {
     #[command(subcommand)]
     Plugin(PluginCommand),
 
+    /// Storage quotas: what accounts store, their quotas, and the grace periods of those over
+    /// them (`[quota]`, the tiers' `quota`).
+    #[command(subcommand)]
+    Quota(QuotaCommand),
+
     /// Re-read files that were changed directly in the data directory.
     ///
     /// The data directory belongs to the server. After changing files behind its back (SSH,
@@ -747,6 +752,60 @@ pub enum OrdersCommand {
         /// Only record it: the money was given back outside the payment channel.
         #[arg(long)]
         record_only: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QuotaCommand {
+    /// Show what an account stores, its quota and where the quota comes from, and its grace
+    /// period. Without an account, list the accounts in a grace period.
+    Show {
+        /// Account to show.
+        username: Option<Username>,
+    },
+
+    /// Give an account a quota of its own, which wins over its plans' and `[quota] default`,
+    /// or take it away with `none`.
+    Set {
+        /// Account whose quota is set.
+        username: Username,
+
+        /// The quota, such as `500 GB` or `2 TiB`, or `none`.
+        #[arg(value_name = "SIZE")]
+        size: String,
+    },
+
+    /// Rebuild what accounts store from the file rows and the chunks of unfinished uploads.
+    ///
+    /// The server keeps it up to date on every write and delete. Run this after restoring the
+    /// database from a backup, and after `rescan` when files were changed behind the server's
+    /// back. It may run while the server is running.
+    Recount {
+        /// Only this account.
+        #[arg(long, value_name = "NAME")]
+        account: Option<Username>,
+    },
+
+    /// Delete what is beyond the quota of accounts whose grace period ended.
+    ///
+    /// For every such account (or only --account) it lists the unfinished uploads, and then
+    /// the files, least recently modified first, until the account fits its quota (all of them
+    /// when its file services ended). Nothing is deleted without --yes. With --yes they are
+    /// deleted for good, not moved to a trash; a file written since the list was made stays.
+    /// Every account cleaned up is audited as `quota.cleaned` and told by mail when `[smtp]` is
+    /// on. Neither the server nor the web UI ever runs it.
+    Cleanup {
+        /// Only this account.
+        #[arg(long, value_name = "NAME")]
+        account: Option<Username>,
+
+        /// Only list what would be deleted.
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
+
+        /// Delete what is listed.
+        #[arg(long)]
+        yes: bool,
     },
 }
 

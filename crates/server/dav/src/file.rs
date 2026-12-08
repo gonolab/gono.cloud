@@ -137,6 +137,10 @@ pub struct WriteFile {
     pub(crate) written: u64,
     /// `Content-Length` of a full-body PUT; checked before the version is committed.
     pub(crate) expected: Option<u64>,
+    /// The largest version the account's quota admits ([`gono_server_core::quota::Room`]);
+    /// `None`: no limit. A body that grows past it fails with `507 Insufficient Storage` as
+    /// soon as it does.
+    pub(crate) allowance: Option<u64>,
     pub(crate) committed: Option<Arc<Entry>>,
     /// The MD5 of what was written so far, while it was written in order from the start of an
     /// empty file; `None` once that is not so (the file is hashed again at commit).
@@ -158,6 +162,16 @@ impl WriteFile {
     }
 
     async fn write_all(&mut self, data: &[u8]) -> FsResult<()> {
+        let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
+        // Written in order from an empty file: what was written is the version's length.
+        if self.md5.is_some()
+            && self
+                .allowance
+                .is_some_and(|allowance| self.written.saturating_add(length) > allowance)
+        {
+            tracing::info!(path = %self.storage, "upload exceeds the account's quota");
+            return Err(FsError::InsufficientStorage);
+        }
         self.file()?.write_all(data).await.map_err(io_error)?;
         if let Some(md5) = &mut self.md5 {
             md5.update(data);
@@ -183,6 +197,13 @@ impl WriteFile {
         }
         let mut file = self.file.take().ok_or(FsError::GeneralFailure)?;
         file.flush().await.map_err(io_error)?;
+        if let Some(allowance) = self.allowance {
+            let length = file.metadata().await.map_err(io_error)?.len();
+            if length > allowance {
+                tracing::info!(path = %self.storage, "upload exceeds the account's quota");
+                return Err(FsError::InsufficientStorage);
+            }
+        }
         file.sync_all().await.map_err(io_error)?;
         let md5 = match self.md5.take() {
             Some(md5) => md5.finalize(),

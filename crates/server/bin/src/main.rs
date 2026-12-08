@@ -77,6 +77,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Orders(command) => commands::orders::run(config, command).await,
         Command::S3(command) => commands::s3::run(config, command).await,
         Command::Plugin(command) => commands::plugin::run(config, command).await,
+        Command::Quota(command) => commands::quota::run(config, command).await,
         Command::Rescan(args) => commands::rescan::run(config, args).await,
     }
 }

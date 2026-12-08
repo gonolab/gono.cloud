@@ -317,6 +317,83 @@ pub fn subscription_ending(
     }
 }
 
+/// The link to the account page, where an account sees what it stores and its quota.
+fn account_link(base_url: &Url) -> String {
+    format!("{}/account/", base_url.as_str().trim_end_matches('/'))
+}
+
+/// One message in Chinese and in English: the server keeps no language per account.
+fn bilingual(part: impl Fn(Lang) -> (String, String)) -> Composed {
+    let (zh_subject, zh_text) = part(Lang::Zh);
+    let (en_subject, en_text) = part(Lang::En);
+    Composed {
+        subject: format!("{zh_subject} / {en_subject}"),
+        text: format!("{zh_text}\n----\n\n{en_text}"),
+    }
+}
+
+/// The notice of a grace period ([`gono_server_core::quota::review`]): the account is over its
+/// quota, or its file services ended (D18), so it may only read and delete until it fits, and
+/// what is beyond its quota may be deleted once the grace period ends. Every notice of the
+/// period says the same, with what the account stores now; the end is given in `utc_offset`.
+pub fn quota_notice(
+    base_url: &Url,
+    notice: &gono_server_core::quota::Notice,
+    utc_offset: i64,
+) -> Composed {
+    use gono_server_core::quota::Reason;
+
+    let origin = origin(base_url);
+    let link = account_link(base_url);
+    let used = crate::admin::format_bytes(notice.room.used);
+    let quota = crate::admin::format_bytes(notice.room.limit.unwrap_or(0));
+    bilingual(|lang| {
+        let t = lang.t();
+        let end = crate::files::view::zoned(lang, notice.grace.ends_at, utc_offset);
+        match notice.grace.reason {
+            Reason::Quota => (
+                t.mail_quota_subject.to_owned(),
+                fill(
+                    t.mail_quota_text,
+                    &[&notice.username, &origin, &used, &quota, &end, &link],
+                ),
+            ),
+            Reason::Service => (
+                t.mail_service_subject.to_owned(),
+                fill(
+                    t.mail_service_text,
+                    &[&notice.username, &origin, &used, &end, &link],
+                ),
+            ),
+        }
+    })
+}
+
+/// The notice that `gono-cloud quota cleanup` deleted `files` files and `uploads` unfinished
+/// uploads (`bytes` in all) of `username`.
+pub fn quota_cleaned(
+    base_url: &Url,
+    username: &str,
+    files: usize,
+    uploads: usize,
+    bytes: u64,
+) -> Composed {
+    let origin = origin(base_url);
+    let link = account_link(base_url);
+    let (files, uploads) = (files.to_string(), uploads.to_string());
+    let bytes = crate::admin::format_bytes(bytes);
+    bilingual(|lang| {
+        let t = lang.t();
+        (
+            t.mail_cleaned_subject.to_owned(),
+            fill(
+                t.mail_cleaned_text,
+                &[username, &origin, &files, &uploads, &bytes, &link],
+            ),
+        )
+    })
+}
+
 /// Sends `message` to `to` on a task of its own, so that the request does not wait for the mail
 /// server (and its time does not depend on whether a message was sent at all). Failures are
 /// logged with `what`.

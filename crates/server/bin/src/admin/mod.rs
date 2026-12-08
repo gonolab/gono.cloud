@@ -52,6 +52,7 @@ mod codes;
 mod entitlements;
 mod pages;
 mod plugins;
+mod quota;
 mod s3;
 mod sales;
 
@@ -300,6 +301,7 @@ pub fn routes(prefix: &str) -> Router<AppState> {
         .route(&format!("{p}/users/{{name}}"), get(user_page))
         .route(&format!("{p}/users/{{name}}/enable"), post(enable))
         .route(&format!("{p}/users/{{name}}/services"), post(set_services))
+        .route(&format!("{p}/users/{{name}}/quota"), post(quota::set))
         .route(&format!("{p}/users/{{name}}/disable"), post(disable))
         .route(&format!("{p}/users/{{name}}/promote"), post(promote))
         .route(&format!("{p}/users/{{name}}/demote"), post(demote))
@@ -1221,12 +1223,19 @@ async fn users_page(
         &[&admins_text, &disabled.to_string()],
     );
     let self_service_only = done.filter.as_deref() == Some("self-service");
+    let over_quota_only = done.filter.as_deref() == Some("over-quota");
+    let graces = match quota::badges(&state, t, pages::now()).await {
+        Ok(graces) => graces,
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
     let rows = accounts
         .into_iter()
         .filter(|user| !self_service_only || user.created_via.is_self_service())
+        .filter(|user| !over_quota_only || graces.contains_key(&user.id))
         .map(|user| {
             let counts = counts.get(&user.id).copied().unwrap_or_default();
             UserRow {
+                grace: graces.get(&user.id).cloned(),
                 username: user.username.to_string(),
                 display_name: user.display_name,
                 is_admin: user.is_admin,
@@ -1253,6 +1262,7 @@ async fn users_page(
         summary,
         users: rows,
         self_service_only,
+        over_quota_only,
     };
     web::render(StatusCode::OK, &page)
 }
@@ -1450,6 +1460,11 @@ async fn user_page_response(
     };
     let t = session.chrome.t;
     let now = pages::now();
+    let chinese = session.chrome.lang == crate::i18n::Lang::Zh;
+    let quota = match quota::panel(state, t, chinese, user.id, user.username.as_str(), now).await {
+        Ok(panel) => panel,
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
     let app_passwords = passwords
         .into_iter()
         .map(|password| AppPasswordRow {
@@ -1543,6 +1558,7 @@ async fn user_page_response(
         remote,
         s3,
         products,
+        quota,
     };
     web::render(status, &page)
 }
@@ -1803,6 +1819,7 @@ async fn user_page(
         Some("created") => Some(fill(t.a_notice_created, &[name])),
         Some("enabled") => Some(t.a_notice_enabled.to_owned()),
         Some("services") => Some(t.a_notice_services.to_owned()),
+        Some("quota") => Some(t.a_notice_quota.to_owned()),
         Some("disabled") => Some(t.a_notice_disabled.to_owned()),
         Some("promoted") => Some(fill(t.a_notice_promoted, &[name])),
         Some("demoted") => Some(fill(t.a_notice_demoted, &[name])),

@@ -15,6 +15,18 @@ pub(crate) fn conflict(message: &'static str) -> S3Error {
     err
 }
 
+/// The write does not fit the quota of the account that owns the bucket, or the account is over
+/// it and may only read and delete. S3 has no such error: the code is the one Ceph's RGW sends,
+/// with `403`, which clients do not retry.
+pub(crate) fn quota_exceeded() -> S3Error {
+    let mut err = S3Error::with_message(
+        S3ErrorCode::Custom("QuotaExceeded".into()),
+        "The storage quota of the bucket's owner is used up",
+    );
+    err.set_status_code(StatusCode::FORBIDDEN);
+    err
+}
+
 /// The error of an object operation. `anonymous` requests get `AccessDenied` for missing
 /// objects too.
 pub(crate) fn object(err: ObjectError, anonymous: bool) -> S3Error {
@@ -34,6 +46,7 @@ pub(crate) fn object(err: ObjectError, anonymous: bool) -> S3Error {
         ObjectError::InsufficientStorage => {
             s3_error!(ServiceUnavailable, "The server is out of storage")
         }
+        ObjectError::QuotaExceeded => quota_exceeded(),
         ObjectError::Failed => s3_error!(InternalError),
     }
 }
@@ -60,5 +73,22 @@ pub(crate) fn io(err: std::io::Error) -> S3Error {
             s3_error!(ServiceUnavailable, "The server is out of storage")
         }
         _ => s3_error!(InternalError),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_quota_is_quota_exceeded_with_403() {
+        for err in [quota_exceeded(), object(ObjectError::QuotaExceeded, false)] {
+            assert_eq!(err.code().as_str(), "QuotaExceeded");
+            assert_eq!(err.status_code(), Some(StatusCode::FORBIDDEN));
+        }
+        assert_eq!(
+            object(ObjectError::InsufficientStorage, false).code(),
+            &S3ErrorCode::ServiceUnavailable
+        );
     }
 }

@@ -742,20 +742,25 @@ fn flashes(t: &Text, params: &Params) -> (Option<String>, Option<String>) {
 /// The storage card.
 async fn usage(state: &AppState, visitor: &Visitor) -> Usage {
     let t = visitor.t();
-    let used = state
-        .dav
-        .fs()
-        .usage(visitor.user.user_id)
-        .await
-        .map_or(0, |(used, _)| used);
-    let data_dir = state.dav.fs().layout().root().to_path_buf();
-    let disk = tokio::task::spawn_blocking(move || gono_server_dav::fs::disk_space(&data_dir))
-        .await
-        .ok()
-        .flatten();
-    Usage {
-        used: fill(t.used, &[&crate::admin::format_bytes(used)]),
-        free: disk.map(|(free, _)| fill(t.free_on_server, &[&crate::admin::format_bytes(free)])),
+    let space = state.dav.fs().usage(visitor.user.user_id).await.ok();
+    let (used, quota, free) = space.map_or((0, None, None), |space| {
+        (space.used, space.quota, space.free)
+    });
+    let bytes = crate::admin::format_bytes;
+    match quota {
+        // The server's free space only when it is less than what the quota leaves.
+        Some(quota) => Usage {
+            used: fill(t.used_of_quota, &[&bytes(used), &bytes(quota)]),
+            free: free
+                .filter(|free| *free < quota.saturating_sub(used))
+                .map(|free| fill(t.free_on_server, &[&bytes(free)])),
+            over: (used > quota).then(|| t.over_quota.to_owned()),
+        },
+        None => Usage {
+            used: fill(t.used, &[&bytes(used)]),
+            free: free.map(|free| fill(t.free_on_server, &[&bytes(free)])),
+            over: None,
+        },
     }
 }
 

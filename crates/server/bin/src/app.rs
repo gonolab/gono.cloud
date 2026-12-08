@@ -708,6 +708,11 @@ mod tests {
             Duration::from_secs(600),
             layout,
             gono_server_core::meta::MetaStore::new(pool.clone()),
+            Some(gono_server_core::quota::Quotas::new(
+                pool.clone(),
+                Arc::new(gono_server_core::products::testing()),
+                gono_server_core::config::QuotaConfig::default(),
+            )),
         )
         .await
         .unwrap();
@@ -2463,6 +2468,7 @@ mod tests {
             deleted_retention_secs: 7 * 24 * 60 * 60,
             billing_retention_years: 10,
             reminders: None,
+            quota: None,
         }
         .run_once()
         .await;
@@ -2538,5 +2544,83 @@ mod tests {
             f.send("PROPFIND", &cancelled, full, &[], "").await.status,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn chunked_uploads_count_toward_the_quota() {
+        use gono_server_core::quota;
+
+        let f = fixture().await;
+        let full = Some(f.full.as_str());
+        let alice = users::get(&f.state.db, &Username::new("alice").unwrap())
+            .await
+            .unwrap()
+            .id;
+        let cli = gono_server_core::audit::Actor::Cli;
+        quota::set_own(&f.state.db, alice, Some(20), cli, None, None, 0)
+            .await
+            .unwrap();
+        let usage = || async { quota::usage(&f.state.db, alice).await.unwrap() };
+        let destination = "http://localhost/remote.php/dav/files/alice/big.bin";
+
+        // An upload announced larger than the quota does not start.
+        let refused = f
+            .send(
+                "MKCOL",
+                &format!("{UPLOADS}/huge"),
+                full,
+                &[("Destination", destination), ("OC-Total-Length", "21")],
+                "",
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::INSUFFICIENT_STORAGE);
+
+        let session = format!("{UPLOADS}/fits");
+        f.send("MKCOL", &session, full, &[("Destination", destination)], "")
+            .await;
+        let f = &f;
+        let session = session.as_str();
+        let put = |name: &'static str, body: &'static str| async move {
+            let uri = format!("{session}/{name}");
+            f.send("PUT", &uri, full, &[], body).await.status
+        };
+        assert_eq!(put("1", "0123456789").await, StatusCode::CREATED);
+        assert_eq!(usage().await.uploads, 10);
+        // Chunks count while the upload is open: 15 more bytes do not fit.
+        assert_eq!(
+            put("2", "012345678901234").await,
+            StatusCode::INSUFFICIENT_STORAGE
+        );
+        assert_eq!(usage().await.uploads, 10);
+        assert_eq!(put("2", "0123456789").await, StatusCode::CREATED);
+        // A chunk sent again replaces the one before.
+        assert_eq!(put("1", "9876543210").await, StatusCode::NO_CONTENT);
+        assert_eq!(usage().await.uploads, 20);
+
+        // Assembling at the quota adds nothing.
+        let moved = f
+            .send(
+                "MOVE",
+                &format!("{session}/.file"),
+                full,
+                &[("Destination", destination)],
+                "",
+            )
+            .await;
+        assert_eq!(moved.status, StatusCode::CREATED, "{}", moved.body);
+        let after = usage().await;
+        assert_eq!((after.files, after.uploads), (20, 0));
+
+        // At the quota, a new chunk does not fit; a cancelled upload frees what it held.
+        let more = format!("{UPLOADS}/more");
+        f.send("MKCOL", &more, full, &[], "").await;
+        assert_eq!(
+            f.send("PUT", &format!("{more}/1"), full, &[], "x")
+                .await
+                .status,
+            StatusCode::INSUFFICIENT_STORAGE
+        );
+        f.send("DELETE", &more, full, &[], "").await;
+        assert_eq!(usage().await.total(), 20);
     }
 }

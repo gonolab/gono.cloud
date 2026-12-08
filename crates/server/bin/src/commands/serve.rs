@@ -10,6 +10,7 @@ use gono_server_core::{
     db::{self, OpenMode},
     locks::LockStore,
     meta::MetaStore,
+    quota::Quotas,
     settings,
     storage::DataLayout,
     two_factor, users,
@@ -29,7 +30,7 @@ use crate::{
     app::{self, AppState},
     auth::Authenticator,
     files::Files,
-    janitor::{EventDelivery, Janitor, Reminders},
+    janitor::{EventDelivery, Janitor, QuotaReview, Reminders},
     logging::{self, Destination},
     mail::{Mailer, SmtpMailer},
     oauth::OAuth,
@@ -307,10 +308,13 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         .clone()
         .map(|hub| tokio::spawn(notify_push::run_feed(hub, meta.clone())));
 
+    // One quota per account, for every way of storing files (`[quota]`, the tiers' quotas).
+    let quotas = Quotas::new(pool.clone(), Arc::clone(&products), config.quota.clone());
     let dav = dav_service(
         Duration::from_secs(config.webdav.max_lock_timeout_secs),
         layout,
         meta,
+        Some(quotas.clone()),
     )
     .await?;
     let uploads = ChunkedUploads::new(dav.fs().clone(), LockStore::new(pool.clone()));
@@ -374,6 +378,12 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
                 base_url: config.server.base_url.clone(),
                 products: Arc::clone(&products),
             }),
+        quota: Some(QuotaReview {
+            quotas,
+            mailer: mailer.as_ref().map(|(_, mailer)| mailer.clone()),
+            base_url: config.server.base_url.clone(),
+            utc_offset: crate::janitor::notice_offset(&products),
+        }),
     }
     .spawn();
     let delivery = EventDelivery {
@@ -626,17 +636,22 @@ fn warn_if_readable_by_others(path: &Path, key: &str) {
 }
 
 /// Builds the one `DavHandler` of the process and the service around it. Every metadata
-/// change goes through `meta`, which publishes it to its sink.
+/// change goes through `meta`, which publishes it to its sink. Writes must fit `quotas`, when
+/// given.
 pub(crate) async fn dav_service(
     max_lock_timeout: Duration,
     layout: DataLayout,
     meta: MetaStore,
+    quotas: Option<Quotas>,
 ) -> anyhow::Result<DavService> {
     let pool = meta.pool().clone();
     let instance_id = settings::instance_id(&pool)
         .await
         .context("read the instance id")?;
-    let fs = ScopedFs::new(layout, meta, instance_id);
+    let mut fs = ScopedFs::new(layout, meta, instance_id);
+    if let Some(quotas) = quotas {
+        fs = fs.with_quotas(quotas);
+    }
     let locks = SqliteLs::new(LockStore::new(pool), max_lock_timeout);
     // REPORT (filter-files) is served outside dav-server; CalDAV and CardDAV are not offered.
     let mut methods = DavMethodSet::all();

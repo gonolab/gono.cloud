@@ -257,6 +257,15 @@ pub(crate) async fn create(
         tags: crate::tags::from_header(input.tagging.as_deref())?,
         ..ObjectMeta::default()
     };
+    // An account over its quota starts no uploads.
+    let room = state
+        .fs()
+        .room(bucket.owner_id)
+        .await
+        .map_err(|_| s3_error!(InternalError))?;
+    if room.over() {
+        return Err(error::quota_exceeded());
+    }
     let now = db::unix_now();
     let ttl = i64::try_from(state.settings().multipart_ttl_secs).unwrap_or(i64::MAX);
     let upload_id = s3::create_upload(
@@ -334,7 +343,10 @@ pub(crate) async fn upload_part(
     {
         algorithms.push(upload_checksum.algorithm);
     }
-    let received = upload::receive(state, body, input.content_length, &algorithms).await?;
+    let allowance =
+        part_allowance(state, bucket.owner_id, &input.upload_id, input.part_number).await?;
+    let received =
+        upload::receive(state, body, input.content_length, &algorithms, allowance).await?;
     let trailers = req
         .trailing_headers
         .as_ref()
@@ -375,6 +387,37 @@ pub(crate) async fn upload_part(
         checksum_sha256: checksum.checksum_sha256,
         ..Default::default()
     }))
+}
+
+/// What part `part_number` of `upload_id` may hold under the quota of `owner`, who owns its
+/// bucket: `None` without a limit, else what the quota leaves once the part it would replace is
+/// credited (parts count while the upload is open). `QuotaExceeded` while `owner` is over its
+/// quota.
+async fn part_allowance(
+    state: &S3State,
+    owner: i64,
+    upload_id: &str,
+    part_number: i32,
+) -> S3Result<Option<u64>> {
+    let room = state
+        .fs()
+        .room(owner)
+        .await
+        .map_err(|_| s3_error!(InternalError))?;
+    if room.over() {
+        return Err(error::quota_exceeded());
+    }
+    if room.limit.is_none() {
+        return Ok(None);
+    }
+    let part_number = u32::try_from(part_number).unwrap_or(0);
+    let replaced = s3::parts(state.pool(), upload_id)
+        .await
+        .map_err(error::database)?
+        .iter()
+        .find(|part| part.part_number == part_number)
+        .map_or(0, |part| part.size);
+    Ok(room.allowance(replaced))
 }
 
 /// Moves the part file `temp` (`size` bytes, ETag `etag`, `checksum` in the upload's
@@ -568,6 +611,16 @@ pub(crate) async fn upload_part_copy(
         input.copy_source_if_unmodified_since.as_ref(),
     )?;
     let (start, length) = copy_range(input.copy_source_range.as_deref(), entry.size)?;
+    let allowance = part_allowance(
+        state,
+        destination.owner_id,
+        &input.upload_id,
+        input.part_number,
+    )
+    .await?;
+    if allowance.is_some_and(|allowance| length > allowance) {
+        return Err(error::quota_exceeded());
+    }
 
     let temp = upload::Temp::new_in(&state.fs().layout().tmp_dir());
     let path = temp.path().to_path_buf();
@@ -1265,6 +1318,7 @@ pub(crate) async fn complete(
                 temp.path().to_path_buf(),
                 meta,
                 condition,
+                total,
             )
             .await
         }

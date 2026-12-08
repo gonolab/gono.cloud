@@ -8,6 +8,9 @@
 //!
 //! Expired sessions are invisible to every lookup here and removed by a background task
 //! ([`purge_expired`]), never by the requests themselves.
+//!
+//! The bytes of a session's chunks (`bytes`, [`add_bytes`]) count in its account's usage
+//! ([`crate::quota`]) until the session ends.
 
 use sqlx::FromRow;
 
@@ -38,6 +41,8 @@ pub struct UploadSession {
     pub updated_at: i64,
     /// Expiry, UNIX seconds.
     pub expires_at: i64,
+    /// The bytes of its chunks.
+    pub bytes: u64,
 }
 
 #[derive(FromRow)]
@@ -50,6 +55,7 @@ struct Row {
     created_at: i64,
     updated_at: i64,
     expires_at: i64,
+    bytes: i64,
 }
 
 impl From<Row> for UploadSession {
@@ -62,12 +68,13 @@ impl From<Row> for UploadSession {
             created_at: row.created_at,
             updated_at: row.updated_at,
             expires_at: row.expires_at,
+            bytes: u64::try_from(row.bytes).unwrap_or(0),
         }
     }
 }
 
 const COLUMNS: &str =
-    "owner_id, upload_id, target_path, total_size, created_at, updated_at, expires_at";
+    "owner_id, upload_id, target_path, total_size, created_at, updated_at, expires_at, bytes";
 
 /// Creates a session. Returns `false` if a live session with this id exists already; an expired
 /// one is replaced.
@@ -176,6 +183,66 @@ pub async fn touch(pool: &Pool, owner: i64, upload_id: &str, now: i64) -> Result
         == 1;
     tx.commit().await?;
     Ok(touched)
+}
+
+/// Adds `delta` to the bytes of the chunks of session `upload_id` (live or expired), never
+/// below zero. Returns `false` if there is no such session (any more).
+pub async fn add_bytes(pool: &Pool, owner: i64, upload_id: &str, delta: i64) -> Result<bool> {
+    let mut tx = db::begin_immediate(pool).await?;
+    let updated = sqlx::query(tx.backend().pick(
+        "UPDATE upload_sessions SET bytes = max(bytes + ?, 0) \
+         WHERE owner_id = ? AND upload_id = ?",
+        "UPDATE upload_sessions SET bytes = GREATEST(bytes + ?, 0) \
+         WHERE owner_id = ? AND upload_id = ?",
+    ))
+    .bind(delta)
+    .bind(owner)
+    .bind(upload_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// Sets the bytes of the chunks of session `upload_id` to what its directory holds (`gono-cloud
+/// quota recount`). Returns the bytes recorded before, or `None` if there is no such session.
+pub async fn set_bytes(
+    pool: &Pool,
+    owner: i64,
+    upload_id: &str,
+    bytes: u64,
+) -> Result<Option<u64>> {
+    let mut tx = db::begin_immediate(pool).await?;
+    let before: Option<i64> = sqlx::query_scalar(
+        "SELECT bytes FROM upload_sessions WHERE owner_id = ? AND upload_id = ?",
+    )
+    .bind(owner)
+    .bind(upload_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if before.is_some() {
+        sqlx::query("UPDATE upload_sessions SET bytes = ? WHERE owner_id = ? AND upload_id = ?")
+            .bind(i64::try_from(bytes).unwrap_or(i64::MAX))
+            .bind(owner)
+            .bind(upload_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(before.map(|bytes| u64::try_from(bytes).unwrap_or(0)))
+}
+
+/// Every session of `owner`, live or expired, ordered by id.
+pub async fn all_of(pool: &Pool, owner: i64) -> Result<Vec<UploadSession>> {
+    let sql =
+        format!("SELECT {COLUMNS} FROM upload_sessions WHERE owner_id = ? ORDER BY upload_id");
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(owner)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(UploadSession::from).collect())
 }
 
 /// Deletes a session (live or expired). Returns `false` if there was none.

@@ -6,7 +6,8 @@
 //! holds what the file system cannot: stable numeric file ids (`oc:fileid`), ETags, recursive
 //! folder sizes (`oc:size`), favorites and dead properties. The WebDAV layer performs a change
 //! on disk first and then reports it here; each report is one `BEGIN IMMEDIATE` transaction
-//! that updates the entry, its subtree, every ancestor collection and the change log together.
+//! that updates the entry, its subtree, every ancestor collection, the owner's usage
+//! (`storage_usage`, see [`crate::quota`]) and the change log together.
 //!
 //! # ETags
 //!
@@ -1298,6 +1299,9 @@ impl MetaStore {
             .await?;
         }
 
+        // The owner's usage follows the rows (`storage_usage`, [`crate::quota`]).
+        crate::quota::count_file_bytes(&mut tx, owner).await?;
+
         if dry_run {
             tx.rollback().await?;
         } else {
@@ -1645,11 +1649,13 @@ async fn delete_subtree(tx: &mut Tx, owner: i64, rel: &RelPath) -> Result<i64> {
     Ok(removed)
 }
 
-/// Gives every ancestor of `rel` a new ETag and adds `delta` to its recursive size.
+/// Gives every ancestor of `rel` a new ETag and adds `delta` to its recursive size, and to the
+/// bytes of the owner's files (`storage_usage`, [`crate::quota`]).
 ///
 /// Sizes are clamped at zero: they can only drift (after changes behind the server's back)
 /// until the next `rescan`, and a drifted size must never make a write fail.
 async fn propagate(tx: &mut Tx, owner: i64, rel: &RelPath, delta: i64) -> Result<()> {
+    crate::quota::add_file_bytes(tx, owner, delta).await?;
     for ancestor in rel.ancestors() {
         sqlx::query(tx.backend().pick(
             "UPDATE files SET etag = ?, size = max(size + ?, 0) WHERE owner_id = ? AND rel_path = ?",
