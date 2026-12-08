@@ -25,6 +25,7 @@ impl Channel for Test {
         Support {
             receipts: true,
             mandates: false,
+            bills: false,
         }
     }
 

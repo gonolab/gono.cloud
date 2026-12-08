@@ -95,6 +95,12 @@ impl Channel for WeChatPay {
         Support {
             receipts: false,
             mandates: settings().is_ok_and(|settings| settings.papay.is_some()),
+            bills: settings().is_ok_and(|settings| {
+                settings
+                    .papay
+                    .as_ref()
+                    .is_some_and(|papay| papay.bills_plan_id.is_some())
+            }),
         }
     }
 

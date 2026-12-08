@@ -14,6 +14,9 @@
 //!   between 07:00 and 22:00 China time); the charge is made from the second day after
 //!   (`/pay/pappayapply`, trade type `PAP`). WeChat accepts it and reports the result later
 //!   (notification, `/pay/orderquery`).
+//! - **Mandates of bills** (`MandateKind::Bills`, D42) are signed alone with `bills_plan_id`, a
+//!   template whose deductions vary (非固定金额), and each charge is one postpaid bill's amount,
+//!   never above the mandate's price, the cap. Without `bills_plan_id` the channel signs none.
 //! - **Where a mandate stands**: `/papay/querycontract`; **cancelling**: `/papay/deletecontract`.
 //! - **Notifications** of signing, cancelling, charges and payments come as XML signed with
 //!   the API v2 key, to the channel's notify route like the others.
@@ -25,8 +28,8 @@ use gono_plugin_sdk::{
     encoding::hex_encode,
     form, http,
     payment::{
-        Action, Answer, Error, Mandate, MandateReport, MandateReportKind, Notified, Order, Payer,
-        Report, ReportKind,
+        Action, Answer, Error, Mandate, MandateKind, MandateReport, MandateReportKind, Notified,
+        Order, Payer, Report, ReportKind,
     },
     store, time,
     types::{Client, Method as HttpMethod, Money, Refusal},
@@ -48,6 +51,10 @@ const NOTICE_DAYS: i64 = 3;
 pub(crate) struct Papay {
     /// The ID of the auto-renewal template (模板ID) of the merchant platform.
     pub plan_id: String,
+    /// The ID of a template whose deductions vary (非固定金额), for mandates that pay postpaid
+    /// bills; without it the channel signs none (`supports().bills` is false).
+    #[serde(default)]
+    pub bills_plan_id: Option<String>,
     /// How API v2 requests are signed with key `api-v2`: `HMAC-SHA256` (the default) or
     /// `MD5`.
     #[serde(default = "hmac_sha256")]
@@ -73,6 +80,15 @@ impl Papay {
 /// The settings and their papay part, or `unsupported` without it.
 fn papay(settings: &Settings) -> Result<&Papay, Error> {
     settings.papay.as_ref().ok_or(Error::Unsupported)
+}
+
+/// The template `mandate` is signed with: the one of bills for a mandate of bills (which
+/// needs one), else the template of renewals.
+fn plan_id(papay: &Papay, mandate: &Mandate) -> Result<String, Error> {
+    match mandate.kind {
+        MandateKind::Renewal => Ok(papay.plan_id.clone()),
+        MandateKind::Bills => papay.bills_plan_id.clone().ok_or(Error::Unsupported),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -318,6 +334,11 @@ pub(crate) fn create(
     if mandate.price.currency != CNY {
         return Err(Error::Unsupported);
     }
+    // A mandate of bills needs its template, and is signed alone.
+    plan_id(papay, &mandate)?;
+    if mandate.kind == MandateKind::Bills && first.is_some() {
+        return Err(Error::Unsupported);
+    }
     match first {
         Some(order) => pay_and_sign(settings, papay, &mandate, &order, &return_url, &payer),
         None => sign_only(settings, papay, &mandate, &payer),
@@ -332,7 +353,8 @@ fn contract_fields(
 ) -> Vec<(&'static str, String)> {
     vec![
         ("mch_id", settings.mchid.clone()),
-        ("plan_id", papay.plan_id.clone()),
+        // `create` refused a mandate without its template.
+        ("plan_id", plan_id(papay, mandate).unwrap_or_default()),
         ("contract_code", mandate.number.clone()),
         ("request_serial", mandate.id.to_string()),
         ("contract_display_account", mandate.number.clone()),
@@ -663,7 +685,7 @@ pub(crate) fn mandate_query(
     let pairs = vec![
         ("appid", appid),
         ("mch_id", settings.mchid.clone()),
-        ("plan_id", papay.plan_id.clone()),
+        ("plan_id", plan_id(papay, &mandate)?),
         ("contract_code", mandate.number.clone()),
         ("version", "1.0".to_owned()),
     ];
@@ -706,7 +728,7 @@ pub(crate) fn cancel(settings: &Settings, mandate: Mandate) -> Result<(), Error>
     let mut pairs = vec![
         ("appid", appid),
         ("mch_id", settings.mchid.clone()),
-        ("plan_id", papay.plan_id.clone()),
+        ("plan_id", plan_id(papay, &mandate)?),
         (
             "contract_termination_remark",
             "auto-renewal cancelled".to_owned(),

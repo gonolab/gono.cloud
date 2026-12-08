@@ -171,8 +171,18 @@ interface payment-types {
         client: client,
     }
 
+    /// What a mandate pays.
+    enum mandate-kind {
+        /// Each period of `plan`, at `price`.
+        renewal,
+        /// The account's postpaid bills as they are issued: each charge is a bill's amount,
+        /// which varies from one to the next and is never above `price`, the cap the buyer
+        /// consented to. Its `plan` is `bills`.
+        bills,
+    }
+
     /// An auto-renewal (委托代扣): the channel charges `price` each period on the engine's
-    /// request, until either side cancels it.
+    /// request, until either side cancels it; or, of kind `bills`, each bill up to `price`.
     record mandate {
         id: s64,
         /// The number the channel sees, unique; ASCII letters and digits, at most 32.
@@ -182,10 +192,12 @@ interface payment-types {
         plan: string,
         /// What the buyer sees on the channel's page.
         description: string,
-        /// The price of each period.
+        /// The price of each period; of bills, the most one charge may be.
         price: money,
         /// The channel's id of the mandate, once signed.
         channel-ref: option<string>,
+        /// What it pays.
+        kind: mandate-kind,
     }
 
     /// What a channel does beyond one-time payments.
@@ -194,6 +206,10 @@ interface payment-types {
         receipts: bool,
         /// Auto-renewal: the `mandates` export.
         mandates: bool,
+        /// Mandates of bills (`mandate-kind.bills`): charges of varying amounts up to a cap,
+        /// signed without a first payment. Counts only with `mandates`; the engine offers no
+        /// channel without it for postpaid bills.
+        bills: bool,
     }
 
     variant error {

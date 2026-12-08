@@ -146,6 +146,7 @@ impl Channel for ExampleStore {
         Support {
             receipts: true,
             mandates: false,
+            bills: false,
         }
     }
 

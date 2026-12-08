@@ -516,6 +516,7 @@ async fn query_refund_close_receipt_and_mandates() {
         description: "monthly".into(),
         price: order("A1").price,
         channel_ref: None,
+        kind: gono_server_plugins::payment_types::MandateKind::Renewal,
     };
     assert_eq!(
         plugin.mandate_cancel(&mandate).await.unwrap(),

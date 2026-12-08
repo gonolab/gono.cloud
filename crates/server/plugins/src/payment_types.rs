@@ -295,6 +295,28 @@ pub struct Mandate {
     pub price: Money,
     #[cfg_attr(feature = "runtime", component(name = "channel-ref"))]
     pub channel_ref: Option<String>,
+    /// What it pays.
+    #[serde(default)]
+    pub kind: MandateKind,
+}
+
+/// What a mandate pays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(enum)
+)]
+#[repr(u8)]
+pub enum MandateKind {
+    /// Each period of its plan, at its price.
+    #[default]
+    #[cfg_attr(feature = "runtime", component(name = "renewal"))]
+    Renewal,
+    /// Postpaid bills, each at most its price (the cap).
+    #[cfg_attr(feature = "runtime", component(name = "bills"))]
+    Bills,
 }
 
 /// What a channel does beyond one-time payments.
@@ -307,6 +329,9 @@ pub struct Mandate {
 pub struct Support {
     pub receipts: bool,
     pub mandates: bool,
+    /// Mandates of bills: charges of varying amounts up to a cap.
+    #[serde(default)]
+    pub bills: bool,
 }
 
 /// A channel's error.

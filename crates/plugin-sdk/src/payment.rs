@@ -37,6 +37,7 @@ pub trait Channel {
         Support {
             receipts: false,
             mandates: false,
+            bills: false,
         }
     }
 
