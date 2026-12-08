@@ -125,6 +125,7 @@ async fn deleted_accounts_keep_their_audit_records_and_anonymized_orders() {
             "account.deleted",
             "order.refunded",
             "entitlement.granted",
+            "order.paid",
             "password.set"
         ]
     );

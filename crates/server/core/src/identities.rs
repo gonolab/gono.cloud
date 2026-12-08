@@ -284,6 +284,18 @@ pub async fn list(pool: &Pool, user_id: i64) -> Result<Vec<Identity>> {
     Ok(identities)
 }
 
+/// The subject of identity `id` (a WeChat openid), if the identity exists: for the payment
+/// channels that charge a WeChat user (WeChat Pay's JSAPI in the mini program). Never shown,
+/// never logged.
+pub async fn subject(pool: &Pool, id: i64) -> Result<Option<String>> {
+    let subject: Option<Text> =
+        sqlx::query_scalar("SELECT subject FROM external_identities WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(subject.map(|text| text.0))
+}
+
 /// The identity of `provider` and `realm` bound to account `user_id`, if there is one.
 pub async fn of_account(
     pool: &Pool,

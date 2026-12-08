@@ -192,6 +192,36 @@ pub async fn refund(
     new: &NewRefund<'_>,
     now: i64,
 ) -> Result<std::result::Result<Refund, Refusal>> {
+    let mut tx = db::begin_immediate(pool).await?;
+    let refund = refund_in(&mut tx, products, new, now).await?;
+    if refund.is_ok() {
+        tx.commit().await?;
+    }
+    Ok(refund)
+}
+
+/// What the payment of `order` has left to give back: its amount less its refunds.
+pub async fn left(pool: &Pool, order: &Order) -> Result<i64> {
+    let mut conn = pool.acquire().await?;
+    Ok(order.amount - refunded_in(&mut conn, order.id).await?)
+}
+
+/// What [`refund`] would refuse `new` for, without recording it: the checks a refund through a
+/// payment channel makes before it asks the channel. `Ok` with what the payment has left.
+pub async fn check(pool: &Pool, new: &NewRefund<'_>) -> Result<std::result::Result<i64, Refusal>> {
+    let mut conn = pool.acquire().await?;
+    let Some(order) = orders::get_in(&mut conn, new.order_id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    check_in(&mut conn, &order, new).await
+}
+
+/// The checks of `new` against its `order`: `Ok` with what the payment has left.
+async fn check_in(
+    conn: &mut AnyConnection,
+    order: &Order,
+    new: &NewRefund<'_>,
+) -> Result<std::result::Result<i64, Refusal>> {
     if new.reason.len() > 255
         || new
             .channel_ref
@@ -199,15 +229,10 @@ pub async fn refund(
     {
         return Ok(Err(Refusal::TooLong));
     }
-    let mut tx = db::begin_immediate(pool).await?;
-    let Some(order) = orders::get_in(&mut tx, new.order_id).await? else {
-        return Ok(Err(Refusal::NotFound));
-    };
     if order.status != Status::Paid {
         return Ok(Err(Refusal::NotPaid));
     }
-    let refunded = refunded_in(&mut tx, order.id).await?;
-    let left = order.amount - refunded;
+    let left = order.amount - refunded_in(conn, order.id).await?;
     let least = if new.effect == Effect::Full { 0 } else { 1 };
     if new.amount < least || new.amount > left {
         return Ok(Err(Refusal::Amount));
@@ -215,30 +240,62 @@ pub async fn refund(
     if new.effect == Effect::Shrink && !matches!(order.kind, Kind::Plan | Kind::Upgrade) {
         return Ok(Err(Refusal::CannotShrink));
     }
-    let id = db::next_id(&mut tx, "refunds").await?;
+    if new.effect == Effect::Full && matches!(order.kind, Kind::Plan | Kind::Upgrade) {
+        // Taking back time that a paid upgrade took over would leave the upgrade without it.
+        let upgrade: Option<i64> = sqlx::query_scalar(
+            "SELECT orders.id FROM entitlement_grants JOIN orders ON orders.id = \
+             entitlement_grants.cut_by WHERE entitlement_grants.order_id = ? \
+             AND orders.status = 'paid' ORDER BY entitlement_grants.id LIMIT 1",
+        )
+        .bind(order.id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(upgrade) = upgrade {
+            return Ok(Err(Refusal::UpgradeFirst(upgrade)));
+        }
+    }
+    Ok(Ok(left))
+}
+
+/// [`refund`] inside `tx`, which the caller commits; a refusal may leave changes in `tx`, so the
+/// caller rolls it back then.
+pub(crate) async fn refund_in(
+    tx: &mut Tx,
+    products: &Products,
+    new: &NewRefund<'_>,
+    now: i64,
+) -> Result<std::result::Result<Refund, Refusal>> {
+    let Some(order) = orders::get_in(tx, new.order_id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if let Err(refusal) = check_in(tx, &order, new).await? {
+        return Ok(Err(refusal));
+    }
+    let refunded = refunded_in(tx, order.id).await?;
+    let id = db::next_id(tx, "refunds").await?;
     let account: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
         .bind(order.user_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
     let secs = match new.effect {
         Effect::Keep => 0,
-        Effect::Full => match take_back_in(&mut tx, products, &order, id, now).await? {
+        Effect::Full => match take_back_in(tx, products, &order, id, now).await? {
             Ok(secs) => secs,
             Err(refusal) => return Ok(Err(refusal)),
         },
-        Effect::Shrink => shrink_in(&mut tx, products, &order, refunded + new.amount, now).await?,
+        Effect::Shrink => shrink_in(tx, products, &order, refunded + new.amount, now).await?,
     };
     if new.effect == Effect::Full {
         sqlx::query("UPDATE orders SET status = 'refunded', updated_at = ? WHERE id = ?")
             .bind(now)
             .bind(order.id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     } else {
         sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
             .bind(now)
             .bind(order.id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
     let refund = Refund {
@@ -269,11 +326,11 @@ pub async fn refund(
     .bind(&refund.actor)
     .bind(refund.channel_ref.as_deref())
     .bind(now)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if account.is_some() {
         audit::record_in(
-            &mut tx,
+            tx,
             &Record::new(order.user_id, "order.refunded", new.actor)
                 .client_ip(new.client_ip)
                 .details(serde_json::json!({
@@ -289,7 +346,6 @@ pub async fn refund(
         )
         .await?;
     }
-    tx.commit().await?;
     Ok(Ok(refund))
 }
 
@@ -326,19 +382,8 @@ async fn take_back_in(
     let product = products.find(&order.product);
     match order.kind {
         Kind::Plan | Kind::Upgrade => {
+            // `check_in` refused time that a paid upgrade took over.
             let grants = grants_of_in(tx, order.id).await?;
-            for (grant, _) in &grants {
-                if let Some(upgrade) = grant.cut_by {
-                    let status: Option<String> =
-                        sqlx::query_scalar("SELECT status FROM orders WHERE id = ?")
-                            .bind(upgrade)
-                            .fetch_optional(&mut **tx)
-                            .await?;
-                    if status.as_deref() == Some(Status::Paid.as_str()) {
-                        return Ok(Err(Refusal::UpgradeFirst(upgrade)));
-                    }
-                }
-            }
             let secs = grants.iter().map(|(grant, _)| grant.effective_secs()).sum();
             sqlx::query(
                 "UPDATE entitlement_grants SET revoked_at = ?, revoked_by = ? \

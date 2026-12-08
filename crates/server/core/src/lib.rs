@@ -23,7 +23,8 @@
 //!   account is deleted; [`quotes`] prices a purchase, [`timeline`] lays out its time,
 //!   [`coupons`], [`trials`] and [`refunds`] are the rest of selling, and [`deletion`] says
 //!   what deleting an account ends.
-//! - [`payments`]: the payment channels (`[payments.<id>]`), each a plugin.
+//! - [`payments`]: the payment channels (`[payments.<id>]`), each a plugin;
+//!   [`payment_refunds`] are the refunds asked of them.
 //! - [`plugin_config`]: what the configuration says about a plugin: its component, hash, hosts,
 //!   keys and settings.
 //! - [`plugin_store`]: the key-value store of plugins.
@@ -67,6 +68,7 @@ pub mod meta;
 pub mod orders;
 pub mod password;
 pub mod path;
+pub mod payment_refunds;
 pub mod payments;
 pub mod plugin_config;
 pub mod plugin_store;
