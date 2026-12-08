@@ -26,7 +26,7 @@ use crate::{
     db::Pool,
     entitlements::{self, Source},
     error::{Error, Result},
-    products::{MAX_PLAN_DAYS, MAX_PLAN_MONTHS, Plan, Product, Products},
+    products::{Length, MAX_PLAN_DAYS, MAX_PLAN_MONTHS, Plan, Product, Products},
 };
 
 /// The longest note a plugin may keep with a grant, in characters.
@@ -307,11 +307,12 @@ impl Adjust {
     }
 }
 
-/// The months and days a grant of `plan` gives.
+/// The months and days a grant of `plan` gives ([`Plan::length`]): a perpetual plan's update
+/// period.
 pub fn plan_length(plan: &Plan) -> (u32, u32) {
-    match (plan.months, plan.days) {
-        (Some(months), _) => (months, 0),
-        (None, days) => (0, days.unwrap_or(0)),
+    match plan.length() {
+        Length::Months(months) => (months, 0),
+        Length::Days(days) => (0, days),
     }
 }
 

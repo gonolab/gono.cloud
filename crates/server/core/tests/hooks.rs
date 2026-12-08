@@ -180,6 +180,7 @@ impl Hooks for Plugin {
 fn registry_with(plugin: Arc<Plugin>) -> Products {
     let mut registry = Products::from_toml(&format!(
         "{}\n[products.example-app.plans.trial]\ndays = 7\ntrial = true\n\
+         [products.example-app.plans.forever]\nkind = \"perpetual\"\nupdates_months = 12\n\
          [products.example-app.sale.prices.CNY]\nmonth = \"28.80\"\nyear = \"198.80\"\n",
         products::TESTING
     ))
@@ -402,11 +403,39 @@ async fn adjust_grant_changes_the_grants_of_admins_and_orders() {
         entitlement.unwrap().paid_until,
         add_months(NOW + 60, 1) + 3 * DAY
     );
-    let adjusted = plugin.adjusted.lock().unwrap();
-    let last = adjusted.last().unwrap();
+    {
+        let adjusted = plugin.adjusted.lock().unwrap();
+        let last = adjusted.last().unwrap();
+        assert_eq!(
+            (last.source, last.reference.as_str()),
+            (Source::Order, placed.id.to_string().as_str())
+        );
+    }
+
+    // A perpetual plan is drafted with its update period.
+    let carol = user(&pool, "carol").await;
+    let (product, plan) = registry.plan(PRODUCT, "forever").unwrap();
+    let (entitlement, _) = entitlements::grant(
+        &pool,
+        &registry,
+        carol,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert!(entitlement.perpetual);
     assert_eq!(
-        (last.source, last.reference.as_str()),
-        (Source::Order, placed.id.to_string().as_str())
+        entitlement.updates_until,
+        Some(add_months(NOW, 12) + 3 * DAY)
+    );
+    let adjusted = plugin.adjusted.lock().unwrap();
+    assert_eq!(
+        (
+            adjusted.last().unwrap().months,
+            adjusted.last().unwrap().days
+        ),
+        (12, 0)
     );
 }
 
