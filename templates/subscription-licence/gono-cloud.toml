@@ -1,0 +1,84 @@
+# Template T1, a subscription licence: the tables to add to /etc/gono-cloud/gono-cloud.toml for a
+# product "my-app" (rename it: [a-z0-9-]{1,32}, the slug its apps send). The rest of the file
+# (server, database, [licence], [payments.*]) is the server's own: config.example.toml.
+# `gono-cloud config check` shows what the server makes of it, the plugin's exports included.
+
+[products.my-app]
+name = "My App"
+name_zh = "我的应用"
+site_name = "My App"
+class = "licence-only"            # licences for the app, no remote access
+seats = 3                         # devices that may hold a licence at once
+
+# The plugin: built from ./plugin (README.md). Its SHA-256 pins the file: change it with the file.
+plugin = "plugins/my-app.wasm"    # relative to this file
+plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-app.wasm` prints>"
+# The plugin's webhook host, and only that one.
+http_hosts = ["hooks.example.com"]
+# The key that signs the webhook's posts (X-Gono-Signature): a secret both ends know, such as
+# `openssl rand -hex 32 > keys/my-app-webhook.key` (0600). A text file's last line break is not
+# part of the secret. The plugin never sees it.
+keys = { webhook = "keys/my-app-webhook.key" }
+
+[products.my-app.settings]
+# Not a single setting is needed: each one turns a part of the plugin on.
+max_days_ahead = 400              # no buying the same plan again while paid for 400 days ahead
+first_order_days = 7              # a first paid order adds 7 days
+webhook_url = "https://hooks.example.com/gono/my-app"
+help_url = "https://example.com/my-app/help"
+
+# Fields of the licence tokens by tier, beside the engine's (docs/account-api.md).
+[products.my-app.settings.claims.basic]
+edition = "basic"
+max_projects = 5
+[products.my-app.settings.claims.pro]
+edition = "pro"
+max_projects = 100
+
+[products.my-app.tiers.basic]
+rank = 1
+features = ["sync"]
+
+[products.my-app.tiers.pro]
+rank = 2
+seats = 5
+features = ["sync", "export-pdf"]
+
+[products.my-app.plans.basic-month]
+tier = "basic"
+months = 1
+name = "Basic, monthly"
+name_zh = "基础版按月"
+
+[products.my-app.plans.basic-year]
+tier = "basic"
+months = 12
+name = "Basic, yearly"
+name_zh = "基础版按年"
+
+[products.my-app.plans.pro-year]
+tier = "pro"
+months = 12
+name = "Pro, yearly"
+name_zh = "专业版按年"
+
+[products.my-app.plans.trial]
+tier = "pro"
+days = 7
+trial = true
+
+[products.my-app.sale]
+terms_url = "https://example.com/my-app/terms"
+utc_offset = "+08:00"
+
+[products.my-app.sale.prices.CNY]
+basic-month = "12.00"
+basic-year = "98.00"
+pro-year = "198.00"
+
+[products.my-app.sale.seat_prices.CNY]
+pro = "6.00"
+
+# The pages of ./pages: /products/my-app, its purchase page's text and its footer.
+[pages]
+dir = "pages"
