@@ -54,10 +54,11 @@ pub use stub::Host;
 
 use events::Event;
 use payment_types::{
-    Action, Error as PaymentError, Mandate, Method, NotificationRequest, Notified, Order, Payer,
-    ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
+    Action, Error as PaymentError, Mandate, MandateReport, Method, NotificationRequest, Notified,
+    Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
 };
 use product_types::{Claim, CodeInfo, Device, Grant, Purchase, Request, Response};
+use types::Timestamp;
 use types::{AccountId, Client, Refusal};
 
 /// The version of the WIT package this host serves. Plugins built for `1.x` with `x` up to the
@@ -373,11 +374,20 @@ pub trait Payment: Send + Sync {
         return_url: &str,
         payer: &Payer,
     ) -> Result<Result<Action, PaymentError>, CallError>;
+    async fn mandate_notice(
+        &self,
+        mandate: &Mandate,
+        order: &Order,
+    ) -> Result<Result<Option<Timestamp>, PaymentError>, CallError>;
     async fn mandate_charge(
         &self,
         mandate: &Mandate,
         order: &Order,
     ) -> Result<Result<Report, PaymentError>, CallError>;
+    async fn mandate_query(
+        &self,
+        mandate: &Mandate,
+    ) -> Result<Result<Option<MandateReport>, PaymentError>, CallError>;
     async fn mandate_cancel(
         &self,
         mandate: &Mandate,
@@ -434,6 +444,8 @@ pub struct Set {
     /// The currencies each payment channel charges (`[payments.<id>] currencies`), so that a
     /// reload changes them with the plugins.
     pub currencies: BTreeMap<String, Vec<String>>,
+    /// The store products of each store channel (`[payments.<id>.skus]`), with the plugins.
+    pub skus: BTreeMap<String, BTreeMap<String, gono_server_core::payments::SkuConfig>>,
 }
 
 impl Set {
@@ -518,6 +530,7 @@ pub async fn load_payments(
             Ok(loaded) => {
                 set.insert(id, loaded);
                 set.currencies.insert(id.clone(), config.currencies.clone());
+                set.skus.insert(id.clone(), config.skus.clone());
             }
             Err(error) => errors.push((id.clone(), error)),
         }

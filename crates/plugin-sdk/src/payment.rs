@@ -83,9 +83,26 @@ pub trait Channel {
         Err(Error::Unsupported)
     }
 
+    /// Tells the buyer of the coming charge of `order` (with `mandates` in [`Support`]):
+    /// when the charge may be made at the earliest, or `None` (the default) for at once.
+    fn mandate_notice(
+        mandate: Mandate,
+        order: Order,
+    ) -> Result<Option<crate::types::Timestamp>, Error> {
+        let _ = (mandate, order);
+        Ok(None)
+    }
+
     /// Charges a signed auto-renewal (with `mandates` in [`Support`]).
     fn mandate_charge(mandate: Mandate, order: Order) -> Result<Report, Error> {
         let _ = (mandate, order);
+        Err(Error::Unsupported)
+    }
+
+    /// Where an auto-renewal stands at the channel (with `mandates` in [`Support`]); `None`
+    /// while it is not signed.
+    fn mandate_query(mandate: Mandate) -> Result<Option<MandateReport>, Error> {
+        let _ = mandate;
         Err(Error::Unsupported)
     }
 
@@ -161,11 +178,26 @@ macro_rules! export_payment {
                 ) -> ::std::result::Result<p::Action, p::Error> {
                     <$ty as p::Channel>::mandate_create(mandate, first, return_url, payer)
                 }
+                fn mandate_notice(
+                    mandate: p::Mandate,
+                    order: p::Order,
+                ) -> ::std::result::Result<
+                    ::std::option::Option<$crate::types::Timestamp>,
+                    p::Error,
+                > {
+                    <$ty as p::Channel>::mandate_notice(mandate, order)
+                }
                 fn mandate_charge(
                     mandate: p::Mandate,
                     order: p::Order,
                 ) -> ::std::result::Result<p::Report, p::Error> {
                     <$ty as p::Channel>::mandate_charge(mandate, order)
+                }
+                fn mandate_query(
+                    mandate: p::Mandate,
+                ) -> ::std::result::Result<::std::option::Option<p::MandateReport>, p::Error>
+                {
+                    <$ty as p::Channel>::mandate_query(mandate)
                 }
                 fn mandate_cancel(mandate: p::Mandate) -> ::std::result::Result<(), p::Error> {
                     <$ty as p::Channel>::mandate_cancel(mandate)

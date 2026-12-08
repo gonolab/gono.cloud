@@ -289,6 +289,35 @@ pub fn event_of(queued: &outbox::Queued) -> Option<events::Event> {
         outbox::Event::EntitlementLapsed { paid_until } => {
             EventKind::EntitlementLapsed(EntitlementEnd { paid_until })
         }
+        outbox::Event::MandateCreated {
+            mandate,
+            channel,
+            plan,
+        } => EventKind::MandateCreated(events::MandateEvent {
+            mandate,
+            channel,
+            plan,
+        }),
+        outbox::Event::MandateCancelled {
+            mandate,
+            channel,
+            plan,
+        } => EventKind::MandateCancelled(events::MandateEvent {
+            mandate,
+            channel,
+            plan,
+        }),
+        outbox::Event::MandateChargeFailed {
+            mandate,
+            channel,
+            plan,
+            reason,
+        } => EventKind::MandateChargeFailed(events::MandateChargeFailed {
+            mandate,
+            channel,
+            plan,
+            reason,
+        }),
         outbox::Event::DeviceRegistered { device } => {
             EventKind::DeviceRegistered(events::DeviceEvent { device })
         }

@@ -13,11 +13,11 @@ use super::bindings::exports::gono::commerce::{
 use super::imports::State;
 use crate::events::Event;
 use crate::payment_types::{
-    Action, Error as PaymentError, Mandate, Method, NotificationRequest, Notified, Order, Payer,
-    ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
+    Action, Error as PaymentError, Mandate, MandateReport, Method, NotificationRequest, Notified,
+    Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
 };
 use crate::product_types::{Claim, CodeInfo, Device, Grant, Purchase, Request, Response};
-use crate::types::{AccountId, Client, Refusal};
+use crate::types::{AccountId, Client, Refusal, Timestamp};
 use crate::{CallError, Hooks, Inspection, LoadError, Payment, Plugin, Product, World};
 
 /// Calls an export: `invoke!(wasm, "export", indices, |guest, store| guest.call_x(store, ...))`.
@@ -233,6 +233,29 @@ impl Payment for WasmPayment {
         };
         invoke!(self.wasm, "mandate-charge", mandates, |guest, store| guest
             .call_mandate_charge(store, mandate, order))
+    }
+
+    async fn mandate_notice(
+        &self,
+        mandate: &Mandate,
+        order: &Order,
+    ) -> Result<Result<Option<Timestamp>, PaymentError>, CallError> {
+        let Some(mandates) = &self.mandates else {
+            return Ok(Err(PaymentError::Unsupported));
+        };
+        invoke!(self.wasm, "mandate-notice", mandates, |guest, store| guest
+            .call_mandate_notice(store, mandate, order))
+    }
+
+    async fn mandate_query(
+        &self,
+        mandate: &Mandate,
+    ) -> Result<Result<Option<MandateReport>, PaymentError>, CallError> {
+        let Some(mandates) = &self.mandates else {
+            return Ok(Err(PaymentError::Unsupported));
+        };
+        invoke!(self.wasm, "mandate-query", mandates, |guest, store| guest
+            .call_mandate_query(store, mandate))
     }
 
     async fn mandate_cancel(

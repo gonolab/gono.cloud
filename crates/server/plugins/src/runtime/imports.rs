@@ -328,6 +328,15 @@ impl crypto::Host for State {
         Ok(self.plugin.keys.hmac_sha256(&key, &data))
     }
 
+    async fn keyed_digest(
+        &mut self,
+        key: crypto::Secret,
+        algorithm: crypto::KeyedDigestAlgorithm,
+        data: Vec<u8>,
+    ) -> wasmtime::Result<Result<Vec<u8>, crypto::Error>> {
+        Ok(self.plugin.keys.keyed_digest(&key, algorithm, &data))
+    }
+
     async fn sign(
         &mut self,
         key: String,

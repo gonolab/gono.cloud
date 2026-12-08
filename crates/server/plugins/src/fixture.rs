@@ -152,9 +152,16 @@ pub enum Call {
         return_url: String,
         payer: Payer,
     },
+    MandateNotice {
+        mandate: Mandate,
+        order: Order,
+    },
     MandateCharge {
         mandate: Mandate,
         order: Order,
+    },
+    MandateQuery {
+        mandate: Mandate,
     },
     MandateCancel {
         mandate: Mandate,
@@ -198,7 +205,9 @@ impl Call {
             Call::Refund { .. } => "refund",
             Call::Receipt { .. } => "receipt",
             Call::MandateCreate { .. } => "mandate-create",
+            Call::MandateNotice { .. } => "mandate-notice",
             Call::MandateCharge { .. } => "mandate-charge",
+            Call::MandateQuery { .. } => "mandate-query",
             Call::MandateCancel { .. } => "mandate-cancel",
             Call::MayBuy { .. } => "may-buy",
             Call::AdjustGrant { .. } => "adjust-grant",
@@ -347,8 +356,14 @@ async fn call(plugin: &Plugin, call: &Call) -> Value {
             p.mandate_create(mandate, first.as_ref(), return_url, payer)
                 .await,
         ),
+        (Plugin::Payment(p), Call::MandateNotice { mandate, order }) => {
+            result(p.mandate_notice(mandate, order).await)
+        }
         (Plugin::Payment(p), Call::MandateCharge { mandate, order }) => {
             result(p.mandate_charge(mandate, order).await)
+        }
+        (Plugin::Payment(p), Call::MandateQuery { mandate }) => {
+            result(p.mandate_query(mandate).await)
         }
         (Plugin::Payment(p), Call::MandateCancel { mandate }) => {
             result(p.mandate_cancel(mandate).await)
