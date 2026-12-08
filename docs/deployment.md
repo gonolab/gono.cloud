@@ -475,9 +475,11 @@ quota = "200 GB"   # while a plan of this tier runs
 - **Nothing is deleted on its own.** After a grace period ended, `gono quota cleanup` lists, for
   every such account, what is beyond its quota: its unfinished uploads, then its files, least
   recently modified first, until it fits (all of them when its file services lapsed). Only
-  with `--yes` does it delete them, for good: there is no trash. A file written after the list
-  was made stays. Each account cleaned up is audited as `quota.cleaned` (files, uploads and
-  bytes) and told by mail. Folders stay, emptied or not.
+  with `--yes` does it delete them, for good: there is no trash. It looks at each account
+  again before it lists it and once more before it deletes, so an account that renewed, topped
+  up or paid since the last review keeps what now fits; a file written after the list was made
+  stays. Each account cleaned up is audited as `quota.cleaned` (files, uploads and bytes) and
+  told by mail. Folders stay, emptied or not.
 
 ```sh
 gono quota show                      # the accounts in a grace period, and when it ends

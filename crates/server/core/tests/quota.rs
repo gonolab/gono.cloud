@@ -480,10 +480,63 @@ async fn lapsed_file_services_start_a_grace_period() {
     assert_eq!(plan.target, 0);
     assert_eq!(plan.files.len(), 1);
 
-    // A renewal ends it.
+    // A renewal ends it, before the janitor's next review: a cleanup reviews the account
+    // first and finds nothing to delete.
     grant(&f.pool, alice, "small-month", ended).await;
-    let reviewed = quota::review(&quotas, ended + 1, 100).await.unwrap();
-    assert_eq!(reviewed.cleared, 1);
+    assert!(
+        quota::plan_cleanup(&quotas, alice, ended + 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        quotas
+            .status(alice, ended + 1)
+            .await
+            .unwrap()
+            .grace
+            .is_none()
+    );
+    let reviewed = quota::review(&quotas, ended + 2, 100).await.unwrap();
+    assert_eq!((reviewed.started, reviewed.cleared), (0, 0));
+}
+
+/// A cleanup plans from the account as it is, not from the reason the janitor stored: an
+/// account whose file services lapsed and that renewed a smaller tier since keeps what fits.
+#[tokio::test]
+async fn cleanups_review_the_account_first() {
+    let f = fixture().await;
+    let alice = f.alice;
+    let quotas = quotas(&f.pool, None);
+    for (name, size, mtime) in [("old", 30 * GB, 10), ("new", 30 * GB, 20)] {
+        f.store
+            .record_write(alice, &p(name), file_stat(size, mtime), None)
+            .await
+            .unwrap();
+    }
+    let username = Username::new("alice").unwrap();
+    users::set_services(&f.pool, &username, Services::NONE)
+        .await
+        .unwrap();
+    grant(&f.pool, alice, "large-month", NOW).await;
+    let after = NOW + 40 * DAY_SECS;
+    let reviewed = quota::review(&quotas, after, 100).await.unwrap();
+    assert_eq!(reviewed.notices[0].grace.reason, Reason::Service);
+    // The small tier opens the files again, with 50 GB: the stored reason would take all.
+    let ended = after + 366 * DAY_SECS;
+    grant(&f.pool, alice, "small-month", ended).await;
+    let plan = quota::plan_cleanup(&quotas, alice, ended + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((plan.grace.reason, plan.target), (Reason::Quota, 50 * GB));
+    assert_eq!(plan.grace.since, after, "the grace period goes on");
+    let names: Vec<String> = plan
+        .files
+        .iter()
+        .map(|file| file.rel_path.to_string())
+        .collect();
+    assert_eq!(names, ["/old"]);
 }
 
 #[tokio::test]

@@ -24,12 +24,13 @@
 //!   monthly, and 30, 7 and 1 days before it ends ([`notice_days`]). So does an account that
 //!   stores files while the file services a tier gave it lapsed (D18; `over_reason` =
 //!   `service`), or those metered usage gave it (its credits ran out, its cap is reached or a
-//!   bill is overdue; `unfunded`, [`crate::credits`]): its whole store is then over. Getting back under the quota (renewing,
-//!   upgrading, deleting files) ends the grace period.
+//!   bill is overdue; `unfunded`, [`crate::credits`]): its whole store is then over. Getting
+//!   back under the quota (renewing, upgrading, deleting files) ends the grace period.
 //! - **Cleanup** ([`plan_cleanup`]): after the grace period, `gono-cloud quota cleanup` lists
 //!   and, when told to, deletes unfinished uploads and then the least recently modified files
-//!   until the account fits. Nothing else ever deletes users' files for their quota: not the
-//!   janitor, not the web.
+//!   until the account fits. It reviews the account again first ([`review_account`]) and
+//!   once more before it deletes. Nothing else ever deletes users' files for their quota: not
+//!   the janitor, not the web.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -727,13 +728,9 @@ struct Facts {
 /// lease `quota`.
 pub async fn review(quotas: &Quotas, now: i64, max: usize) -> Result<Reviewed> {
     let pool = quotas.pool();
-    let grace_days = quotas.config().grace_days;
-    let days = notice_days(grace_days);
+    let days = notice_days(quotas.config().grace_days);
     let mut reviewed = Reviewed::default();
-    // What entitlements grant, in step with `now` first: the server's job does it every
-    // `service_grants::JOB_SECS`, a review at another moment must not read stale grants.
-    let page = i64::try_from(PAGE).unwrap_or(i64::MAX);
-    while crate::service_grants::refresh_due(pool, quotas.products(), now, page).await? >= PAGE {}
+    refresh_grants(quotas, now).await?;
     let mut after = 0_i64;
     loop {
         let sql = format!(
@@ -750,30 +747,7 @@ pub async fn review(quotas: &Quotas, now: i64, max: usize) -> Result<Reviewed> {
         };
         after = last.user_id;
         let full = rows.len() == PAGE;
-        let ids: Vec<i64> = rows.iter().map(|row| row.user_id).collect();
-        let mut uploads = upload_bytes_of(pool, &ids).await?;
-        let mut tiers = running_tiers(pool, &ids, now).await?;
-        let closed = closed_services(quotas, &ids, &tiers, now).await?;
-        let unfunded: HashSet<i64> = crate::credits::unfunded_among(pool, &ids)
-            .await?
-            .into_iter()
-            .collect();
-        for row in rows {
-            let facts = Facts {
-                uploads: uploads.remove(&row.user_id).unwrap_or(0),
-                tiers: tiers.remove(&row.user_id).unwrap_or_default(),
-                row,
-            };
-            // Paying again opens the services again: that is the reason to tell first.
-            let closed = if unfunded.contains(&facts.row.user_id) {
-                Some(Reason::Unfunded)
-            } else if closed.contains(&facts.row.user_id) {
-                Some(Reason::Service)
-            } else {
-                None
-            };
-            review_one(quotas, &facts, closed, now, &days, &mut reviewed).await?;
-        }
+        review_rows(quotas, rows, now, &days, &mut reviewed).await?;
         if !full {
             break;
         }
@@ -793,6 +767,71 @@ pub async fn review(quotas: &Quotas, now: i64, max: usize) -> Result<Reviewed> {
         }
     }
     Ok(reviewed)
+}
+
+/// Brings what entitlements grant in step with `now`: the server's job does it every
+/// `service_grants::JOB_SECS`, a review at another moment must not read stale grants.
+async fn refresh_grants(quotas: &Quotas, now: i64) -> Result<()> {
+    let page = i64::try_from(PAGE).unwrap_or(i64::MAX);
+    while crate::service_grants::refresh_due(quotas.pool(), quotas.products(), now, page).await?
+        >= PAGE
+    {}
+    Ok(())
+}
+
+/// Reviews the accounts of `rows` (at most [`PAGE`]) at `now` for [`review`].
+async fn review_rows(
+    quotas: &Quotas,
+    rows: Vec<UsageRow>,
+    now: i64,
+    days: &[u32],
+    reviewed: &mut Reviewed,
+) -> Result<()> {
+    let pool = quotas.pool();
+    let ids: Vec<i64> = rows.iter().map(|row| row.user_id).collect();
+    let mut uploads = upload_bytes_of(pool, &ids).await?;
+    let mut tiers = running_tiers(pool, &ids, now).await?;
+    let closed = closed_services(quotas, &ids, &tiers, now).await?;
+    let unfunded: HashSet<i64> = crate::credits::unfunded_among(pool, &ids)
+        .await?
+        .into_iter()
+        .collect();
+    for row in rows {
+        let facts = Facts {
+            uploads: uploads.remove(&row.user_id).unwrap_or(0),
+            tiers: tiers.remove(&row.user_id).unwrap_or_default(),
+            row,
+        };
+        // Paying again opens the services again: that is the reason to tell first.
+        let closed = if unfunded.contains(&facts.row.user_id) {
+            Some(Reason::Unfunded)
+        } else if closed.contains(&facts.row.user_id) {
+            Some(Reason::Service)
+        } else {
+            None
+        };
+        review_one(quotas, &facts, closed, now, days, reviewed).await?;
+    }
+    Ok(())
+}
+
+/// Reviews account `user` alone at `now`, as [`review`] does: ends its grace period when it
+/// fits again or its file services are open again (a renewal, a top-up, a paid bill), changes
+/// its reason, or starts one. The notices are left to the janitor's next review. A cleanup runs
+/// it before it plans and again before it deletes, so that it never works from a grace period
+/// the janitor has not reviewed since the account renewed.
+pub async fn review_account(quotas: &Quotas, user: i64, now: i64) -> Result<()> {
+    refresh_grants(quotas, now).await?;
+    let sql = format!("SELECT {USAGE_COLUMNS} FROM storage_usage WHERE user_id = ?");
+    let row: Option<UsageRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user)
+        .fetch_optional(quotas.pool())
+        .await?;
+    if let Some(row) = row {
+        let days = notice_days(quotas.config().grace_days);
+        review_rows(quotas, vec![row], now, &days, &mut Reviewed::default()).await?;
+    }
+    Ok(())
 }
 
 async fn review_one(
@@ -1093,9 +1132,12 @@ impl Plan {
 /// What a cleanup of account `user` would delete at `now`, if its grace period ended: its
 /// unfinished uploads, then its files by last modification, oldest first, until it fits its
 /// quota (all of them when its file services lapsed). Empty files free nothing and stay, and
-/// so do folders. `None` when the account is not past its grace period.
+/// so do folders. The account is reviewed first ([`review_account`]), so a renewal, a top-up
+/// or a paid bill since the janitor's last review counts. `None` when the account is not past
+/// its grace period.
 pub async fn plan_cleanup(quotas: &Quotas, user: i64, now: i64) -> Result<Option<Plan>> {
     let pool = quotas.pool();
+    review_account(quotas, user, now).await?;
     let row = usage_row(pool, user).await?;
     let Some(grace) = row
         .grace(quotas.config().grace_days)

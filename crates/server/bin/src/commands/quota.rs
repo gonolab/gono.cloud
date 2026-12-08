@@ -4,11 +4,11 @@
 //! `cleanup` is the only way files are deleted for a quota: neither the server nor the web UI
 //! runs it, and without `--yes` it only lists.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use anyhow::{Context, bail};
 use gono_server_core::{
-    Config, Username,
+    Config, RelPath, Username,
     audit::Actor,
     db::{self, Pool},
     email,
@@ -282,7 +282,19 @@ async fn cleanup(
     };
     let fs = super::s3::tree(config, pool).await?;
     let layout = fs.layout().clone();
-    for (user, plan) in &plans {
+    for (user, shown) in &plans {
+        // The account again, right before deleting: a renewal, a top-up or a paid bill since
+        // the list was made keeps its files. What goes is what was shown and is still due.
+        let Some(plan) = quota::plan_cleanup(quotas, user.id, db::unix_now())
+            .await?
+            .map(|fresh| still_due(shown, &fresh))
+        else {
+            println!(
+                "\n{}: no longer past its grace period; nothing was deleted.",
+                user.username
+            );
+            continue;
+        };
         let identity = super::s3::owner_identity(user);
         let (mut uploads_deleted, mut files_deleted, mut bytes) = (0_usize, 0_usize, 0_u64);
         for upload in &plan.uploads {
@@ -343,6 +355,37 @@ async fn cleanup(
         }
     }
     Ok(())
+}
+
+/// What of the plan `shown` the plan `fresh`, made again right before deleting, still deletes:
+/// the uploads and file versions that are in both.
+fn still_due(shown: &Plan, fresh: &Plan) -> Plan {
+    let upload_id = |upload: &Upload| match upload {
+        Upload::Session { upload_id, .. } | Upload::Multipart { upload_id, .. } => {
+            upload_id.clone()
+        }
+    };
+    let uploads: HashSet<String> = fresh.uploads.iter().map(upload_id).collect();
+    let files: HashSet<(&RelPath, &str)> = fresh
+        .files
+        .iter()
+        .map(|file| (&file.rel_path, file.etag.as_str()))
+        .collect();
+    Plan {
+        uploads: shown
+            .uploads
+            .iter()
+            .filter(|upload| uploads.contains(&upload_id(upload)))
+            .cloned()
+            .collect(),
+        files: shown
+            .files
+            .iter()
+            .filter(|file| files.contains(&(&file.rel_path, file.etag.as_str())))
+            .cloned()
+            .collect(),
+        ..fresh.clone()
+    }
 }
 
 /// Tells `user` by mail what a cleanup deleted, if it has an address; a failure is only
@@ -543,6 +586,48 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// What was shown and is still due goes; a file written since, or kept now, stays.
+    #[test]
+    fn cleanups_delete_only_what_was_shown_and_is_still_due() {
+        let file = |path: &str, etag: &str| quota::DoomedFile {
+            rel_path: RelPath::parse(path).unwrap(),
+            size: 1,
+            mtime_ns: 1,
+            etag: etag.to_owned(),
+        };
+        let session = |id: &str| Upload::Session {
+            upload_id: id.to_owned(),
+            bytes: 1,
+        };
+        let plan = |uploads: Vec<Upload>, files: Vec<quota::DoomedFile>, target: u64| Plan {
+            user_id: 1,
+            username: "alice".to_owned(),
+            grace: Grace {
+                since: 0,
+                reason: Reason::Quota,
+                ends_at: 1,
+            },
+            used: 10,
+            target,
+            uploads,
+            files,
+        };
+        let shown = plan(
+            vec![session("a"), session("b")],
+            vec![file("one", "1"), file("two", "2"), file("three", "3")],
+            0,
+        );
+        let fresh = plan(
+            vec![session("b"), session("c")],
+            vec![file("one", "1"), file("two", "2b"), file("four", "4")],
+            5,
+        );
+        let due = still_due(&shown, &fresh);
+        assert_eq!(due.uploads, [session("b")]);
+        assert_eq!(due.files, [file("one", "1")]);
+        assert_eq!(due.target, 5);
     }
 
     #[test]
