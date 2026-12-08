@@ -947,7 +947,7 @@ pub(crate) async fn end_all_in(tx: &mut Tx, user_id: i64, now: i64) -> Result<()
 /// Ends the live mandates of account `user_id` for `reason` inside `tx`, their trials left as
 /// they are: those of an organization's holder when its payer changes
 /// ([`EndReason::PayerChanged`]), of an account that is deleted. Their channels are asked to
-/// cancel them afterwards (`cancel_at`, the renewal job). Returns how many ended.
+/// cancel them afterwards (`cancel_at`, the renewal job). Returns those that ended, afterwards.
 pub(crate) async fn end_live_in(
     tx: &mut Tx,
     user_id: i64,
@@ -955,7 +955,7 @@ pub(crate) async fn end_live_in(
     actor: Actor,
     client_ip: Option<IpAddr>,
     now: i64,
-) -> Result<usize> {
+) -> Result<Vec<Mandate>> {
     let sql = format!(
         "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? \
          AND state IN ('pending', 'active', 'awaiting_consent')"
@@ -964,10 +964,11 @@ pub(crate) async fn end_live_in(
         .bind(user_id)
         .fetch_all(&mut **tx)
         .await?;
-    let ended = rows.len();
+    let mut ended = Vec::with_capacity(rows.len());
     for row in rows {
         let mandate = Mandate::try_from(row)?;
         end_in(tx, None, &mandate, reason, actor, client_ip, now).await?;
+        ended.extend(get_in(tx, mandate.id).await?);
     }
     Ok(ended)
 }
@@ -1642,13 +1643,26 @@ pub(crate) async fn follow_upgrade_in(
     }))
 }
 
+/// A mandate that a full refund of an upgrade moved back to the plan before ([`move_back_in`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedBack {
+    /// The mandate afterwards, renewing the plan before at the price before.
+    pub mandate: Mandate,
+    /// The upgrade's plan, which it renewed until then.
+    pub from: String,
+}
+
 /// Moves the live mandate that upgrade order `order_id` moved ([`follow_upgrade_in`]) back to
 /// the plan and the price it had before, inside `tx`: the upgrade was refunded in full, and the
 /// account holds the lower tier again. It is active again (unless not signed yet) and the
 /// renewal job looks at it now; a higher price of that plan asks for consent then, as always.
 /// Written to the audit log as `mandate.plan_changed`. Returns the mandate afterwards, if one
-/// moved back.
-pub(crate) async fn move_back_in(tx: &mut Tx, order_id: i64, now: i64) -> Result<Option<Mandate>> {
+/// moved back, for the account to be told.
+pub(crate) async fn move_back_in(
+    tx: &mut Tx,
+    order_id: i64,
+    now: i64,
+) -> Result<Option<MovedBack>> {
     let row: Option<(i64, db::Text, i64)> = sqlx::query_as(
         "SELECT id, plan_before, price_before FROM payment_mandates WHERE upgrade_order_id = ? \
          AND plan_before IS NOT NULL AND price_before IS NOT NULL \
@@ -1709,7 +1723,10 @@ pub(crate) async fn move_back_in(tx: &mut Tx, order_id: i64, now: i64) -> Result
         )
         .await?;
     }
-    get_in(tx, id).await
+    Ok(get_in(tx, id).await?.map(|moved| MovedBack {
+        mandate: moved,
+        from: mandate.plan,
+    }))
 }
 
 /// The add-on seats a renewal of `plan` of `product` renews for account `user_id` now: see

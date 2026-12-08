@@ -244,7 +244,7 @@ async fn find(pool: &db::Pool, given: &str) -> anyhow::Result<Mandate> {
 }
 
 /// The payment engine of `config`, with its plugins loaded and mail set up if it is.
-async fn engine(config: &Config, pool: &db::Pool) -> anyhow::Result<Engine> {
+pub(super) async fn engine(config: &Config, pool: &db::Pool) -> anyhow::Result<Engine> {
     let products = Arc::new(config.products.clone());
     let set = if config.payments.is_empty() {
         gono_server_plugins::Set::default()

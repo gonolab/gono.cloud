@@ -450,9 +450,9 @@ compatible within a major version: released clients keep working with newer serv
   seats the organization holds then and the charge renews them with the plan (a refund gives
   them their end back); a higher price waits for the payer's consent, and reminders, mails and
   mini program messages go to the payer. Handing the organization over ends its mandates
-  (`payer_changed`, at the channel too): the new payer signs again. A plan with
-  `trial = true` is tried once per organization and product (`organization` on `trial`), with
-  `trial_mandate` as for accounts; template T6 has one.
+  (`payer_changed`, at the channel too) and mails the payer before: the new payer signs again.
+  A plan with `trial = true` is tried once per organization and product (`organization` on
+  `trial`), with `trial_mandate` as for accounts; template T6 has one.
 - WIT `gono:commerce@1.0.0`: `mandate-kind` (`renewal`, `bills`) as `mandate.kind`, and
   `support.bills`. WeChat Pay's `papay` takes `bills_plan_id`, a 委托代扣 template of
   non-fixed amounts, for mandates of bills.
@@ -463,7 +463,8 @@ compatible within a major version: released clients keep working with newer serv
   licences included, moves it to the upgrade's plan. At a price not above the one agreed to it
   renews at that price, with a mail; a higher one waits for consent (mail, mini program
   message, "Accept the new price"); a plan not sold in its currency ends it. A full refund of
-  the upgrade moves it back to the plan and price before. Audited as `mandate.plan_changed`.
+  the upgrade moves it back to the plan and price before, with a mail. Audited as
+  `mandate.plan_changed`.
 - Migration 86: `payment_mandates.upgrade_order_id`, `plan_before` and `price_before`.
 - Mails about an organization's auto-renewal link to the Organization tab.
 - **Product plugins learn more** (`gono:commerce@1.0.0`, `docs/plugins.md`): a purchase names

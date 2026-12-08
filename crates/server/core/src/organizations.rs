@@ -962,22 +962,38 @@ pub async fn rename(
     Ok(Ok(organization))
 }
 
+/// What handing an organization to another payer did ([`set_payer`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedOver {
+    /// The organization afterwards.
+    pub organization: Organization,
+    /// Its payer before.
+    pub before: i64,
+    /// The mandates the payer before signed for it, ended by the hand-over (D43), afterwards:
+    /// for the payer before to be told.
+    pub ended: Vec<crate::mandates::Mandate>,
+}
+
 /// Makes `payer_id` the payer of organization `org_id`: a member of it, or an account of no
-/// organization, which joins it. The payer before stays a member. Writes
-/// `organization.payer_changed` on both.
+/// organization, which joins it. The payer before stays a member; the mandates it signed for
+/// the organization end. Writes `organization.payer_changed` on both.
 pub async fn set_payer(
     pool: &Pool,
     org_id: i64,
     payer_id: i64,
     by: &By<'_>,
     now: i64,
-) -> Result<std::result::Result<Organization, Refusal>> {
+) -> Result<std::result::Result<HandedOver, Refusal>> {
     let mut tx = db::begin_immediate(pool).await?;
     let Some(before) = get_in(&mut tx, org_id).await? else {
         return Err(Error::InvalidOrganization("no such organization"));
     };
     if before.payer_id == payer_id {
-        return Ok(Ok(before));
+        return Ok(Ok(HandedOver {
+            before: payer_id,
+            organization: before,
+            ended: Vec::new(),
+        }));
     }
     if is_holder_in(&mut tx, payer_id).await? {
         return Ok(Err(Refusal::Holder));
@@ -1017,7 +1033,7 @@ pub async fn set_payer(
         queue_membership_in(&mut tx, &organization, payer_id, &event, now).await?;
     }
     // The payer's mandates end: the new payer signs again (D43).
-    crate::mandates::end_live_in(
+    let ended = crate::mandates::end_live_in(
         &mut tx,
         before.holder_id,
         crate::mandates::EndReason::PayerChanged,
@@ -1039,7 +1055,11 @@ pub async fn set_payer(
         .await?;
     }
     tx.commit().await?;
-    Ok(Ok(organization))
+    Ok(Ok(HandedOver {
+        organization,
+        before: before.payer_id,
+        ended,
+    }))
 }
 
 /// Makes an invitation to organization `org_id`, valid for [`INVITE_SECS`]; writes

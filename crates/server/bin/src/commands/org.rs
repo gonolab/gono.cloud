@@ -89,8 +89,21 @@ pub async fn run(config_path: &Path, command: OrgCommand) -> anyhow::Result<()> 
             OrgCommand::SetPayer { org, username } => {
                 let organization = find(&pool, &org).await?;
                 let payer = account(&pool, &username).await?;
-                refused(organizations::set_payer(&pool, organization.id, payer, &by, now).await?)?;
+                let handed = refused(
+                    organizations::set_payer(&pool, organization.id, payer, &by, now).await?,
+                )?;
                 println!("{username} pays for {} now.", organization.name);
+                if !handed.ended.is_empty() {
+                    println!(
+                        "{} mandate(s) of the payer before ended; the new payer signs again.",
+                        handed.ended.len()
+                    );
+                    // The payer before is told by mail.
+                    super::mandates::engine(&config, &pool)
+                        .await?
+                        .tell_handed_over(&handed, true)
+                        .await;
+                }
                 Ok(())
             }
             OrgCommand::Remove { org, username } => {

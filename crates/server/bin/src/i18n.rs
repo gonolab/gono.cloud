@@ -823,6 +823,7 @@ texts! {
     autopay_cancel_note: "Cancelling stops every further charge; bills already paid stay paid.", "取消后不再扣款，已支付的账单不受影响。";
     autopay_description: "{} bills", "{}账单";
     autopay_end_failed: "two bills in a row could not be charged", "连续两张账单扣款失败";
+    autopay_end_payer: "the organization has another payer now, who turns it on again if wanted", "组织已更换付款人，如需自动扣款，由新付款人重新开通";
     autopay_collecting: "Being charged automatically", "正在自动扣款";
     autopay_collected: "Paid automatically", "已自动扣款";
     autopay_failed: "The automatic charge failed: pay it here", "自动扣款失败，请在此支付";
@@ -1760,6 +1761,8 @@ texts! {
     mail_charge_failed_text: "Charging the renewal of your {} subscription (account {} at {})\nfailed: {}. It is tried again later; check your payment method at\nthe payment channel.\n\nYour subscription is paid until {}. To renew it yourself, go to\n{}\n", "你的{}订阅（账号 {}，{}）自动续费扣款失败：\n{}。稍后会再次尝试，请检查支付渠道中的付款方式。\n\n订阅已付费至 {}。如需自行续费，请前往\n{}\n";
     mail_plan_moved_subject: "{}: auto-renewal follows your upgrade", "Gono Cloud：{}自动续费已改签到新套餐";
     mail_plan_moved_text: "Your {} subscription (account {} at {}) was upgraded, so auto-renewal\nmoves from {} to {}: it renews the new plan at {} per period.\nTo see it or cancel it at any time, go to\n{}\n", "你的{}订阅（账号 {}，{}）已升级，自动续费随之\n由{}改签到{}，此后按每期 {} 续费新套餐。\n查看或随时取消，请前往\n{}\n";
+    mail_plan_back_subject: "{}: auto-renewal is back on your earlier plan", "Gono Cloud：{}自动续费已改回原套餐";
+    mail_plan_back_text: "The upgrade of your {} subscription (account {} at {}) was refunded,\nso auto-renewal moves back from {} to {}: it renews that plan at {} per\nperiod again. To see it or cancel it at any time, go to\n{}\n", "你的{}订阅（账号 {}，{}）的升级已全额退款，自动续费随之\n由{}改回{}，此后仍按每期 {} 续费该套餐。\n查看或随时取消，请前往\n{}\n";
     mail_plan_consent_subject: "{}: accept the price of your new plan to keep renewing", "Gono Cloud：{}已升级，新套餐的续费价格需要你确认";
     mail_plan_consent_text: "Your {} subscription (account {} at {}) was upgraded, so auto-renewal\nmoves from {} to {}, whose price per period is higher: from {} to {}.\nAuto-renewal charges nothing until you accept the new price at\n{}\n\nWithout your acceptance auto-renewal ends on {}, when the time paid\nends, and nothing is charged.\n", "你的{}订阅（账号 {}，{}）已升级，自动续费随之\n由{}改签到{}，每期价格由 {} 调整为 {}。\n在你接受新价格之前，自动续费不会扣费。接受新价格，请前往\n{}\n\n如果不接受，自动续费将于已付费期限结束时（{}）结束，不会扣费。\n";
     mail_renew_ended_subject: "{}: auto-renewal ended", "Gono Cloud：{}自动续费已结束";
@@ -1769,6 +1772,7 @@ texts! {
     renew_end_not_sold: "the plan is no longer sold", "该时长已停售";
     renew_end_other: "it was cancelled", "已被取消";
     renew_end_admin: "the operator cancelled it", "已被运营方取消";
+    renew_end_payer: "the organization has another payer now, who signs it again if wanted", "组织已更换付款人，如需自动续费，由新付款人重新签约";
     mail_removed_subject: "Gono Cloud: your email address was removed", "Gono Cloud：你的邮箱已删除";
     mail_removed_text: "This address was removed from the account {} at\n{}: it no longer receives its password reset\ncodes. If you did not do this, contact your administrator at once.\n", "这个邮箱已从账号 {}（{}）\n中删除，以后不会再收到它的密码重置验证码。\n如果不是你本人操作，请立即联系管理员。\n";
 }

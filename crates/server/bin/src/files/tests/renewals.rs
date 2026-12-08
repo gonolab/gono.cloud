@@ -13,12 +13,14 @@ use async_trait::async_trait;
 use axum::{body::Body, http::StatusCode};
 use base64::Engine as _;
 use gono_server_core::{
+    audit::Actor,
     db,
     mandates::{self, EndReason, State as MandateState},
     orders::{self, Status},
     payments::SkuConfig,
     products::Products,
     receipts,
+    refunds::Effect,
     wechat::{self, Message},
 };
 use gono_server_plugins::{
@@ -36,7 +38,7 @@ use super::{Browser, Fixture, Reply, commerce::REGISTRY, fixture, offer_products
 use crate::{
     janitor::{Janitor, Reminders},
     mail::{MemoryMailer, Sent},
-    payments::Engine,
+    payments::{Engine, RefundAsk, RefundDone},
     renewals::Renewer,
 };
 
@@ -1395,5 +1397,45 @@ async fn an_upgrade_moves_auto_renewal_to_the_higher_plan_and_asks_for_its_price
         "Accept the new price",
     ] {
         assert!(page.contains(shown), "{shown} in {page}");
+    }
+
+    // The upgrade refunded in full: auto-renewal renews the month again at its price, and the
+    // account is told.
+    let refunded = Engine::of(&f.state)
+        .refund(&RefundAsk {
+            order_id: upgrade.id,
+            amount: None,
+            effect: Effect::Full,
+            reason: "asked by the buyer",
+            actor: Actor::Admin,
+            admin: Some("root"),
+            client_ip: None,
+            record_only: true,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(refunded, RefundDone::Recorded(_)));
+    let back = mandate(&f, active.id).await;
+    assert_eq!(
+        (back.plan.as_str(), back.state, back.price, back.new_price),
+        ("month", MandateState::Active, 1000, None)
+    );
+    let sent = mails(&mailer, 2).await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent[1]
+            .subject
+            .ends_with(" / Example App: auto-renewal is back on your earlier plan"),
+        "{}",
+        sent[1].subject
+    );
+    for said in [
+        "moves back from Pro monthly to Monthly",
+        "¥10.00",
+        "改回",
+        "/account/purchase/example-app",
+    ] {
+        assert!(sent[1].text.contains(said), "{said} in {}", sent[1].text);
     }
 }

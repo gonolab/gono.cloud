@@ -636,6 +636,19 @@ impl Renewal<'_> {
         }
     }
 
+    /// The notice that a full refund of the upgrade moved auto-renewal back from the upgrade's
+    /// plan to the plan before, at `price` (`plans` names both in each language).
+    pub fn moved_back(&self, plans: impl Fn(Lang) -> (String, String), price: &str) -> Composed {
+        self.compose(
+            |t| t.mail_plan_back_subject,
+            |t| t.mail_plan_back_text,
+            |lang, _, link| {
+                let (from, to) = plans(lang);
+                vec![from, to, price.to_owned(), link.to_owned()]
+            },
+        )
+    }
+
     /// The notice that a renewal charge failed, for `reason` (the channel's), and is tried
     /// again.
     pub fn charge_failed(&self, reason: &str) -> Composed {

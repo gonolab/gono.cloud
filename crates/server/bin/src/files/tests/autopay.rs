@@ -1,13 +1,14 @@
 //! Automatic payment of postpaid bills (D42) and organizations' auto-renewal (D43) through the
 //! router and the renewal job, with the fake channel of [`super::renewals`] that signs mandates
 //! of bills: signing on the billing tab with its consent and cap, a bill collected and paid,
-//! refused charges mailed and ending it, cancelling, and the payer signing for its
-//! organization.
+//! refused charges mailed and ending it, cancelling, the payer signing for its organization,
+//! and the payer before told when it hands the organization over.
 
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use gono_server_core::{
+    Username,
     audit::Actor,
     bills::{self, Bill},
     credits,
@@ -15,6 +16,7 @@ use gono_server_core::{
     mandates::{self, Collected, EndReason, Mandate, NewMandate, Pays, Signed, State},
     metering, organizations,
     products::Products,
+    users::{self, NewUser},
 };
 use gono_server_plugins::{Payment, Plugins, Set};
 
@@ -163,16 +165,21 @@ async fn charge_now(f: &Fixture) {
 
 /// A signed mandate of bills of `user_id` up to `cap`.
 async fn signed_bills(pool: &Pool, user_id: i64, cap: i64) -> Mandate {
+    signed_mandate(pool, user_id, Pays::Bills, mandates::BILLS_PLAN, cap).await
+}
+
+/// A signed mandate of `user_id` that pays `pays` (`plan` of `example-app`) at `price`.
+async fn signed_mandate(pool: &Pool, user_id: i64, pays: Pays, plan: &str, price: i64) -> Mandate {
     let now = db::unix_now() - 60;
     let mandate = mandates::create(
         pool,
         &NewMandate {
             user_id,
             product: "example-app",
-            pays: Pays::Bills,
-            plan: mandates::BILLS_PLAN,
+            pays,
+            plan,
             currency: "CNY",
-            price: cap,
+            price,
             channel: CHANNEL,
             method: None,
             trial: None,
@@ -506,6 +513,93 @@ async fn the_payer_signs_automatic_payment_and_auto_renewal_for_its_organization
     assert_eq!(
         cancelled.location(),
         "/account/organization?done=renew-cancelled"
+    );
+}
+
+#[tokio::test]
+async fn handing_the_organization_over_tells_the_payer_before_what_ended() {
+    let (f, _signer, mailer, alice) = autopaying().await;
+    let org = organizations::create(&f.state.db, "Acme", alice, &Actor::Cli.into(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let holder = org.holder_id;
+    postpaid(&f.state.db, holder, None).await;
+    let bills_mandate = signed_bills(&f.state.db, holder, 10_000).await;
+    let renewal = signed_mandate(&f.state.db, holder, Pays::Plan, "month", 1_000).await;
+    let bob = users::create(
+        &f.state.db,
+        &NewUser {
+            username: &Username::new("bob").unwrap(),
+            display_name: "Bob",
+            password_hash: "x",
+            is_admin: false,
+            services: gono_server_core::services::Services::NONE,
+        },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    let invitation = organizations::invite(&f.state.db, org.id, &Actor::Cli.into(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    organizations::accept(&f.state.db, &invitation.code, bob, &Actor::Cli.into(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+    let handed = browser
+        .post(
+            "/account/organization/payer",
+            &[
+                ("csrf", &csrf),
+                ("user_id", &bob.to_string()),
+                ("confirm", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        handed.location(),
+        "/account/organization?done=handed-over",
+        "{}",
+        handed.text()
+    );
+    for id in [bills_mandate.id, renewal.id] {
+        let ended = mandates::get(&f.state.db, id).await.unwrap().unwrap();
+        assert_eq!(ended.end_reason, Some(EndReason::PayerChanged));
+    }
+
+    // Alice, who signed them, hears of both; Bob signs again if he wants.
+    let sent = mails(&mailer, 2).await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.iter().all(|mail| mail.to == "alice@example.com"));
+    let renewal_mail = sent
+        .iter()
+        .find(|mail| mail.subject.ends_with("Example App: auto-renewal ended"))
+        .unwrap_or_else(|| panic!("{sent:?}"));
+    assert!(
+        renewal_mail
+            .text
+            .contains("the organization has another payer now, who signs it again if wanted"),
+        "{}",
+        renewal_mail.text
+    );
+    let autopay_mail = sent
+        .iter()
+        .find(|mail| {
+            mail.subject
+                .contains("the automatic payment of bills ended")
+        })
+        .unwrap_or_else(|| panic!("{sent:?}"));
+    assert!(
+        autopay_mail
+            .text
+            .contains("组织已更换付款人，如需自动扣款，由新付款人重新开通"),
+        "{}",
+        autopay_mail.text
     );
 }
 

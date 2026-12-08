@@ -93,6 +93,9 @@ pub struct Refund {
     pub channel_ref: Option<String>,
     /// When.
     pub created_at: i64,
+    /// The mandate this full refund of an upgrade moved back to the plan before (D50), for the
+    /// account to be told; only on the refund just recorded, never on one read back.
+    pub moved_back: Option<Box<crate::mandates::MovedBack>>,
 }
 
 #[derive(FromRow)]
@@ -124,6 +127,7 @@ impl From<RefundRow> for Refund {
             actor: row.actor.0,
             channel_ref: row.channel_ref.map(|text| text.0),
             created_at: row.created_at,
+            moved_back: None,
         }
     }
 }
@@ -288,13 +292,16 @@ pub(crate) async fn refund_in(
         .bind(order.user_id)
         .fetch_optional(&mut **tx)
         .await?;
-    let secs = match new.effect {
-        Effect::Keep => 0,
+    let (secs, moved_back) = match new.effect {
+        Effect::Keep => (0, None),
         Effect::Full => match take_back_in(tx, products, &order, id, now).await? {
-            Ok(secs) => secs,
+            Ok(taken) => taken,
             Err(refusal) => return Ok(Err(refusal)),
         },
-        Effect::Shrink => shrink_in(tx, products, &order, refunded + new.amount, now).await?,
+        Effect::Shrink => (
+            shrink_in(tx, products, &order, refunded + new.amount, now).await?,
+            None,
+        ),
     };
     if account.is_some() {
         metered_in(tx, products, &order, new.effect, refunded + new.amount, now).await?;
@@ -324,6 +331,7 @@ pub(crate) async fn refund_in(
         actor: new.actor.as_str().to_owned(),
         channel_ref: new.channel_ref.map(str::to_owned),
         created_at: now,
+        moved_back: moved_back.map(Box::new),
     };
     sqlx::query(
         "INSERT INTO refunds (id, order_id, user_id, amount, currency, effect, secs, reason, \
@@ -440,14 +448,15 @@ async fn grants_of_in(tx: &mut Tx, order_id: i64) -> Result<Vec<(Grant, i64)>> {
         .collect())
 }
 
-/// Takes back what `order` gave, for the full refund `refund_id`; the seconds taken back.
+/// Takes back what `order` gave, for the full refund `refund_id`: the seconds taken back, and
+/// the mandate that a refunded upgrade moved back.
 async fn take_back_in(
     tx: &mut Tx,
     products: &Products,
     order: &Order,
     refund_id: i64,
     now: i64,
-) -> Result<std::result::Result<i64, Refusal>> {
+) -> Result<std::result::Result<(i64, Option<crate::mandates::MovedBack>), Refusal>> {
     let product = products.find(&order.product);
     match order.kind {
         Kind::Plan | Kind::Upgrade => {
@@ -481,18 +490,20 @@ async fn take_back_in(
                 restore_renewed_seats_in(tx, order, now).await?;
             }
             // A mandate that followed the upgrade renews the lower plan again (D50).
-            if order.kind == Kind::Upgrade {
-                crate::mandates::move_back_in(tx, order.id, now).await?;
-            }
-            Ok(Ok(secs))
+            let moved_back = if order.kind == Kind::Upgrade {
+                crate::mandates::move_back_in(tx, order.id, now).await?
+            } else {
+                None
+            };
+            Ok(Ok((secs, moved_back)))
         }
         Kind::Seats => {
             restore_seats_in(tx, order, now).await?;
-            Ok(Ok(0))
+            Ok(Ok((0, None)))
         }
         Kind::Codes => {
             codes::disable_gift_in(tx, order.id, now).await?;
-            Ok(Ok(0))
+            Ok(Ok((0, None)))
         }
     }
 }

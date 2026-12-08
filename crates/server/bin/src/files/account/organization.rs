@@ -1127,7 +1127,11 @@ pub async fn hand_over(
     }
     .await;
     match handed {
-        Ok(Ok(_)) => done("handed-over"),
+        Ok(Ok(handed)) => {
+            // The payer before (this visitor) is told of the mandates that ended (D43).
+            Engine::of(&state).tell_handed_over(&handed, false).await;
+            done("handed-over")
+        }
         Ok(Err(refusal)) => failed(refusal),
         Err(err) => internal(&visitor, "hand over an organization", &err),
     }

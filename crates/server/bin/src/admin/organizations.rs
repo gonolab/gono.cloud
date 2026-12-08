@@ -642,9 +642,19 @@ async fn change(
         Change::Rename => organizations::rename(&state.db, organization.id, &form.name, &by, now)
             .await
             .map(|done| done.map(|_| "renamed")),
-        Change::Payer => organizations::set_payer(&state.db, organization.id, user_id, &by, now)
-            .await
-            .map(|done| done.map(|_| "payer")),
+        Change::Payer => {
+            match organizations::set_payer(&state.db, organization.id, user_id, &by, now).await {
+                Ok(Ok(handed)) => {
+                    // The payer before is told of the mandates that ended (D43).
+                    crate::payments::Engine::of(&state)
+                        .tell_handed_over(&handed, false)
+                        .await;
+                    Ok(Ok("payer"))
+                }
+                Ok(Err(refusal)) => Ok(Err(refusal)),
+                Err(err) => Err(err),
+            }
+        }
         Change::Remove => organizations::leave(&state.db, organization.id, user_id, &by, true, now)
             .await
             .map(|done| done.map(|_| "removed")),

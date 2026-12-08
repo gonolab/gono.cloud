@@ -1923,7 +1923,7 @@ its `channels` charges.
   for any higher price (mail, mini program message, "Accept the new price"), and ends when the
   time paid ends without it; a plan not sold in auto-renewal's currency ends it. A renewal
   order of the lower plan waiting for its charge is closed. A full refund of the upgrade moves
-  auto-renewal back to the plan and the price it had before, without a mail; a partial refund
+  auto-renewal back to the plan and the price it had before, with a mail; a partial refund
   leaves it on the higher plan. The audit log records `mandate.plan_changed`.
 - **Cancelling.** "Cancel auto-renewal" on the purchase page or in the mini program ends it at
   once, at the channel too (asked again every hour until it confirms); the time paid stays.
@@ -1957,9 +1957,9 @@ its `channels` charges.
   price a month, and the charge renews them with the plan, so a higher price (more seats, a
   changed seat price) waits for the payer's consent like any other. Mails and mini program
   messages about it go to the payer. Handing the organization over ends its auto-renewal (and
-  its automatic payment of bills) at once, at the channel too, as `payer_changed`: the new
-  payer signs again; dissolving it ends them too. A trial with
-  `trial_mandate = true` needs auto-renewal for an organization as for an account.
+  its automatic payment of bills) at once, at the channel too, as `payer_changed`, and mails
+  the payer before, who signed them: the new payer signs again; dissolving it ends them too.
+  A trial with `trial_mandate = true` needs auto-renewal for an organization as for an account.
 - **Events.** The product's plugin hears `mandate-created`, `mandate-cancelled` and
   `mandate-charge-failed` ([plugins.md](plugins.md#events)); the audit log records
   `mandate.signed`, `mandate.cancelled`, `mandate.ended`, `mandate.charge_failed`,

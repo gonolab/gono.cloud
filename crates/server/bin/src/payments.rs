@@ -994,12 +994,13 @@ impl Engine {
             )
             .await?
             {
-                Completion::Recorded(_) => {
+                Completion::Recorded(refund) => {
                     tracing::info!(
                         channel,
                         order = order.id,
                         "a refund made at the payment channel is recorded"
                     );
+                    self.tell_refunded(&refund).await;
                     Ok(Outcome::Refunded)
                 }
                 Completion::Already => Ok(Outcome::AlreadyRefunded),
@@ -1015,6 +1016,14 @@ impl Engine {
             };
         };
         self.confirm(&request, reference, amount, client_ip).await
+    }
+
+    /// Tells the account what recorded `refund` changed beyond the order: a mandate that moved
+    /// back from the refunded upgrade.
+    async fn tell_refunded(&self, refund: &Refund) {
+        if let Some(moved) = &refund.moved_back {
+            self.tell_moved_back(moved).await;
+        }
     }
 
     /// Records refund request `request` as its channel confirmed it: with the effect asked
@@ -1043,7 +1052,10 @@ impl Engine {
                     .await?;
         }
         match completion {
-            Completion::Recorded(_) => Ok(Outcome::Refunded),
+            Completion::Recorded(refund) => {
+                self.tell_refunded(&refund).await;
+                Ok(Outcome::Refunded)
+            }
             Completion::Already => Ok(Outcome::AlreadyRefunded),
             Completion::Refused(refusal) => {
                 tracing::error!(
@@ -1112,7 +1124,10 @@ impl Engine {
         if !through_channel {
             return Ok(
                 match refunds::refund(&self.db, &self.products, &new, now).await? {
-                    Ok(refund) => Ok(RefundDone::Recorded(refund)),
+                    Ok(refund) => {
+                        self.tell_refunded(&refund).await;
+                        Ok(RefundDone::Recorded(refund))
+                    }
                     Err(refusal) => Err(RefundError::Refused(refusal)),
                 },
             );

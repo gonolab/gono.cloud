@@ -45,11 +45,11 @@ use gono_server_core::{
     db::Pool,
     hooks,
     mandates::{
-        self, EndReason, Followed, Mandate, NewMandate, Pays, Placed, PlacedBill, Signed,
-        State as MandateState,
+        self, EndReason, Followed, Mandate, MovedBack, NewMandate, Pays, Placed, PlacedBill,
+        Signed, State as MandateState,
     },
     orders::{self, Kind, NewOrder, Order, Status},
-    organizations,
+    organizations::{self, HandedOver},
     products::{Product, Products},
     quotes,
     receipts::{self, Applied},
@@ -1050,6 +1050,70 @@ impl Engine {
         }
     }
 
+    /// Tells the account (an organization's payer) that a full refund of the upgrade moved its
+    /// auto-renewal back to the plan before (D50), by mail. Failures are logged.
+    pub(crate) async fn tell_moved_back(&self, moved: &MovedBack) {
+        let mandate = &moved.mandate;
+        tracing::info!(
+            mandate = mandate.id,
+            from = moved.from,
+            plan = %mandate.plan,
+            "a mandate moved back from a refunded upgrade"
+        );
+        let Some((mailer, to, parts)) = self.renewal_mail(mandate, db::unix_now()).await else {
+            return;
+        };
+        let name = |lang: Lang, id: &str| {
+            self.products.plan(&mandate.product, id).map_or_else(
+                || id.to_owned(),
+                |(_, plan)| crate::files::account::products::plan_name(lang.t(), lang, plan),
+            )
+        };
+        let price = money(mandate.price, &mandate.currency);
+        let message = parts.renewal().moved_back(
+            |lang| (name(lang, &moved.from), name(lang, &mandate.plan)),
+            &price,
+        );
+        mail::send_later(&mailer, to, message, "a mandate that moved back");
+    }
+
+    /// Tells the payer before of an organization that was handed over that the mandates it
+    /// signed for it ended (D43), by mail: the new payer signs again. Mandates never signed are
+    /// not told. With `wait`, each mail is sent before it returns (the command line). Failures
+    /// are logged.
+    pub(crate) async fn tell_handed_over(&self, handed: &HandedOver, wait: bool) {
+        let now = db::unix_now();
+        for mandate in handed
+            .ended
+            .iter()
+            .filter(|mandate| mandate.signed_at.is_some())
+        {
+            let found = if mandate.pays == Pays::Bills {
+                self.autopay_mail_to(mandate, handed.before)
+                    .await
+                    .map(|(mailer, to, autopay)| {
+                        (mailer, to, autopay.autopay().ended(|t| t.autopay_end_payer))
+                    })
+            } else {
+                self.renewal_mail_to(mandate, handed.before, now).await.map(
+                    |(mailer, to, parts)| {
+                        (mailer, to, parts.renewal().ended(|t| t.renew_end_payer))
+                    },
+                )
+            };
+            let Some((mailer, to, message)) = found else {
+                continue;
+            };
+            if wait {
+                if let Err(err) = mailer.send(&to, &message.subject, &message.text).await {
+                    tracing::warn!(error = %err, "cannot send the mail of a mandate the hand-over ended");
+                }
+            } else {
+                mail::send_later(&mailer, to, message, "a mandate the hand-over ended");
+            }
+        }
+    }
+
     /// Tells the account of `mandate` that it ended, for the reasons [`end_is_told`]: a mail,
     /// if a mailer is set, and the mini program's message. Failures are logged.
     pub(crate) async fn tell_ended(&self, mandate: &Mandate) {
@@ -1159,9 +1223,19 @@ impl Engine {
         mandate: &Mandate,
         now: i64,
     ) -> Option<(Arc<dyn Mailer>, String, MailParts)> {
-        let mailer = self.mailer.clone()?;
         // An organization's mails go to its payer.
-        let (username, to) = users::addressee(&self.db, mandate.user_id).await.ok()??;
+        self.renewal_mail_to(mandate, mandate.user_id, now).await
+    }
+
+    /// [`Self::renewal_mail`], addressed to account `to` (an organization's holder: its payer).
+    async fn renewal_mail_to(
+        &self,
+        mandate: &Mandate,
+        to: i64,
+        now: i64,
+    ) -> Option<(Arc<dyn Mailer>, String, MailParts)> {
+        let mailer = self.mailer.clone()?;
+        let (username, to) = users::addressee(&self.db, to).await.ok()??;
         let to = to?;
         let product = self.products.find(&mandate.product)?.clone();
         let paid_until = mandates::paid_until(
@@ -1197,8 +1271,17 @@ impl Engine {
         &self,
         mandate: &Mandate,
     ) -> Option<(Arc<dyn Mailer>, String, AutopayParts)> {
+        self.autopay_mail_to(mandate, mandate.user_id).await
+    }
+
+    /// [`Self::autopay_mail`], addressed to account `to` (an organization's holder: its payer).
+    async fn autopay_mail_to(
+        &self,
+        mandate: &Mandate,
+        to: i64,
+    ) -> Option<(Arc<dyn Mailer>, String, AutopayParts)> {
         let mailer = self.mailer.clone()?;
-        let (username, to) = users::addressee(&self.db, mandate.user_id).await.ok()??;
+        let (username, to) = users::addressee(&self.db, to).await.ok()??;
         let to = to?;
         let holder = organizations::of_holder(&self.db, mandate.user_id)
             .await
