@@ -136,6 +136,7 @@ fn help_lists_every_subcommand() {
         "app-password",
         "device",
         "licence",
+        "mandates",
         "s3",
         "rescan",
     ] {
@@ -1694,4 +1695,110 @@ async fn mysql_installations_are_initialized_and_managed() {
     )))
     .execute(&admin)
     .await;
+}
+
+/// `mandates`: the auto-renewals are listed and shown, and an admin cancels one at a channel
+/// that is not configured, which a running server asks again; the audit log names the command
+/// line.
+#[tokio::test]
+async fn auto_renewals_are_listed_shown_and_cancelled() {
+    use gono_server_core::{
+        config::DbConfig,
+        db::{self, OpenMode},
+        mandates::{self, NewMandate, Signed},
+    };
+
+    let instance = Instance::new();
+    assert!(instance.init().status.success());
+    let shown = |args: &[&str]| {
+        let output = run(&mut instance.command(args));
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let refused = |args: &[&str]| {
+        let output = run(&mut instance.command(args));
+        assert!(!output.status.success(), "{}", text(&output.stdout));
+        text(&output.stderr)
+    };
+    assert!(shown(&["mandates", "list"]).contains("No auto-renewals."));
+
+    // A signed mandate of admin, as a checkout leaves one.
+    let pool = db::connect(&DbConfig::sqlite(instance.db()), OpenMode::MustExist)
+        .await
+        .unwrap();
+    let now = db::unix_now();
+    let mandate = mandates::create(
+        &pool,
+        &NewMandate {
+            user_id: 1,
+            product: "example-app",
+            plan: "month",
+            currency: "CNY",
+            price: 1000,
+            channel: "gone-pay",
+            method: None,
+            trial: None,
+        },
+        now,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let Signed::Active(mandate) = mandates::signed(&pool, mandate.id, "C-1", now)
+        .await
+        .unwrap()
+    else {
+        panic!("not signed");
+    };
+    pool.close().await;
+    let id = mandate.id.to_string();
+
+    let listed = shown(&["mandates", "list"]);
+    for part in [
+        mandate.number.as_str(),
+        "admin",
+        "example-app month",
+        "10.00 CNY",
+        "active",
+        "gone-pay",
+    ] {
+        assert!(listed.contains(part), "{part} is missing: {listed}");
+    }
+    assert!(
+        shown(&["mandates", "list", "--account", "admin", "--state", "ended"])
+            .contains("No auto-renewals.")
+    );
+    assert!(shown(&["mandates", "list", "--account", "admin"]).contains(&mandate.number));
+    assert!(refused(&["mandates", "list", "--state", "paused"]).contains("--state is"));
+    assert!(refused(&["mandates", "list", "--account", "nobody"]).contains("no account nobody"));
+    for given in [id.as_str(), mandate.number.as_str()] {
+        let one = shown(&["mandates", "show", given]);
+        assert!(one.contains("State:     active"), "{one}");
+        assert!(one.contains("Channel:   gone-pay (C-1)"), "{one}");
+        assert!(one.contains("Paid until:"), "{one}");
+    }
+    assert!(refused(&["mandates", "show", "99"]).contains("there is no mandate 99"));
+
+    let cancelled = shown(&["mandates", "cancel", &mandate.number]);
+    assert!(
+        cancelled.contains(&format!("Cancelled mandate {id} of admin"))
+            && cancelled.contains("did not confirm it yet"),
+        "{cancelled}"
+    );
+    assert!(refused(&["mandates", "cancel", &id]).contains("is cancelled already"));
+    let one = shown(&["mandates", "show", &id]);
+    assert!(one.contains("State:     cancelled"), "{one}");
+    assert!(one.contains("(admin)"), "{one}");
+    assert!(one.contains("asked again from"), "{one}");
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", instance.db().display()))
+        .await
+        .unwrap();
+    let actors: Vec<String> =
+        sqlx::query_scalar("SELECT actor FROM audit_log WHERE kind = 'mandate.cancelled'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    pool.close().await;
+    assert_eq!(actors, ["cli"]);
 }

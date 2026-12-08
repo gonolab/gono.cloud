@@ -2041,6 +2041,7 @@ dependencies = [
  "rand 0.10.3",
  "s3s",
  "s3s-multipart",
+ "s3s-sigv4",
  "secrecy",
  "serde",
  "serde_json",

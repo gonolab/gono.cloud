@@ -35,6 +35,8 @@ tracing.workspace = true
 [dev-dependencies]
 # Test databases on SQLite or MySQL (`gono_server_core::db::testing`).
 gono-server-core = { workspace = true, features = ["testing"] }
+# SigV4 signing of test requests; the version s3s itself depends on, pinned with it.
+s3s-sigv4 = "=0.17.0"
 sqlx.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

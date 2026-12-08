@@ -1,5 +1,6 @@
-//! The plugin host with the test plugin (`builtin:test`, crates/plugins/test-plugin) and the
-//! example product plugin: imports, limits, failures, loading.
+//! The plugin host with the test plugins (`builtin:test`, crates/plugins/test-plugin, which
+//! the `builtin-test` feature embeds; crates/plugins/test-product) and the example product
+//! plugin: imports, limits, failures, loading, hooks.
 
 #![cfg(feature = "runtime")]
 
@@ -26,7 +27,7 @@ use gono_server_plugins::services::{
 };
 use gono_server_plugins::types::{Client, Method, Money};
 use gono_server_plugins::{
-    CallError, Host, LoadError, Payment, Plugin, Product, Spec, World, sha256_hex,
+    CallError, Hooks, Host, LoadError, Payment, Plugin, Product, Spec, World, sha256_hex,
 };
 use serde_json::{Value, json};
 
@@ -704,7 +705,19 @@ fn grant(source: GrantSource) -> Grant {
 async fn the_example_product_answers_every_hook() {
     let store = Arc::new(MemoryStore::default());
     let plugin = example(store.clone()).await;
-    assert!(plugin.hooks().handle && plugin.hooks().may_buy);
+    // `export_product!` without a list: every hook.
+    assert_eq!(
+        plugin.hooks(),
+        Hooks {
+            may_buy: true,
+            adjust_grant: true,
+            licence_claims: true,
+            redeem: true,
+            redeem_foreign: true,
+            on_event: true,
+            handle: true,
+        }
+    );
 
     let purchase = |account| Purchase {
         account,
@@ -891,6 +904,74 @@ async fn the_example_product_answers_every_hook() {
             .unwrap(),
         Response::NotFound
     );
+}
+
+#[tokio::test]
+async fn a_plugin_that_lists_its_hooks_is_called_for_those_only() {
+    let path = PathBuf::from(env!("GONO_PLUGIN_WASM_GONO_PLUGIN_TEST_PRODUCT"));
+    let host = Host::new(services(Arc::new(NoNetwork))).unwrap();
+    let mut spec = Spec::bare("partial", World::Product, PluginRef::File(path.clone()));
+    spec.sha256 = Some(sha256_hex(&std::fs::read(&path).unwrap()));
+    let loaded = host.load(&spec).await.unwrap();
+    // It exports every hook, as plugins built with the SDK do, and lists two.
+    for export in ["hooks", "may-buy", "on-event", "redeem-foreign", "handle"] {
+        let name = format!("gono:commerce/{export}@1.0.0");
+        assert!(loaded.inspection.exports.contains(&name), "{name}");
+    }
+    let Plugin::Product(plugin) = loaded.plugin else {
+        panic!("not a product plugin");
+    };
+    // Without `on-event`, the server queues no events for the product (it listens to the
+    // plugins whose hooks have `on_event`).
+    assert_eq!(
+        plugin.hooks(),
+        Hooks {
+            may_buy: true,
+            handle: true,
+            ..Hooks::default()
+        }
+    );
+
+    // The hooks listed run...
+    let purchase = Purchase {
+        account: 7,
+        plan: "month".into(),
+        channel: "alipay".into(),
+        price: Money {
+            amount: 1,
+            currency: "CNY".into(),
+        },
+        client: Client::App,
+    };
+    assert_eq!(
+        plugin.may_buy(&purchase).await.unwrap().unwrap_err().code,
+        "ran"
+    );
+    let request = Request {
+        surface: Surface::Api,
+        method: Method::Get,
+        path: "status".into(),
+        query: String::new(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        principal: Principal::Nobody,
+        language: "en".into(),
+        client: Client::App,
+    };
+    let Response::Json(answer) = plugin.handle(&request).await.unwrap() else {
+        panic!("not JSON");
+    };
+    assert_eq!(answer.body, "\"status\"");
+
+    // ...and the others answer their defaults without running the plugin, which would fail.
+    let event = Event {
+        id: 1,
+        account: 7,
+        at: NOW,
+        kind: EventKind::AccountDeleting,
+    };
+    assert_eq!(plugin.on_event(&event).await.unwrap(), Ok(()));
+    assert_eq!(plugin.redeem_foreign("P-1", 7).await.unwrap(), Ok(None));
 }
 
 #[tokio::test]

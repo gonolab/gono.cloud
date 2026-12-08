@@ -2796,6 +2796,143 @@ async fn admins_make_disable_and_list_coupons() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
+/// An active mandate of `user_id` for the monthly plan at ¥10.00 of a channel no plugin serves.
+async fn active_mandate(f: &Fixture, user_id: i64) -> gono_server_core::mandates::Mandate {
+    use gono_server_core::mandates::{self, NewMandate, Signed};
+
+    let now = db::unix_now();
+    let mandate = mandates::create(
+        &f.state.db,
+        &NewMandate {
+            user_id,
+            product: "example-app",
+            plan: "month",
+            currency: "CNY",
+            price: 1000,
+            channel: "gone-pay",
+            method: None,
+            trial: None,
+        },
+        now,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let reference = format!("C-{}", mandate.number);
+    match mandates::signed(&f.state.db, mandate.id, &reference, now)
+        .await
+        .unwrap()
+    {
+        Signed::Active(mandate) => mandate,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn admins_see_and_cancel_the_auto_renewals_of_an_account() {
+    use gono_server_core::{
+        audit,
+        mandates::{self, EndReason, State},
+    };
+
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    f.state.products = Arc::new(gono_server_core::products::Products::from_toml(SELLING).unwrap());
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    // No mandates: no panel.
+    let page = browser.get(&path("/users/alice")).await;
+    assert!(!page.body.contains("id=\"mandates\""), "{}", page.body);
+
+    let mandate = active_mandate(&f, f.alice).await;
+    let roots = active_mandate(&f, f.root).await;
+    let cancel = path(&format!("/users/alice/mandates/{}/cancel", mandate.id));
+    let page = browser.get(&path("/users/alice")).await;
+    assert_unique_ids("/users/alice", &page.body);
+    for shown in [
+        "id=\"mandates\"".to_owned(),
+        mandate.number.clone(),
+        "Example App · Monthly".to_owned(),
+        "gone-pay".to_owned(),
+        "¥10.00".to_owned(),
+        "Active".to_owned(),
+        "Next charge around ".to_owned(),
+        "Signed ".to_owned(),
+        cancel.clone(),
+    ] {
+        assert!(
+            page.body.contains(&shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
+    // Only alice's own.
+    assert!(!page.body.contains(&roots.number), "{}", page.body);
+
+    // Refused: a forged form, another account's mandate, one that does not exist.
+    let forged = browser.post(&cancel, &[("csrf", "forged")]).await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    for wrong in [roots.id, mandate.id + 1000] {
+        let refused = browser
+            .post(
+                &path(&format!("/users/alice/mandates/{wrong}/cancel")),
+                &[("csrf", &csrf)],
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{wrong}");
+        assert!(
+            refused.body.contains("over or is not the account"),
+            "{}",
+            refused.body
+        );
+    }
+    let live = mandates::get(&f.state.db, roots.id).await.unwrap().unwrap();
+    assert_eq!(live.state, State::Active);
+
+    // Cancelled: its channel is gone, so it is asked again later.
+    let cancelled = browser.post(&cancel, &[("csrf", &csrf)]).await;
+    assert_eq!(
+        cancelled.location(),
+        path("/users/alice?done=mandate-later#mandates")
+    );
+    let ended = mandates::get(&f.state.db, mandate.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.state, State::Cancelled);
+    assert_eq!(ended.end_reason, Some(EndReason::Admin));
+    assert!(ended.cancel_at.is_some());
+    let records = audit::list(&f.state.db, Some(f.alice), None, 10)
+        .await
+        .unwrap();
+    let record = records
+        .iter()
+        .find(|record| record.kind == "mandate.cancelled")
+        .unwrap();
+    assert_eq!(record.actor, "admin");
+    assert_eq!(record.client_ip.as_deref(), Some("192.0.2.7"));
+
+    let page = browser.get(cancelled.location()).await;
+    for shown in [
+        "The payment channel did not confirm yet",
+        "Cancelled",
+        "cancelled by an admin",
+        "The payment channel is asked again to cancel it.",
+    ] {
+        assert!(
+            page.body.contains(shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
+    assert!(!page.body.contains(&cancel), "{}", page.body);
+    assert_unique_ids("/users/alice", &page.body);
+
+    // Once over, it cannot be cancelled again.
+    let again = browser.post(&cancel, &[("csrf", &csrf)]).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn the_delete_page_says_what_deleting_ends() {
     use gono_server_core::orders::Kind;

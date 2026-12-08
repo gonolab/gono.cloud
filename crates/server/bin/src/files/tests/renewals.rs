@@ -2,7 +2,7 @@
 //! channel that signs mandates and verifies receipts: the checkout's disclosures and signing,
 //! the channel's reports, the renewal job's notice, charge, retries and end with their mails,
 //! a higher price accepted on the purchase page, cancelling there, the reminder of a renewal,
-//! and receipts sent by a device.
+//! the mini program's messages of these events, and receipts sent by a device.
 
 use std::{
     sync::{Arc, Mutex},
@@ -19,6 +19,7 @@ use gono_server_core::{
     payments::SkuConfig,
     products::Products,
     receipts,
+    wechat::{self, Message},
 };
 use gono_server_plugins::{
     CallError, Payment, Plugins, Set,
@@ -410,6 +411,63 @@ async fn signed(f: &Fixture, plan: &str, price: i64) -> mandates::Mandate {
     }
 }
 
+/// Binds a WeChat of the mini program to alice (once) that accepted `sends` more of each
+/// renewal message.
+async fn alice_subscribes(f: &Fixture, sends: usize) {
+    let user = alice(f).await;
+    let bound: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM external_identities WHERE user_id = ? AND provider = 'wechat'",
+    )
+    .bind(user)
+    .fetch_optional(&f.state.db)
+    .await
+    .unwrap();
+    let identity = match bound {
+        Some(identity) => identity,
+        None => {
+            let mut tx = db::begin_immediate(&f.state.db).await.unwrap();
+            let identity = db::next_id(&mut tx, "external_identities").await.unwrap();
+            sqlx::query(
+                "INSERT INTO external_identities (id, user_id, provider, realm, subject, \
+                 label, created_at, last_seen_at) VALUES (?, ?, 'wechat', \
+                 'wxd930ea5d5a258f4f', 'oAlice', '', 0, 0)",
+            )
+            .bind(identity)
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            identity
+        }
+    };
+    let accepted: Vec<(Message, &str)> = [
+        Message::RenewalReminder,
+        Message::RenewalCharged,
+        Message::RenewalFailed,
+        Message::RenewalPrice,
+        Message::RenewalEnded,
+    ]
+    .into_iter()
+    .map(|message| (message, "tpl"))
+    .collect();
+    for _ in 0..sends {
+        wechat::subscribe(&f.state.db, identity, &accepted, db::unix_now())
+            .await
+            .unwrap();
+    }
+}
+
+/// The mini program's messages queued so far, oldest first: which, and what each says.
+async fn queued(f: &Fixture) -> Vec<(Message, Value)> {
+    wechat::queued(&f.state.db, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|queued| (queued.message, serde_json::from_str(&queued.body).unwrap()))
+        .collect()
+}
+
 async fn mandate(f: &Fixture, id: i64) -> mandates::Mandate {
     mandates::get(&f.state.db, id).await.unwrap().unwrap()
 }
@@ -702,6 +760,7 @@ async fn a_trial_with_auto_renewal_starts_when_signed_and_ends_when_cancelled() 
 async fn the_renewal_job_gives_notice_charges_and_renews() {
     let (f, signer, _) = renewing().await;
     let user_id = alice(&f).await;
+    alice_subscribes(&f, 2).await;
     // Nothing paid yet: the next period is due at once.
     let active = signed(&f, "month", 1000).await;
     let job = renewer(&f);
@@ -748,11 +807,23 @@ async fn the_renewal_job_gives_notice_charges_and_renews() {
     assert_eq!(later.renewal_order_id, None);
     assert_eq!(later.next_at, Some(paid_until - mandates::RENEW_LEAD_SECS));
     assert_eq!(signer.charged().len(), 1);
+    // The mini program is told once, though the payment was reported twice (the charge's
+    // answer and the order's fulfilment).
+    let told = queued(&f).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let (message, body) = &told[0];
+    assert_eq!(*message, Message::RenewalCharged);
+    assert_eq!(body["product"], "example-app");
+    assert_eq!(body["name"], "示例应用");
+    assert_eq!(body["amount"], 1000);
+    assert_eq!(body["currency"], "CNY");
+    assert_eq!(body["until"], paid_until);
 }
 
 #[tokio::test]
 async fn failed_charges_are_tried_again_mailed_and_end_the_mandate() {
     let (f, signer, mailer) = renewing().await;
+    alice_subscribes(&f, 5).await;
     let active = signed(&f, "month", 1000).await;
     let job = renewer(&f);
     signer.charge(Charge::Refuse);
@@ -806,6 +877,20 @@ async fn failed_charges_are_tried_again_mailed_and_end_the_mandate() {
         "{}",
         last.text
     );
+    // The mini program hears of each failure, and of the end.
+    let told = queued(&f).await;
+    assert_eq!(told.len() as i64, mandates::MAX_FAILURES, "{told:?}");
+    for (message, body) in &told[..told.len() - 1] {
+        assert_eq!(*message, Message::RenewalFailed);
+        assert_eq!(body["amount"], 1000);
+        assert!(
+            body["reason"].as_str().unwrap().contains("NOTENOUGH"),
+            "{body}"
+        );
+    }
+    let (message, body) = told.last().unwrap();
+    assert_eq!(*message, Message::RenewalEnded);
+    assert_eq!(body["reason"], "多次扣款失败");
 }
 
 #[tokio::test]
@@ -814,12 +899,18 @@ async fn a_higher_price_waits_until_the_account_accepts_it() {
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
     // Consented to ¥8; the month costs ¥10 now.
+    alice_subscribes(&f, 1).await;
     let active = signed(&f, "month", 800).await;
     let job = renewer(&f);
     job.run_once().await;
     let waiting = mandate(&f, active.id).await;
     assert_eq!(waiting.state, MandateState::AwaitingConsent);
     assert_eq!(waiting.new_price, Some(1000));
+    let told = queued(&f).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, Message::RenewalPrice);
+    assert_eq!(told[0].1["amount"], 800);
+    assert_eq!(told[0].1["new_amount"], 1000);
     assert!(signer.noticed().is_empty());
     let sent = mails(&mailer, 1).await;
     assert_eq!(sent.len(), 1, "{sent:?}");
@@ -941,6 +1032,7 @@ async fn the_reminder_before_a_renewal_says_what_is_charged() {
     .await
     .unwrap();
     signed(&f, "month", 1000).await;
+    alice_subscribes(&f, 1).await;
     let janitor = Janitor {
         db: f.state.db.clone(),
         uploads: f.state.uploads.clone(),
@@ -949,7 +1041,7 @@ async fn the_reminder_before_a_renewal_says_what_is_charged() {
         deleted_retention_secs: 7 * DAY,
         billing_retention_years: 10,
         reminders: Some(Reminders {
-            mailer: mailer.clone(),
+            mailer: Some(mailer.clone()),
             base_url: super::ORIGIN.parse().unwrap(),
             products: f.state.products.clone(),
             plugins: f.state.plugins.clone(),
@@ -972,6 +1064,34 @@ async fn the_reminder_before_a_renewal_says_what_is_charged() {
     ] {
         assert!(sent[0].text.contains(part), "{part}: {}", sent[0].text);
     }
+    let told = queued(&f).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let (message, body) = &told[0];
+    assert_eq!(*message, Message::RenewalReminder);
+    assert_eq!(body["amount"], 1000);
+    assert!(body["channel"].is_string(), "{body}");
+    assert!(body["until"].as_i64().unwrap() > now + DAY, "{body}");
+
+    // Without mail the mini program is still reminded.
+    sqlx::query("DELETE FROM mp_messages")
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entitlements SET reminded_until = NULL")
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    alice_subscribes(&f, 1).await;
+    let without_mail = Janitor {
+        reminders: janitor.reminders.clone().map(|reminders| Reminders {
+            mailer: None,
+            ..reminders
+        }),
+        ..janitor
+    };
+    without_mail.run_once().await;
+    assert_eq!(queued(&f).await[0].0, Message::RenewalReminder);
+    assert_eq!(mailer.sent().len(), 1);
 }
 
 #[tokio::test]
