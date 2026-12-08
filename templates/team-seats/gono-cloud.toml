@@ -1,0 +1,69 @@
+# Template T6, team seats: the tables to add to /etc/gono-cloud/gono-cloud.toml for a product
+# "my-team" (rename it: [a-z0-9-]{1,32}). The rest of the file (server, database, [licence],
+# [payments.*], [connect]) is the server's own: config.example.toml.
+# `gono-cloud config check` shows what the server makes of it.
+#
+# An admin creates an organization and names its payer (the admin UI's Organizations tab, or
+# `gono-cloud org create "Acme" --payer alice`). The payer invites members, buys seats of the
+# product for the organization on the Organization tab of the account page, and assigns them.
+
+[products.my-team]
+name = "My Team"
+name_zh = "我的团队版"
+site_name = "My Team"
+class = "licence-only"            # an app with licence tokens, checked offline
+# Organizations may buy it and assign its seats to their members.
+organizations = true
+# The devices of each member with a seat that may hold a licence at once.
+member_devices = 3
+# The seats (members) of an entitlement whose tier sets none.
+seats = 5
+# The services of this server a seat opens too, as a membership would (service grants); leave
+# it out for an app that only needs its licence tokens.
+services = ["files", "webdav"]
+
+[products.my-team.tiers.team]
+rank = 1
+features = ["shared-presets"]
+
+# A larger team: more seats and more features.
+[products.my-team.tiers.business]
+rank = 2
+seats = 20
+features = ["shared-presets", "audit-export"]
+
+[products.my-team.plans.team-month]
+tier = "team"
+months = 1
+name = "Team, monthly"
+name_zh = "团队版按月"
+
+[products.my-team.plans.team-year]
+tier = "team"
+months = 12
+name = "Team, yearly"
+name_zh = "团队版按年"
+
+[products.my-team.plans.business-year]
+tier = "business"
+months = 12
+name = "Business, yearly"
+name_zh = "商业版按年"
+
+[products.my-team.sale]
+terms_url = "https://example.com/my-team/terms"
+utc_offset = "+08:00"
+
+[products.my-team.sale.prices.CNY]
+team-month = "150.00"
+team-year = "1500.00"
+business-year = "5000.00"
+
+# Add-on seats, per seat and month, until the tier's time ends (prorated to the day).
+[products.my-team.sale.seat_prices.CNY]
+team = "25.00"
+business = "20.00"
+
+# The pages of ./pages: /products/my-team, its purchase page's text and its footer.
+[pages]
+dir = "pages"
