@@ -52,7 +52,7 @@ platform_key_id = "PUB_KEY_ID_0000000000000000000000000000"
 [payments.wechat-pay.keys]              # files the server reads; the plugin names them
 merchant = "keys/wechatpay/apiclient_key.pem"
 platform = "keys/wechatpay/pub_key.pem"
-api_v3 = "keys/wechatpay/api_v3.key"
+api-v3 = "keys/wechatpay/api-v3.key"
 
 [payments.huawei-iap]                   # a store channel, from a file
 plugin = "plugins/huawei-iap.wasm"
@@ -133,7 +133,7 @@ platform_key_id = "PUB_KEY_ID_0000000000000000000000000000"
 [payments.wechat-pay.keys]
 merchant = "keys/wechatpay/apiclient_key.pem"
 platform = "keys/wechatpay/pub_key.pem"
-api_v3 = "keys/wechatpay/api_v3.key"
+api-v3 = "keys/wechatpay/api-v3.key"
 ```
 
 | Setting | |
@@ -149,7 +149,7 @@ api_v3 = "keys/wechatpay/api_v3.key"
 | --- | --- |
 | `merchant` | The merchant's API private key (`apiclient_key.pem`), which signs requests. |
 | `platform` | WeChat Pay's public key (`pub_key.pem`), with `platform_key_id`. |
-| `api_v3` | The APIv3 key (APIv3 密钥): a file of its 32 characters. It decrypts notifications and platform certificates. |
+| `api-v3` | The APIv3 key (APIv3 密钥): a file of its 32 characters. It decrypts notifications and platform certificates. |
 
 The notification's signature, its time (within 5 minutes of the server's) and its merchant are
 checked before its resource is decrypted; the plugin answers `204` to what it took and `4xx`
@@ -169,7 +169,7 @@ and its API v2 key, which these calls still sign with:
 plan_id = "12535"                       # the template's ID (模板ID)
 sign_type = "HMAC-SHA256"               # or "MD5"; how API v2 requests are signed
 [payments.wechat-pay.keys]
-api_v2 = "keys/wechatpay/api_v2.key"    # the API v2 key (API 密钥): a file of its 32 characters
+api-v2 = "keys/wechatpay/api-v2.key"    # the API v2 key (API 密钥): a file of its 32 characters
 ```
 
 | Client | Signing with the first payment | Signing alone (a trial) |
@@ -194,7 +194,7 @@ api_v2 = "keys/wechatpay/api_v2.key"    # the API v2 key (API 密钥): a file of
   `DOCTYPE`, and answers `<return_code>SUCCESS</return_code>` or `FAIL`.
 
 The fixtures `wechat-pay-papay.json` are made from the documented samples with test keys
-(`fixtures/keys`, including `api_v2.key`), like the others.
+(`fixtures/keys`, including `api-v2.key`), like the others.
 
 ### Alipay
 

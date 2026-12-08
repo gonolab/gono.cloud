@@ -518,4 +518,4 @@ key_file = "two-factor.key"
 # settings = { mchid = "1900000000", serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1", appid = "wx0000000000000000", platform_key_id = "PUB_KEY_ID_0000000000000000000000000000" }
 # Key files by name (relative paths start in this file's directory); the plugin names them and
 # never sees their bytes. Keep them 0600 or 0640.
-# keys = { merchant = "keys/wechatpay/apiclient_key.pem", platform = "keys/wechatpay/pub_key.pem", api_v3 = "keys/wechatpay/api_v3.key" }
+# keys = { merchant = "keys/wechatpay/apiclient_key.pem", platform = "keys/wechatpay/pub_key.pem", api-v3 = "keys/wechatpay/api-v3.key" }

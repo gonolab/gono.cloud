@@ -241,7 +241,7 @@ compatible within a major version: released clients keep working with newer serv
   `GET` and `POST products/<product>/renewal`, `renewal/check`, `renewal/cancel` and
   `renewal/accept`; the deletion review's `auto_renewal` ending.
 - **WeChat Pay's 委托代扣** in `builtin:wechat-pay` with `[payments.<id>.settings.papay]` and
-  the API v2 key `api_v2`: signing while paying (QR code, H5, `wx.requestPayment`) or alone (a
+  the API v2 key `api-v2`: signing while paying (QR code, H5, `wx.requestPayment`) or alone (a
   trial: WeChat's signing mini program or page), the pre-debit notice, charges, contract
   queries, cancelling and API v2 notifications, tested with fixtures made with test keys.
 - **Store channels** (`docs/deployment.md`, "Store channels"): `[payments.<id>.skus]` maps a

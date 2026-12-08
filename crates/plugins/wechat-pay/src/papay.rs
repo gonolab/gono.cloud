@@ -1,6 +1,6 @@
 //! Auto-renewal (委托代扣, `[payments.<id>.settings.papay]`): WeChat Pay's periodic deductions
 //! for directly connected merchants, which are API v2 (XML, signed with the API v2 key, key
-//! `api_v2`), and their pre-debit notices (预扣费通知), which are API v3.
+//! `api-v2`), and their pre-debit notices (预扣费通知), which are API v3.
 //!
 //! - **Signing.** While paying the first period (支付中签约, `/pay/contractorder`): a QR code
 //!   (`NATIVE`) in a computer's browser, WeChat's page (`MWEB`) in a phone's browser with H5,
@@ -48,7 +48,7 @@ const NOTICE_DAYS: i64 = 3;
 pub(crate) struct Papay {
     /// The ID of the auto-renewal template (模板ID) of the merchant platform.
     pub plan_id: String,
-    /// How API v2 requests are signed with key `api_v2`: `HMAC-SHA256` (the default) or
+    /// How API v2 requests are signed with key `api-v2`: `HMAC-SHA256` (the default) or
     /// `MD5`.
     #[serde(default = "hmac_sha256")]
     pub sign_type: String,
@@ -132,7 +132,7 @@ pub(crate) fn write_xml(fields: &BTreeMap<String, String>) -> String {
 }
 
 /// The API v2 signature of `fields` (all but `sign`, the empty ones left out, by name):
-/// `stringA&key=<api_v2>` digested, in upper-case hex.
+/// `stringA&key=<api-v2>` digested, in upper-case hex.
 pub(crate) fn v2_sign(
     fields: &BTreeMap<String, String>,
     algorithm: KeyedDigestAlgorithm,
@@ -145,12 +145,12 @@ pub(crate) fn v2_sign(
         .join("&");
     text.push_str("&key=");
     crypto::keyed_digest(
-        &Secret::Named("api_v2".to_owned()),
+        &Secret::Named("api-v2".to_owned()),
         algorithm,
         text.as_bytes(),
     )
     .map(|digest| hex_encode(&digest).to_uppercase())
-    .map_err(|err| Error::Failed(format!("cannot sign with key `api_v2`: {err:?}")))
+    .map_err(|err| Error::Failed(format!("cannot sign with key `api-v2`: {err:?}")))
 }
 
 /// Whether `fields` carry a valid API v2 signature (with their `sign_type`, if any).

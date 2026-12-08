@@ -13,9 +13,9 @@
 //! `merchant`); answers and notifications are verified with WeChat Pay's public key (key
 //! `platform`, with `platform_key_id`), or, without `platform_key_id`, with the platform
 //! certificates that `/v3/certificates` hands out, which the plugin keeps in its store.
-//! Notifications are decrypted with the APIv3 key (key `api_v3`, AES-256-GCM).
+//! Notifications are decrypted with the APIv3 key (key `api-v3`, AES-256-GCM).
 //!
-//! Auto-renewal (委托代扣) with `[payments.<id>.settings.papay]` and key `api_v2`: see
+//! Auto-renewal (委托代扣) with `[payments.<id>.settings.papay]` and key `api-v2`: see
 //! [`papay`].
 
 mod papay;
@@ -640,13 +640,13 @@ fn decrypt(sealed: &Value) -> Result<Vec<u8>, String> {
         .and_then(base64_decode)
         .ok_or("no ciphertext")?;
     crypto::aead_decrypt(
-        &Secret::Named("api_v3".to_owned()),
+        &Secret::Named("api-v3".to_owned()),
         AeadAlgorithm::Aes256Gcm,
         nonce.as_bytes(),
         aad.as_bytes(),
         &ciphertext,
     )
-    .map_err(|err| format!("cannot decrypt with key `api_v3`: {err:?}"))
+    .map_err(|err| format!("cannot decrypt with key `api-v3`: {err:?}"))
 }
 
 /// Verifies, decrypts and reads a notification: its reports, or the status and message of

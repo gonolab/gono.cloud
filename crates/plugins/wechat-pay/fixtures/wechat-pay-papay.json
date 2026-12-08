@@ -649,8 +649,8 @@
   ],
   "id": "wechat-pay",
   "keys": {
-    "api_v2": "keys/api_v2.key",
-    "api_v3": "keys/api_v3.key",
+    "api-v2": "keys/api-v2.key",
+    "api-v3": "keys/api-v3.key",
     "merchant": "keys/merchant.pem",
     "platform": "keys/platform.pem"
   },

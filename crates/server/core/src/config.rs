@@ -3329,6 +3329,110 @@ mod tests {
         assert!(config.warnings().is_empty(), "{:?}", config.warnings());
     }
 
+    /// The `[payments.<id>]` tables of a TOML sample, by channel, in order.
+    fn payment_tables(sample: &str) -> Vec<(String, String)> {
+        let mut channels: Vec<(String, String)> = Vec::new();
+        let mut current: Option<String> = None;
+        for line in sample.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('[') {
+                current = trimmed
+                    .strip_prefix("[payments.")
+                    .and_then(|rest| rest.split(['.', ']']).next())
+                    .map(str::to_owned);
+            }
+            let Some(id) = &current else { continue };
+            // A placeholder for a file's hash stands for one that fits.
+            let line = if trimmed.starts_with("plugin_sha256") && trimmed.contains("...") {
+                format!("plugin_sha256 = \"{}\"", "0".repeat(64))
+            } else {
+                line.to_owned()
+            };
+            match channels.iter_mut().find(|(channel, _)| channel == id) {
+                Some((_, text)) => text.push_str(&format!("{line}\n")),
+                None => channels.push((id.clone(), format!("{line}\n"))),
+            }
+        }
+        channels
+    }
+
+    /// Every `[payments.<id>]` sample of the docs and of `config.example.toml` passes the
+    /// configuration's checks, the key names included (the plugins name their keys, so a
+    /// sample that the configuration refuses cannot be set up at all).
+    #[test]
+    fn documented_payment_samples_are_valid() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut samples: Vec<(String, String)> = Vec::new();
+        for doc in [
+            "docs/plugins.md",
+            "docs/deployment.md",
+            "docs/wechat-miniprogram.md",
+        ] {
+            let text = fs::read_to_string(root.join(doc)).unwrap();
+            let mut block: Option<String> = None;
+            for line in text.lines() {
+                match (&mut block, line.trim_end()) {
+                    (None, "```toml") => block = Some(String::new()),
+                    (Some(_), "```") => samples.push((doc.to_owned(), block.take().unwrap())),
+                    (Some(text), _) => text.push_str(&format!("{line}\n")),
+                    (None, _) => {}
+                }
+            }
+        }
+        // The commented sample at the end of config.example.toml, uncommented.
+        let example = fs::read_to_string(root.join("config.example.toml")).unwrap();
+        let start = example
+            .find("# [payments.wechat-pay]")
+            .expect("config.example.toml has a sample channel");
+        let uncommented: String = example[start..]
+            .lines()
+            .filter_map(|line| line.strip_prefix("# "))
+            .filter(|line| {
+                line.starts_with('[')
+                    || line
+                        .split_once(" = ")
+                        .is_some_and(|(key, _)| crate::plugin_config::is_id(&key.replace('_', "-")))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        samples.push(("config.example.toml".to_owned(), uncommented));
+
+        let mut checked = 0;
+        for (source, sample) in &samples {
+            for (id, tables) in payment_tables(sample) {
+                let raw = format!("{MINIMAL}\n{tables}");
+                let value: toml::Value = toml::from_str(&raw)
+                    .unwrap_or_else(|err| panic!("{source}: [payments.{id}]: {err}"));
+                let channel = &value["payments"][&id];
+                // A fragment (more settings or keys of a channel shown above) has its key names
+                // checked only.
+                if let Some(keys) = channel.get("keys").and_then(toml::Value::as_table) {
+                    for name in keys.keys() {
+                        assert!(
+                            crate::plugin_config::is_id(name),
+                            "{source}: [payments.{id}.keys]: {name:?} is not a key name"
+                        );
+                    }
+                }
+                if channel.get("plugin").is_none() {
+                    continue;
+                }
+                let config = Config::from_toml(&raw)
+                    .unwrap_or_else(|err| panic!("{source}: [payments.{id}]: {err}"));
+                let issues: Vec<String> = match config.validate() {
+                    Ok(()) => Vec::new(),
+                    Err(ConfigError::Invalid(issues)) => {
+                        issues.into_iter().map(|i| i.message).collect()
+                    }
+                    Err(other) => panic!("{source}: {other}"),
+                };
+                assert!(issues.is_empty(), "{source}: [payments.{id}]: {issues:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 6, "only {checked} samples found");
+    }
+
     /// Parses `MINIMAL` with an `[s3]` table holding `body`.
     fn with_s3(body: &str) -> Config {
         parse(&format!("{MINIMAL}\n[s3]\n{body}\n"))

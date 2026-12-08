@@ -144,7 +144,7 @@ fn wechat_keys() -> PathBuf {
 }
 
 fn api_v3() -> Vec<u8> {
-    let key = std::fs::read(wechat_keys().join("api_v3.key")).unwrap();
+    let key = std::fs::read(wechat_keys().join("api-v3.key")).unwrap();
     key.strip_suffix(b"\n").unwrap_or(&key).to_vec()
 }
 
@@ -269,7 +269,7 @@ fn wechat_fixture() -> Value {
         "keys": {
             "merchant": "keys/merchant.pem",
             "platform": "keys/platform.pem",
-            "api_v3": "keys/api_v3.key",
+            "api-v3": "keys/api-v3.key",
         },
         "http-hosts": ["api.mch.weixin.qq.com"],
         "http": [
@@ -396,7 +396,7 @@ fn wechat_certificate_fixture() -> Value {
             "appid": "wx0000000000000001",
             "serial_no": "3775B6A45ACD588826D15E583A95F5DD00000001",
         },
-        "keys": {"merchant": "keys/merchant.pem", "api_v3": "keys/api_v3.key"},
+        "keys": {"merchant": "keys/merchant.pem", "api-v3": "keys/api-v3.key"},
         "http-hosts": ["api.mch.weixin.qq.com"],
         "http": [
             wechat_exchange("get", &query_path, 200, &paid_transaction().to_string(), CERT_SERIAL),
@@ -419,7 +419,7 @@ const CONTRACT: &str = "202612080000000000000001";
 const NOTIFY: &str = "https://cloud.example.com/gono/v1/payments/wechat-pay/notify";
 
 fn api_v2() -> Vec<u8> {
-    std::fs::read(wechat_keys().join("api_v2.key")).unwrap()
+    std::fs::read(wechat_keys().join("api-v2.key")).unwrap()
 }
 
 /// The API v2 signature (HMAC-SHA256) of `fields`: all but `sign`, the empty ones left out,
@@ -602,8 +602,8 @@ fn wechat_papay_fixture() -> Value {
         "keys": {
             "merchant": "keys/merchant.pem",
             "platform": "keys/platform.pem",
-            "api_v3": "keys/api_v3.key",
-            "api_v2": "keys/api_v2.key",
+            "api-v3": "keys/api-v3.key",
+            "api-v2": "keys/api-v2.key",
         },
         "http-hosts": ["api.mch.weixin.qq.com"],
         "http": [

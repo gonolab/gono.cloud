@@ -1712,7 +1712,7 @@ platform_key_id = "PUB_KEY_ID_0000000000000000000000000000"
 [payments.wechat-pay.keys]
 merchant = "keys/wechatpay/apiclient_key.pem"
 platform = "keys/wechatpay/pub_key.pem"
-api_v3 = "keys/wechatpay/api_v3.key"
+api-v3 = "keys/wechatpay/api-v3.key"
 
 [payments.alipay]
 plugin = "builtin:alipay"

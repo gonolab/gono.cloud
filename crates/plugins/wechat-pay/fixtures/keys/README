@@ -6,8 +6,8 @@ use them anywhere else.
 - platform-private.pem: signs the recorded answers and notifications, as WeChat Pay would;
   platform.pem is its public key (`keys.platform`, public-key mode) and
   platform-certificate.pem a certificate of it (serial 5157F09E...; certificate mode).
-- api_v3.key: the APIv3 key (`keys.api_v3`) that encrypts notifications and certificates.
-- api_v2.key: the API v2 key (`keys.api_v2`) that signs auto-renewal's XML requests, answers
+- api-v3.key: the APIv3 key (`keys.api-v3`) that encrypts notifications and certificates.
+- api-v2.key: the API v2 key (`keys.api-v2`) that signs auto-renewal's XML requests, answers
   and notifications (HMAC-SHA256).
 
 `cargo test -p gono-server-plugins --test channels` checks that the fixtures are what these

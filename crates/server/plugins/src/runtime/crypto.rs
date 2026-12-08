@@ -57,7 +57,8 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
-    /// Reads the key files.
+    /// Reads the key files. Their names are checked as the configuration checks them, so a
+    /// fixture cannot use a name that `[payments.<id>.keys]` would refuse.
     pub(crate) fn load(files: &BTreeMap<String, PathBuf>) -> Result<Keys, LoadError> {
         let mut keys = BTreeMap::new();
         for (name, path) in files {
@@ -66,6 +67,11 @@ impl Keys {
                 path: path.clone(),
                 message,
             };
+            if !gono_server_core::plugin_config::is_id(name) {
+                return Err(error(
+                    "not a key name (1 to 32 lower-case letters, digits and `-`)".to_owned(),
+                ));
+            }
             let bytes = std::fs::read(path).map_err(|e| error(e.to_string()))?;
             keys.insert(name.clone(), read_key(&bytes).map_err(error)?);
         }

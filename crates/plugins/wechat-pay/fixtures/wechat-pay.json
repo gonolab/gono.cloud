@@ -789,7 +789,7 @@
   ],
   "id": "wechat-pay",
   "keys": {
-    "api_v3": "keys/api_v3.key",
+    "api-v3": "keys/api-v3.key",
     "merchant": "keys/merchant.pem",
     "platform": "keys/platform.pem"
   },

@@ -189,6 +189,16 @@ async fn files_load_only_with_their_pin() {
         matches!(&error, LoadError::Key { name, .. } if name == "missing"),
         "{error}"
     );
+
+    // A name the configuration would refuse ([payments.<id>.keys]).
+    spec.keys.clear();
+    spec.keys
+        .insert("api_v3".into(), keys_dir().join("notify.key"));
+    let error = host.load(&spec).await.err().unwrap();
+    assert!(
+        matches!(&error, LoadError::Key { name, .. } if name == "api_v3"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
