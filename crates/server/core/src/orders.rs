@@ -8,11 +8,13 @@
 //!   order names it (`source = order`, `order_id`, [`crate::entitlements`]).
 //! - **Fulfilment.** [`fulfil`] marks a pending order paid and gives what it bought in the same
 //!   write transaction: a grant of its plan; for an upgrade, the grant of the new tier and the
-//!   cut of the lower tier's time, its credit worked out again for the moment of payment; more
-//!   add-on seats; a batch of codes owned by the buyer. An order at an offer price keeps that
-//!   price for the account ([`crate::sales`]); its coupon's use is taken. The product's plugin
-//!   adjusts the grant first (`adjust-grant`, [`crate::hooks`]), outside the transaction, and
-//!   `order.paid` is queued for it in the transaction ([`crate::events`]).
+//!   cut of the lower tier's time, its credit worked out again for the moment of payment (for
+//!   an upgrade of a perpetual licence, the higher plan's licence and the cut of the lower
+//!   tiers' update time, D44); more add-on seats; a batch of codes owned by the buyer. An order
+//!   at an offer price keeps that price for the account ([`crate::sales`]); its coupon's use is
+//!   taken. The product's plugin adjusts the grant first (`adjust-grant`, [`crate::hooks`]),
+//!   outside the transaction, and `order.paid` is queued for it in the transaction
+//!   ([`crate::events`]).
 //! - **Paying.** An order has a number of its own, which its payment channel and the buyer see
 //!   (unique, ASCII letters and digits), and [`PAY_SECS`] to be paid in: then it is closed, at
 //!   the channel too. The payment watcher of the server asks the channel about a pending order
@@ -518,6 +520,7 @@ pub(crate) async fn insert_plain_in(tx: &mut Tx, plain: &Plain<'_>, now: i64) ->
         secs: None,
         until: None,
         replaces: None,
+        licence_list: None,
         renewal: false,
         perpetual: false,
     };
@@ -703,6 +706,27 @@ pub async fn fulfil(
                 .await?
                 .0,
         ),
+        (Kind::Upgrade, Some(plan)) if plan.is_perpetual() => {
+            // The licence moves to the higher tier, and the update period starts again with
+            // the higher plan's: the lower tiers' update time is cut, not credited (D44).
+            let rank = product.tier(&plan.tier).map_or(0, |tier| tier.rank);
+            let licence =
+                quotes::licence_upgrade_in(&mut tx, product, order.user_id, rank, now).await?;
+            if let Some(licence) = &licence {
+                entitlements::cut_in(&mut tx, &licence.cut, order.id).await?;
+            }
+            let (entitlement, granted) =
+                entitlements::grant_in(&mut tx, order.user_id, &grant(plan, None), now).await?;
+            order.ends_at = Some(granted.ends_at);
+            order.replaces = licence.map(|licence| licence.tier).or(order.replaces);
+            sqlx::query("UPDATE orders SET ends_at = ?, replaces = ? WHERE id = ?")
+                .bind(order.ends_at)
+                .bind(order.replaces.as_deref())
+                .bind(order.id)
+                .execute(&mut *tx)
+                .await?;
+            Some(entitlement)
+        }
         (Kind::Upgrade, Some(plan)) => {
             let Some(sale) = &product.sale else {
                 return Err(Error::InvalidOrder("the order's product is not on sale"));

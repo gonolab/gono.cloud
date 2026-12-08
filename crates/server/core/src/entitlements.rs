@@ -1084,7 +1084,7 @@ pub(crate) async fn relayout_in(
 
 /// The perpetual licence `grants` hold: the perpetual grant of the highest rank that no full
 /// refund took back, the latest among those of that rank.
-fn perpetual_licence(grants: &[Grant]) -> Option<&Grant> {
+pub(crate) fn perpetual_licence(grants: &[Grant]) -> Option<&Grant> {
     grants
         .iter()
         .filter(|grant| grant.perpetual && grant.revoked_at.is_none())

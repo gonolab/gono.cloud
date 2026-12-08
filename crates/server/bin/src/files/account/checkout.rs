@@ -849,13 +849,24 @@ fn facts(state: &AppState, t: &Text, lang: Lang, quote: &Quote) -> Vec<(&'static
             lang,
         ),
     )];
-    // The list price is of one code, and of all the seats together.
+    // The list price is of one code, and of all the seats together; of a perpetual upgrade,
+    // the higher plan's, which the licence held is taken off.
+    let higher = quote.licence_list.and_then(|_| {
+        state
+            .products
+            .find(&quote.product)
+            .and_then(|product| product.sale.as_ref())
+            .and_then(|sale| sale.price(&quote.plan, &quote.currency))
+    });
     let list = match quote.kind {
         Kind::Codes => quote.list * quote.quantity,
-        _ => quote.list,
+        _ => higher.unwrap_or(quote.list),
     };
     if list > quote.subtotal {
         facts.push((t.order_list, money(list, &quote.currency)));
+    }
+    if let Some(held) = quote.licence_list {
+        facts.push((t.order_licence_list, money(held, &quote.currency)));
     }
     if let Some(coupon) = &quote.coupon {
         facts.push((t.order_coupon, coupons::grouped(coupon)));
@@ -882,6 +893,10 @@ fn disclosures(
         (Kind::Codes, _) => lines.push(t.pay_codes.to_owned()),
         (Kind::Seats, Some(until)) => {
             lines.push(fill(t.pay_seats_until, &[&when(lang, now, until).0]));
+        }
+        // A perpetual licence stays: its date is when its updates end.
+        (Kind::Plan | Kind::Upgrade, Some(until)) if quote.perpetual => {
+            lines.push(fill(t.pay_updates_until, &[&when(lang, now, until).0]));
         }
         (Kind::Plan | Kind::Upgrade, Some(until)) => {
             lines.push(fill(t.pay_until, &[&when(lang, now, until).0]));

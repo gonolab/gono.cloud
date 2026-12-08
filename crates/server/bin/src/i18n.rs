@@ -865,10 +865,14 @@ texts! {
     pay_err_sign_in: "Sign in to buy this.", "请登录后购买。";
     pay_err_nothing_to_upgrade: "There is no time of a lower tier to upgrade.", "没有可升级的较低档次时长。";
     svc_granted: "Through {} until {}", "由{}提供，至 {}";
-    pay_err_perpetual: "A perpetual licence is bought at its price, not as an upgrade.", "永久许可按其价格购买，不能以升级方式购买。";
+    pay_err_perpetual: "Only a perpetual licence of a lower tier is upgraded to a perpetual licence.", "只有较低档次的永久许可才能升级为永久许可。";
     plan_perpetual: "Perpetual licence", "永久许可";
     buy_perpetual: "Yours for good, with {} of updates", "永久使用，含 {}更新";
     buy_renew_updates: "Renew updates: {}", "续期更新：{}";
+    buy_upgrade_licence_note: "A perpetual licence of a lower tier counts for its plan's list price now; the new licence is yours at once, with an update period of its own.", "较低档次的永久许可按其方案当前标价抵扣；新许可立即生效，更新期重新计算。";
+    buy_licence_list: "Less {} for your licence", "已减去现有许可 {}";
+    order_licence_list: "Less your current licence", "减去现有许可";
+    pay_updates_until: "If paid now, the licence is yours for good, with updates until {}.", "现在付款，许可永久有效，更新期至 {}。";
     prod_perpetual: "Perpetual licence, updates until {}", "永久许可，更新期至 {}";
     prod_perpetual_ended: "Perpetual licence, updates ended {}", "永久许可，更新期已于 {} 结束";
     prod_services: "Includes: {}", "包含：{}";

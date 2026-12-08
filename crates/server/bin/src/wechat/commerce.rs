@@ -50,9 +50,9 @@ use crate::{
     payments::{Checkout, CheckoutError, Engine, Pay, Purchase},
 };
 
-/// The wire form of a quote.
+/// The wire form of a quote. A perpetual upgrade carries `updates_until`, its `until`.
 pub fn quote_json(quote: &Quote) -> Value {
-    json!({
+    let mut value = json!({
         "kind": quote.kind.as_str(),
         "plan": quote.plan,
         "tier": quote.tier,
@@ -70,9 +70,15 @@ pub fn quote_json(quote: &Quote) -> Value {
         "amount": quote.amount,
         "secs": quote.secs,
         "until": quote.until,
+        "replaces": quote.replaces.as_ref().filter(|_| quote.kind == Kind::Upgrade),
+        "licence_list": quote.licence_list,
         "perpetual": quote.perpetual,
         "renewal": quote.renewal,
-    })
+    });
+    if quote.perpetual && quote.kind == Kind::Upgrade {
+        value["updates_until"] = json!(quote.until);
+    }
+    value
 }
 
 /// The wire form of an order.

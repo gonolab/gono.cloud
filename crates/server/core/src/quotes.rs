@@ -21,10 +21,19 @@
 //! - **Perpetual licences** (template T2) are bought at their list price; an account that
 //!   holds the licence of the plan's tier renews it ([`Quote::renewal`]): it pays the sale's
 //!   renewal price (`sale.renewal_prices`, else the list price again) for more update time,
-//!   without the offer or a kept price, which are the licence's. They are never sold as
-//!   upgrades, and an upgrade never takes a licence's update time as credit: what was paid for
-//!   a licence is not paid for its update period alone. Its update time waits behind the higher
-//!   tier's and runs on after it.
+//!   without the offer or a kept price, which are the licence's.
+//! - **Perpetual upgrades** (D44): the holder of a licence of a lower tier buys a perpetual plan
+//!   of a higher tier as an upgrade for the difference of the two plans' list prices now, in
+//!   the quote's currency, never below 0 ([`Quote::licence_list`]). The difference is the
+//!   upgrade's list price: the higher plan's offer, less the lower plan's list price, is its
+//!   offer, and a coupon takes its share of the difference; it keeps no price. The licence
+//!   moves to the higher tier at once, and the update period starts again with the higher
+//!   plan's: the update time the lower tiers' perpetual plans have left is cut, not credited
+//!   ([`licence_upgrade_in`]). A licence gives no credit toward a subscription (an upgrade to a
+//!   plan of months or days never takes a perpetual plan's update time), and a subscription
+//!   gives none toward a perpetual plan (an upgrade to one needs a licence of a lower tier:
+//!   [`Refusal::Perpetual`]). Update time that is not cut waits behind the higher tier's and
+//!   runs on after it.
 
 use sqlx::AnyConnection;
 
@@ -135,7 +144,8 @@ pub enum Refusal {
     NothingToUpgrade,
     /// Add-on seats need a running subscription whose tier sells them in the currency.
     NoSeats,
-    /// Perpetual licences are not sold as upgrades.
+    /// A perpetual plan is sold as an upgrade only to the holder of a perpetual licence of a
+    /// lower tier: a subscription gives no credit toward it.
     Perpetual,
     /// The coupon does not apply.
     Coupon(coupons::Refusal),
@@ -205,9 +215,12 @@ pub struct Quote {
     pub secs: Option<i64>,
     /// An upgrade: when the new tier's time ends; add-on seats: when they end.
     pub until: Option<i64>,
-    /// An upgrade: the tier it replaces. Add-on seats: the extra seats and their end before,
-    /// `<seats>@<until>`.
+    /// An upgrade: the tier it replaces (of a perpetual upgrade, the licence's). Add-on seats:
+    /// the extra seats and their end before, `<seats>@<until>`.
     pub replaces: Option<String>,
+    /// A perpetual upgrade: the list price now of the plan of the licence it replaces, which
+    /// `list` (the higher plan's list price less it, never below 0) takes off.
+    pub licence_list: Option<i64>,
     /// A perpetual plan bought by an account that holds its licence: it renews the licence's
     /// update period, at the renewal price.
     pub renewal: bool,
@@ -216,10 +229,12 @@ pub struct Quote {
 }
 
 impl Quote {
-    /// The quote is below the list price: an offer or kept price, which paying keeps.
+    /// The quote is below the list price: an offer or kept price, which paying keeps. A
+    /// perpetual upgrade keeps none: its price is a difference, not the plan's.
     pub fn keeps_price(&self) -> bool {
         matches!(self.basis, Basis::Offer | Basis::Kept)
             && matches!(self.kind, Kind::Plan | Kind::Upgrade)
+            && self.licence_list.is_none()
     }
 
     /// What the coupon takes off, for its use.
@@ -429,9 +444,22 @@ pub(crate) async fn quote_in(
     if ask.kind == Kind::Upgrade && user_id.is_none() {
         return Ok(Err(Refusal::SignIn));
     }
-    if ask.kind == Kind::Upgrade && plan.is_perpetual() {
-        return Ok(Err(Refusal::Perpetual));
-    }
+    // A perpetual plan is an upgrade from the licence of a lower tier, for the difference of
+    // the two plans' list prices.
+    let licence = match (ask.kind, user_id) {
+        (Kind::Upgrade, Some(user_id)) if plan.is_perpetual() => {
+            let rank = product.tier(&plan.tier).map_or(0, |tier| tier.rank);
+            let Some(licence) = licence_upgrade_in(conn, product, user_id, rank, now).await? else {
+                return Ok(Err(Refusal::Perpetual));
+            };
+            let Some(held_list) = sale.price(&licence.plan, ask.currency) else {
+                return Ok(Err(Refusal::NotSold));
+            };
+            Some((licence, held_list))
+        }
+        _ => None,
+    };
+    let held_list = licence.as_ref().map(|(_, held_list)| *held_list);
     if plan.credits {
         // Credits are bought one at a time by an account, in its currency, at no kept price.
         let Some(user_id) = user_id else {
@@ -452,15 +480,17 @@ pub(crate) async fn quote_in(
         }
         _ => false,
     };
+    let less_held = |price: i64| held_list.map_or(price, |held| (price - held).max(0));
     let list = match renewal {
         true => sale.renewal_price(&plan.id, ask.currency).unwrap_or(list),
-        false => list,
+        false => less_held(list),
     };
     let offer = sale
         .offer_price(&plan.id, ask.currency, now)
-        .filter(|_| !renewal && !plan.credits);
+        .filter(|_| !renewal && !plan.credits)
+        .map(less_held);
     let kept = match (ask.kind, user_id) {
-        _ if renewal || plan.credits => None,
+        _ if renewal || plan.credits || held_list.is_some() => None,
         (Kind::Plan | Kind::Upgrade, Some(user_id)) => {
             sqlx::query_scalar(
                 "SELECT amount FROM price_locks \
@@ -520,10 +550,17 @@ pub(crate) async fn quote_in(
         secs: None,
         until: None,
         replaces: None,
+        licence_list: held_list,
         renewal,
         perpetual: plan.is_perpetual(),
     };
-    if ask.kind == Kind::Upgrade {
+    if let Some((licence, _)) = licence {
+        // The higher plan's update period, from where its tier's time starts.
+        let secs = plan.length().end(licence.start) - licence.start;
+        quote.secs = Some(secs);
+        quote.until = Some(licence.start.saturating_add(secs));
+        quote.replaces = Some(licence.tier);
+    } else if ask.kind == Kind::Upgrade {
         let user_id = user_id.unwrap_or(0);
         let rank = product.tier(&plan.tier).map_or(0, |tier| tier.rank);
         let upgrade = upgrade_in(
@@ -602,10 +639,11 @@ pub(crate) async fn upgrade_in(
     let buckets: Vec<Bucket> = grants.iter().map(Grant::bucket).collect();
     let (_, left) = timeline::left_at(&buckets, now);
     let start = entitlements::start_of(&grants, rank, now);
-    // A perpetual licence's update time is never credited: it runs on after the upgrade.
+    // A perpetual licence's update time, renewals included, is never credited toward a
+    // subscription: it runs on after the upgrade.
     let cut: Vec<(Grant, i64)> = grants
         .into_iter()
-        .filter(|grant| grant.tier_rank < rank && !grant.perpetual)
+        .filter(|grant| grant.tier_rank < rank && !is_update_time(product, grant))
         .filter_map(|grant| {
             let secs = left.of(grant.id);
             (secs > 0).then_some((grant, secs))
@@ -638,6 +676,65 @@ pub(crate) async fn upgrade_in(
         start,
         replaces,
     })
+}
+
+/// Whether `grant` is update time of a perpetual licence: the grant that made a licence, or a
+/// grant of a perpetual plan that renewed one.
+fn is_update_time(product: &Product, grant: &Grant) -> bool {
+    grant.perpetual
+        || product
+            .plan(&grant.plan)
+            .is_some_and(|plan| plan.is_perpetual())
+}
+
+/// A perpetual upgrade's take (D44): the licence of a lower tier it replaces.
+pub(crate) struct LicenceUpgrade {
+    /// The licence's tier.
+    pub tier: String,
+    /// The licence's plan, whose list price the upgrade takes off.
+    pub plan: String,
+    /// The grants of the lower tiers' update time and their seconds left, to cut: the update
+    /// period starts again with the higher plan's. The grant that made the licence is among
+    /// them even with no time left, so that its order is refunded only after the upgrade.
+    pub cut: Vec<(Grant, i64)>,
+    /// Where the higher plan's update time starts.
+    pub start: i64,
+}
+
+/// What an upgrade of `user_id` to a perpetual plan of a tier of rank `rank` at `now` takes
+/// over: the perpetual licence the account holds, if its tier is lower; `None` otherwise.
+pub(crate) async fn licence_upgrade_in(
+    conn: &mut AnyConnection,
+    product: &Product,
+    user_id: i64,
+    rank: i64,
+    now: i64,
+) -> Result<Option<LicenceUpgrade>> {
+    let grants = entitlements::grants_in(conn, user_id, &product.slug).await?;
+    let Some(licence) =
+        entitlements::perpetual_licence(&grants).filter(|held| held.tier_rank < rank)
+    else {
+        return Ok(None);
+    };
+    let (tier, plan, licence_id) = (licence.tier.clone(), licence.plan.clone(), licence.id);
+    let buckets: Vec<Bucket> = grants.iter().map(Grant::bucket).collect();
+    let (_, left) = timeline::left_at(&buckets, now);
+    let start = entitlements::start_of(&grants, rank, now);
+    let cut = grants
+        .into_iter()
+        .filter(|grant| grant.tier_rank < rank && is_update_time(product, grant))
+        .filter_map(|grant| {
+            let secs = left.of(grant.id);
+            let made_it = grant.id == licence_id && grant.cut_by.is_none();
+            (secs > 0 || made_it).then_some((grant, secs))
+        })
+        .collect();
+    Ok(Some(LicenceUpgrade {
+        tier,
+        plan,
+        cut,
+        start,
+    }))
 }
 
 /// What was paid for the grant of order `order_id` and kept: its amount and credit less its
@@ -715,6 +812,7 @@ async fn seats_quote(
         secs: None,
         until: Some(until),
         replaces: Some(format!("{before}@{}", before_until.unwrap_or(0))),
+        licence_list: None,
         renewal: false,
         perpetual: false,
     }))

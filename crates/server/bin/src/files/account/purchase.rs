@@ -10,7 +10,9 @@
 //!   after the higher time ends. A product the server does not sell (no sale, a product that
 //!   is not licence-only, or a server without licences) answers `404`.
 //! - **Upgrades.** An account with time of a lower tier sees what moving to each plan of a
-//!   higher tier costs now, the credit of that time taken off ([`quotes::Kind::Upgrade`]).
+//!   higher tier costs now, the credit of that time taken off ([`quotes::Kind::Upgrade`]); the
+//!   holder of a perpetual licence of a lower tier sees each perpetual plan of a higher tier for
+//!   the difference of the two plans' list prices, with when its updates end (D44).
 //! - **A free trial** of the product, once per account, starts with a button
 //!   (`POST /account/purchase/<product>/trial`, [`start_trial`]). A trial that needs
 //!   auto-renewal (`trial_mandate`) links to the checkout page instead, which signs it.
@@ -216,8 +218,10 @@ struct PurchaseBody {
     coupon: String,
     /// What became of the coupon typed: applied, or why not.
     coupon_note: Option<String>,
-    /// Upgrades to the plans of higher tiers, signed in with time of a lower tier.
+    /// Upgrades to the plans of higher tiers, signed in with time or a licence of a lower tier.
     upgrades: Vec<PlanRow>,
+    /// What the upgrades take off: the time left, a licence's list price, or both.
+    upgrade_note: String,
     /// The free trial on offer, if the account had none.
     trial: Option<TrialOffer>,
     /// The trial that needs auto-renewal, if the account had none.
@@ -674,6 +678,7 @@ pub async fn page(
         plans,
         coupon: coupon.unwrap_or_default().to_owned(),
         coupon_note,
+        upgrade_note: upgrade_note(t, lang, &upgrades),
         upgrades: upgrades
             .iter()
             .filter_map(|quote| {
@@ -979,6 +984,7 @@ async fn public_page(
         coupon: coupon.unwrap_or_default().to_owned(),
         coupon_note: coupon_note(t, coupon, refused, quotes.iter()),
         upgrades: Vec::new(),
+        upgrade_note: String::new(),
         trial: None,
         renew_trial: None,
         renewal: None,
@@ -1056,7 +1062,8 @@ pub async fn start_trial(
     }
 }
 
-/// A row of an upgrade: its price, what it is without the credit, and until when.
+/// A row of an upgrade: its price, what it is without the credit, and until when. A perpetual
+/// upgrade says what its licence takes off, and that its date is when its updates end.
 fn upgrade_row(
     t: &Text,
     lang: Lang,
@@ -1066,20 +1073,48 @@ fn upgrade_row(
 ) -> Option<PlanRow> {
     let plan = product.plan(&quote.plan)?;
     let (until, until_iso) = when(lang, now, quote.until.unwrap_or(now));
+    // A perpetual upgrade's list price is the difference, which an offer or a coupon lowers;
+    // another upgrade's price is lowered by its credit.
+    let (credit, struck) = match quote.licence_list {
+        Some(held) => (
+            Some(fill(t.buy_licence_list, &[&money(held, &quote.currency)])),
+            quote.list,
+        ),
+        None => (
+            (quote.credit > 0)
+                .then(|| fill(t.buy_credit, &[&money(quote.credit, &quote.currency)])),
+            quote.subtotal,
+        ),
+    };
     Some(PlanRow {
         name: fill(t.buy_upgrade_to, &[&products::plan_name(t, lang, plan)]),
         months: products::plan_term(t, plan),
         price: money(quote.amount, &quote.currency),
-        list: (quote.amount < quote.subtotal).then(|| money(quote.subtotal, &quote.currency)),
+        list: (quote.amount < struck).then(|| money(struck, &quote.currency)),
         badge: badge(t, quote.basis),
-        credit: (quote.credit > 0)
-            .then(|| fill(t.buy_credit, &[&money(quote.credit, &quote.currency)])),
+        credit,
         until,
         until_iso,
-        perpetual: false,
-        until_note: None,
+        perpetual: quote.perpetual,
+        until_note: quote.perpetual.then_some(t.buy_until_updates),
         buy: None,
     })
+}
+
+/// The note over the upgrades: how the time left counts, how a perpetual licence counts, or
+/// both, as the rows need.
+fn upgrade_note(t: &Text, lang: Lang, upgrades: &[Quote]) -> String {
+    let licence = upgrades.iter().any(|quote| quote.licence_list.is_some());
+    let time = upgrades.iter().any(|quote| quote.licence_list.is_none());
+    let space = if lang == Lang::Zh { "" } else { " " };
+    match (time, licence) {
+        (true, true) => format!(
+            "{}{space}{}",
+            t.buy_upgrade_note, t.buy_upgrade_licence_note
+        ),
+        (false, true) => t.buy_upgrade_licence_note.to_owned(),
+        _ => t.buy_upgrade_note.to_owned(),
+    }
 }
 
 /// The badge of a price below the list price.

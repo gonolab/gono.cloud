@@ -40,14 +40,14 @@
       </tbody>
     </table></div>
     {%- if !body.upgrades.is_empty() %}
-    <div class="panel-body sep"><h3>{{ chrome.t.buy_upgrade_title }}</h3><p class="muted small">{{ chrome.t.buy_upgrade_note }}</p></div>
+    <div class="panel-body sep"><h3>{{ chrome.t.buy_upgrade_title }}</h3><p class="muted small">{{ body.upgrade_note }}</p></div>
     <div class="table-wrap"><table>
       <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th>{% if body.forms.is_some() %}<th><span class="sr-only">{{ chrome.t.buy_button }}</span></th>{% endif %}</tr></thead>
       <tbody>
       {%- for plan in body.upgrades %}
         <tr><td><b>{{ plan.name }}</b><div class="muted small">{{ plan.months }}</div></td>
           <td><b>{{ plan.price }}</b>{% if let Some(list) = plan.list %} <s class="muted"><span class="sr-only">{{ chrome.t.buy_standard_price }} </span>{{ list }}</s>{% endif %}{% if let Some(badge) = plan.badge %} <span class="badge ok">{{ badge }}</span>{% endif %}{% if let Some(credit) = plan.credit %}<div class="muted small">{{ credit }}</div>{% endif %}</td>
-          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td>{% if body.forms.is_some() %}<td class="end">{% if let Some(buy) = plan.buy %}<a class="btn sm primary" href="{{ buy }}">{{ chrome.t.buy_button }}</a>{% endif %}</td>{% endif %}</tr>
+          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time>{% if let Some(note) = plan.until_note %}<div class="muted small">{{ note }}</div>{% endif %}</td>{% if body.forms.is_some() %}<td class="end">{% if let Some(buy) = plan.buy %}<a class="btn sm primary" href="{{ buy }}">{{ chrome.t.buy_button }}</a>{% endif %}</td>{% endif %}</tr>
       {%- endfor %}
       </tbody>
     </table></div>
