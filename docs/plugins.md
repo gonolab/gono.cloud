@@ -616,16 +616,20 @@ licence page and a status endpoint for the app, each turned on by a setting; a s
 configuration with tiers, plans, a trial and prices; and sample pages. Its README says how to
 make it yours. It is built and tested with the repository, so it follows the server's version.
 
-### Templates T2, T3 and T4
+### Templates T2 to T6
 
 `templates/perpetual-licence` (T2) sells a tier for good with months of updates, renewed at a
 lower price; `templates/service-membership` (T3) sells this server's own services and storage
-while a membership runs; `templates/storage-plans` (T4) sells storage by size. The engine does
-all three from the configuration, so they have sample configurations and pages but no plugin;
-to add rules, start from the plugin of T1. A plugin of a perpetual product sees the licence in
-its grants (`adjust-grant` gets the plan, whose kind the configuration says) and in its events:
-`entitlement-ending` and `entitlement-lapsed` then tell of the update period, never of the
-licence.
+while a membership runs; `templates/storage-plans` (T4) sells storage by size;
+`templates/metered-usage` (T5) sells usage, paid with prepaid credits or on monthly bills;
+`templates/team-seats` (T6) sells seats to organizations, whose payer assigns them to members.
+The engine does all five from the configuration, so they have sample configurations and pages
+but no plugin; to add rules, start from the plugin of T1. A plugin of a metered product hears
+`credits-low`, `bill-issued` and `bill-overdue`; an organization's grants and events carry its
+holder's account ("Organizations" in [Events](#events)). A plugin of a perpetual product sees
+the licence in its grants (`adjust-grant` gets the plan, whose kind the configuration says) and
+in its events: `entitlement-ending` and `entitlement-lapsed` then tell of the update period,
+never of the licence.
 
 ## Imports and limits
 
