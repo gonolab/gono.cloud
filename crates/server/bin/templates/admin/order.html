@@ -49,6 +49,12 @@
     <div class="panel"><div class="panel-body">
       <h2>{{ chrome.t.a_refund_title }}</h2>
       <p class="muted small">{{ chrome.t.a_refund_note }}</p>
+      {%- if let Some(note) = through_channel %}
+      <p class="small">{{ note }}</p>
+      {%- endif %}
+      {%- for line in channel_refunds %}
+      <div class="flash warn" role="status">{{ line }}</div>
+      {%- endfor %}
       <form method="post" action="{{ action }}">
         <input type="hidden" name="csrf" value="{{ frame.csrf }}">
         <label class="field" for="refund-amount"><span>{{ chrome.t.a_refund_amount }}</span><input id="refund-amount" name="amount" inputmode="decimal" autocomplete="off" placeholder="{{ left }}"></label>
@@ -60,6 +66,9 @@
           {%- endif %}
         </select></label>
         <label class="field" for="refund-reason"><span>{{ chrome.t.a_refund_reason }}</span><input id="refund-reason" name="reason" required maxlength="255" autocomplete="off"></label>
+        {%- if through_channel.is_some() %}
+        <label class="check" for="refund-record-only"><input id="refund-record-only" type="checkbox" name="record_only" value="1"><span>{{ chrome.t.a_refund_record_only }}</span></label>
+        {%- endif %}
         <button class="btn danger block" type="submit">{{ chrome.t.a_refund_button }}</button>
       </form>
     </div></div>

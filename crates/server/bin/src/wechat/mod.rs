@@ -640,12 +640,28 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
                 post(commerce::start_trial).fallback(not_found),
             )
             .route(
+                &format!("{API_PATH}/products/{{product}}/orders"),
+                post(commerce::create_order).fallback(not_found),
+            )
+            .route(
                 &format!("{API_PATH}/orders"),
                 get(commerce::list_orders).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/orders/{{id}}"),
                 get(commerce::show_order).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/orders/{{id}}/pay"),
+                post(commerce::pay_order).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/orders/{{id}}/check"),
+                post(commerce::check_order).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/orders/{{id}}/cancel"),
+                post(commerce::cancel_order).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/account/deletion"),

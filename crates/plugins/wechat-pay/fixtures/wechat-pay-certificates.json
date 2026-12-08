@@ -1,0 +1,152 @@
+{
+  "calls": [
+    {
+      "call": "query",
+      "expect": {
+        "ok": {
+          "channel-ref": "4200000001202612080000000001",
+          "kind": "paid"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    },
+    {
+      "call": "query",
+      "expect": {
+        "ok": {
+          "kind": "paid"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    }
+  ],
+  "http": [
+    {
+      "request": {
+        "method": "get",
+        "url": "https://api.mch.weixin.qq.com/v3/pay/transactions/out-trade-no/G1ABCDEFGH?mchid=1900000001"
+      },
+      "response": {
+        "body": "{\"amount\":{\"currency\":\"CNY\",\"payer_currency\":\"CNY\",\"payer_total\":9800,\"total\":9800},\"appid\":\"wx0000000000000001\",\"bank_type\":\"OTHERS\",\"mchid\":\"1900000001\",\"out_trade_no\":\"G1ABCDEFGH\",\"payer\":{\"openid\":\"oTEST0000000000000000000001\"},\"success_time\":\"2026-12-08T10:29:30+08:00\",\"trade_state\":\"SUCCESS\",\"trade_state_desc\":\"支付成功\",\"trade_type\":\"NATIVE\",\"transaction_id\":\"4200000001202612080000000001\"}",
+        "headers": [
+          [
+            "wechatpay-timestamp",
+            "1796697000"
+          ],
+          [
+            "wechatpay-nonce",
+            "ANSWERNONCE0001"
+          ],
+          [
+            "wechatpay-signature",
+            "F8Jb8bnjM3SwODJcEkpG71ZHVrEy+MHd2I5VPhMgoeD35Ei4oPDwJr9YrO1qoZQ2XEsjg3JcGb+7hOYB3OXlo0dg/TJHkJ+4Z1BasdnXb6Z7m+Id1DqGxvrziWpyOnVPIcDyLwN9UuH8ephp8LkolK1gLmFG8mexN3aCqNR1FdZp2/zPRv/kUoLymzIW5EoCYy4SjHjZHYBb4k9XkVlo+xU5k7J2/gQb77rz/HyrJyjfntsdN3tprpp83MmehDf0tSZld7wbNXH6o2EgaLqC4nMmHCIxmzoAGmHNevKexzC/O4vThefPrXZ6NPnBllEBfCiygqH2K+dX8Zs2FBJFGw=="
+          ],
+          [
+            "wechatpay-serial",
+            "5157F09EFDC096DE15EBE81A47057A7232F1B8E1"
+          ]
+        ],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "get",
+        "url": "https://api.mch.weixin.qq.com/v3/certificates"
+      },
+      "response": {
+        "body": "{\"data\":[{\"effective_time\":\"2026-01-01T00:00:00+08:00\",\"encrypt_certificate\":{\"algorithm\":\"AEAD_AES_256_GCM\",\"associated_data\":\"certificate\",\"ciphertext\":\"IHQl6VSDzj94x1jQqPeX0zO+zFDKwNvgaxIHABB4p5Fn56X+Eyx+k+TfRkVrF2rJ9j/0A++Y9Y9TLx6lhIWL8botLruNDWFHeF/BnYpeuJ52Un+CNTU62b5fvWRzaddF8nR00pr1fwm3dir1nUVR+LcFNiFVKFi9vT+KcaDUmzKLEojLbIFQIzrIiW3QqTqkC/LnpI+ih+yCPSDDlu9WGOtFK9E0W4s44ZLUb2FX+RkbA67vihJ3v/6xqb7pC9fV+aNKilbxxnbQhQVW5M8vPbZoa6Pc3e21wtlPIUJIzGp+O97Z2DHXqBvu6AWg53VUq4fGahVZOrqixnkFBYoGB6NOugtP4B+eCmxF7l2Ivag5uURBBNVklUb2/n6ViyY8x21APuvNtik6IrUtqxbpMjYQTopaXpDlHyUyJVx9oNqtR9CtILfg4bEbLU2iE20asp8BaR1lruubz96MC61MPiMKey7PkuFrn/PaopdVFqeih2pvACPK64QYlc5tp3eK1PCctwzTQEW8RDAnNwgUoDdsO/+Npp4kaFMZf5fqR2rr1lz+7neoWkZ579NGMtwPWjM7ZddYyTOtrvqPz4RLj7TiWZCA2y0nIxTCvwlpdr8Kr8/5c/Nl6K5TpfHcdk38dYJqP6Ed6SiVacAHY1mQeYbKXSXAUhVHZmgBGEId8KQyQmuH+GVPp6Tn8y8GQWngOPLis3Gn2zhQp1+1LsAxOyMUk/1b1suJ3ACrc20a0ogx+lRk9jqyE0/j2MrSTFzdUGxxgLwjnISEgG6adULPecD8ATtVpN+8jfLD1QN13vGPWKWt/u7N9A+fd2LzSH7YnfluZBfzJ4dMBKv77FIeRwqbfjDKpBM7BG2Hm61IjOxlB1yeOypHBo0LfwSdqdltz1bjrfwur79YQl8ffpgXK2ohfOgT6V7InWdug2s65SRrGpMWm0yZfUsVPuYGHTmDvDrJFi2fhAwvi5/Vkfk3br3oNnzxbzdLAU34GbICXUkWIFgVgI6zMjO+RnwzSM6+AOCEDDbja9m/HAwmUE+fZOz/uoCVcCLYHDU64lQ+o87feB2+sAVOeHUIo9er5kWhsInR36XN/foiimc+v3+rTZrfLJ5nMz4mFc16Yes6eyRORvC/8+GiMex1J8zwp/fRagiMPb3BkWDjpXdzKcp4wNOH0dUHlwENlfjxjzSiH1RWOWzOAb6kKKgzQOFvq5VtFPdOBDKiAJeibfqAAWQUO4zTx1MvR9YqwYZVoXsse50uCOfQBd4iznbI13hlcYxMrtZsE3hOmqq6fwpoWe3QisPue1H798moclJGO+ubyLkHIvbZrYQwGL1o9xbz56c5vPj3JC6f/XhWXQGZPUCf1vKyQLUW2ltq3gc91c64HHMZz4ljTfevec3Ra+SerigYtRGpEaWld69D0EXcFwOw7DBt7TYvA5QjkFJ5Ul3/KR4WiMQr0jS/71X3eHv0WN6Wlrn5kcuQ4phci3fmrNAT6snVlXlkRNeS5vXbCc7+Vn73gdaiwfc85Ft/kUbRvjN6lIGrSTpC4EYjfsa0Bq4chAAzmp/bc/MR+aV87jT5aKo9mv75ndQhbCkrxebjw7LKL8X1XE0jAGO+7G++jb+oS/inN+qhSYbD6qGlnSJaBys=\",\"nonce\":\"certificates\"},\"expire_time\":\"2031-01-01T00:00:00+08:00\",\"serial_no\":\"5157F09EFDC096DE15EBE81A47057A7232F1B8E1\"}]}",
+        "headers": [
+          [
+            "wechatpay-timestamp",
+            "1796697000"
+          ],
+          [
+            "wechatpay-nonce",
+            "ANSWERNONCE0001"
+          ],
+          [
+            "wechatpay-signature",
+            "eNaCXRQg+2Bk5Dnm2pE6AbxiugxLa2+1xlunAVKlwSFnHX/h4oVFDH0Pr28ssKkMdBg+6q22f4cdvsthbWclP9nc8pC/c5f0jz5CTGejHud97y6xL7HNSWN1516fpzw8AlQ3yzUfl3J/dEanu1p65r12QFMw1GaebO2xk2IDUlIZV0zFGswa3ChioXGppAcDxsIpsBjdJvkJ5xQuKX4nOm45ycqGMH2186pVKvHT6WWzSVXgYEqWtgeD5tG4l9cJypLPmszhhNvh713kzSnvsiPPQ/IAs6q9CxFcyRSZZWOeF6KRe8iR02cpbeKiXoE2hX/iQL47MY6Oc625nnOM0A=="
+          ],
+          [
+            "wechatpay-serial",
+            "5157F09EFDC096DE15EBE81A47057A7232F1B8E1"
+          ]
+        ],
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "get",
+        "url": "https://api.mch.weixin.qq.com/v3/pay/transactions/out-trade-no/G1ABCDEFGH?mchid=1900000001"
+      },
+      "response": {
+        "body": "{\"amount\":{\"currency\":\"CNY\",\"payer_currency\":\"CNY\",\"payer_total\":9800,\"total\":9800},\"appid\":\"wx0000000000000001\",\"bank_type\":\"OTHERS\",\"mchid\":\"1900000001\",\"out_trade_no\":\"G1ABCDEFGH\",\"payer\":{\"openid\":\"oTEST0000000000000000000001\"},\"success_time\":\"2026-12-08T10:29:30+08:00\",\"trade_state\":\"SUCCESS\",\"trade_state_desc\":\"支付成功\",\"trade_type\":\"NATIVE\",\"transaction_id\":\"4200000001202612080000000001\"}",
+        "headers": [
+          [
+            "wechatpay-timestamp",
+            "1796697000"
+          ],
+          [
+            "wechatpay-nonce",
+            "ANSWERNONCE0001"
+          ],
+          [
+            "wechatpay-signature",
+            "F8Jb8bnjM3SwODJcEkpG71ZHVrEy+MHd2I5VPhMgoeD35Ei4oPDwJr9YrO1qoZQ2XEsjg3JcGb+7hOYB3OXlo0dg/TJHkJ+4Z1BasdnXb6Z7m+Id1DqGxvrziWpyOnVPIcDyLwN9UuH8ephp8LkolK1gLmFG8mexN3aCqNR1FdZp2/zPRv/kUoLymzIW5EoCYy4SjHjZHYBb4k9XkVlo+xU5k7J2/gQb77rz/HyrJyjfntsdN3tprpp83MmehDf0tSZld7wbNXH6o2EgaLqC4nMmHCIxmzoAGmHNevKexzC/O4vThefPrXZ6NPnBllEBfCiygqH2K+dX8Zs2FBJFGw=="
+          ],
+          [
+            "wechatpay-serial",
+            "5157F09EFDC096DE15EBE81A47057A7232F1B8E1"
+          ]
+        ],
+        "status": 200
+      }
+    }
+  ],
+  "http-hosts": [
+    "api.mch.weixin.qq.com"
+  ],
+  "id": "wechat-pay",
+  "keys": {
+    "api_v3": "keys/api_v3.key",
+    "merchant": "keys/merchant.pem"
+  },
+  "now": 1796697000,
+  "settings": {
+    "appid": "wx0000000000000001",
+    "mchid": "1900000001",
+    "serial_no": "3775B6A45ACD588826D15E583A95F5DD00000001"
+  },
+  "world": "payment"
+}

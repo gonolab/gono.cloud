@@ -11,6 +11,11 @@
 //!   cut of the lower tier's time, its credit worked out again for the moment of payment; more
 //!   add-on seats; a batch of codes owned by the buyer. An order at an offer price keeps that
 //!   price for the account ([`crate::sales`]); its coupon's use is taken.
+//! - **Paying.** An order has a number of its own, which its payment channel and the buyer see
+//!   (unique, ASCII letters and digits), and [`PAY_SECS`] to be paid in: then it is closed, at
+//!   the channel too. The payment watcher of the server asks the channel about a pending order
+//!   from [`FIRST_CHECK_SECS`] after it was placed, backing off ([`due`], [`checked`]). An order
+//!   that costs nothing is fulfilled at once through no channel ([`FREE_CHANNEL`]).
 //! - **Retention.** Transaction records are kept for the books, so an order does not go with
 //!   its account: deleting the account anonymizes its orders, refunds and coupon uses
 //!   ([`anonymize_in`]: a random negative number replaces the account), and [`purge`], which the
@@ -38,6 +43,36 @@ pub use crate::quotes::Kind;
 
 /// Seconds of a year of retention (365.25 days).
 pub const YEAR_SECS: i64 = 31_557_600;
+
+/// How long a buyer has to pay an order, in seconds: then it is closed unpaid, at its payment
+/// channel too.
+pub const PAY_SECS: i64 = 30 * 60;
+
+/// When the payment watcher first asks the channel about a pending order, in seconds after it
+/// was placed (notifications usually come first).
+pub const FIRST_CHECK_SECS: i64 = 120;
+
+/// The channel of an order that costs nothing (a coupon or an upgrade's credit covers it): it
+/// is fulfilled at once, through no payment channel. No `[payments.<id>]` can have this ID (they
+/// have no `_`).
+pub const FREE_CHANNEL: &str = "_free";
+
+/// The letters of the random part of order and refund numbers.
+const NUMBER_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// A new number for row `id` of orders (`G`) or channel refunds (`R`): the prefix, the id and
+/// eight random letters and digits, at most 28 characters. The random part keeps numbers
+/// unique at a channel that two servers (or a server and a restored copy) share.
+pub(crate) fn new_number(prefix: char, id: i64) -> String {
+    let mut rng = rand::rng();
+    let mut number = format!("{prefix}{id}");
+    for _ in 0..8 {
+        number.push(char::from(
+            NUMBER_ALPHABET[rng.random_range(0..NUMBER_ALPHABET.len())],
+        ));
+    }
+    number
+}
 
 /// Where an order stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +112,9 @@ impl Status {
 pub struct Order {
     /// Row id.
     pub id: i64,
+    /// The number the payment channel and the buyer see: unique, ASCII letters and digits, at
+    /// most 32.
+    pub number: String,
     /// The account that placed it; negative once the account was deleted ([`anonymize_in`]).
     pub user_id: i64,
     /// The product.
@@ -117,9 +155,30 @@ pub struct Order {
     pub created_at: i64,
     /// Its last change (payment, closing, refund), UNIX seconds.
     pub updated_at: i64,
+    /// When it is closed unless paid; `None` for orders placed before payment channels.
+    pub expires_at: Option<i64>,
+    /// The channel's method the buyer chose, once paying started.
+    pub pay_method: Option<String>,
+    /// The QR code's payload of a method that shows one, to show it again while the order is
+    /// open.
+    pub pay_qr: Option<String>,
+    /// When the payment watcher asks the channel about it next, while it is pending.
+    pub next_check_at: Option<i64>,
+    /// How often the watcher asked the channel.
+    pub checks: i64,
 }
 
 impl Order {
+    /// Whether the order is pending and its time to be paid is over at `now`.
+    pub fn expired(&self, now: i64) -> bool {
+        self.status == Status::Pending && self.expires_at.is_some_and(|at| at <= now)
+    }
+
+    /// Whether it costs nothing and needs no payment channel.
+    pub fn is_free(&self) -> bool {
+        self.channel == FREE_CHANNEL
+    }
+
     /// The price of one: of the plan, of each code; the seats together.
     pub fn unit_price(&self) -> i64 {
         if self.kind == Kind::Codes && self.quantity > 0 {
@@ -151,13 +210,14 @@ pub struct NewOrder<'a> {
     pub channel: &'a str,
 }
 
-const COLUMNS: &str = "id, user_id, product, kind, plan, quantity, channel, channel_ref, amount, \
-     list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, created_at, \
-     updated_at";
+const COLUMNS: &str = "id, number, user_id, product, kind, plan, quantity, channel, channel_ref, \
+     amount, list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, \
+     created_at, updated_at, expires_at, pay_method, pay_qr, next_check_at, checks";
 
 #[derive(FromRow)]
 struct OrderRow {
     id: i64,
+    number: Option<db::Text>,
     user_id: i64,
     product: db::Text,
     kind: db::Text,
@@ -177,6 +237,11 @@ struct OrderRow {
     status: db::Text,
     created_at: i64,
     updated_at: i64,
+    expires_at: Option<i64>,
+    pay_method: Option<db::Text>,
+    pay_qr: Option<db::Text>,
+    next_check_at: Option<i64>,
+    checks: i64,
 }
 
 impl TryFrom<OrderRow> for Order {
@@ -192,6 +257,9 @@ impl TryFrom<OrderRow> for Order {
         let kind = Kind::parse(&row.kind).ok_or_else(|| damaged("kind"))?;
         Ok(Self {
             id: row.id,
+            number: row
+                .number
+                .map_or_else(|| format!("G{}", row.id), |text| text.0),
             user_id: row.user_id,
             product: row.product.0,
             kind,
@@ -211,6 +279,11 @@ impl TryFrom<OrderRow> for Order {
             status,
             created_at: row.created_at,
             updated_at: row.updated_at,
+            expires_at: row.expires_at,
+            pay_method: row.pay_method.map(|text| text.0),
+            pay_qr: row.pay_qr.map(|text| text.0),
+            next_check_at: row.next_check_at,
+            checks: row.checks,
         })
     }
 }
@@ -272,8 +345,10 @@ async fn insert_in(
     } else {
         1
     };
+    let free = channel == FREE_CHANNEL;
     let order = Order {
         id,
+        number: new_number('G', id),
         user_id,
         product: quote.product.clone(),
         kind: quote.kind,
@@ -293,14 +368,20 @@ async fn insert_in(
         status: Status::Pending,
         created_at: now,
         updated_at: now,
+        expires_at: Some(now + PAY_SECS),
+        pay_method: None,
+        pay_qr: None,
+        next_check_at: (!free).then_some(now + FIRST_CHECK_SECS),
+        checks: 0,
     };
     sqlx::query(
-        "INSERT INTO orders (id, user_id, product, kind, plan, quantity, channel, channel_ref, \
-         amount, list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, \
-         created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+        "INSERT INTO orders (id, number, user_id, product, kind, plan, quantity, channel, \
+         channel_ref, amount, list_amount, price, credit, currency, offer, coupon, replaces, \
+         ends_at, status, created_at, updated_at, expires_at, next_check_at, checks) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, 0)",
     )
     .bind(order.id)
+    .bind(&order.number)
     .bind(order.user_id)
     .bind(&order.product)
     .bind(order.kind.as_str())
@@ -318,6 +399,8 @@ async fn insert_in(
     .bind(order.ends_at)
     .bind(now)
     .bind(now)
+    .bind(order.expires_at)
+    .bind(order.next_check_at)
     .execute(&mut **tx)
     .await?;
     if let Some(code) = &order.coupon {
@@ -341,7 +424,8 @@ async fn insert_in(
 pub async fn close(pool: &Pool, id: i64, now: i64) -> Result<bool> {
     let mut tx = db::begin_immediate(pool).await?;
     let closed = sqlx::query(
-        "UPDATE orders SET status = 'closed', updated_at = ? WHERE id = ? AND status = 'pending'",
+        "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
+         WHERE id = ? AND status = 'pending'",
     )
     .bind(now)
     .bind(id)
@@ -417,8 +501,8 @@ pub async fn fulfil(
         ));
     }
     sqlx::query(
-        "UPDATE orders SET status = 'paid', channel_ref = ?, updated_at = ? \
-         WHERE id = ? AND status = 'pending'",
+        "UPDATE orders SET status = 'paid', channel_ref = ?, updated_at = ?, \
+         next_check_at = NULL WHERE id = ? AND status = 'pending'",
     )
     .bind(channel_ref)
     .bind(now)
@@ -428,6 +512,7 @@ pub async fn fulfil(
     order.status = Status::Paid;
     order.channel_ref = Some(channel_ref.to_owned());
     order.updated_at = now;
+    order.next_check_at = None;
     coupons::take_in(&mut tx, id, now).await?;
     let account: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
         .bind(order.user_id)
@@ -437,6 +522,24 @@ pub async fn fulfil(
         tx.commit().await?;
         return Ok(Fulfilment::PaidWithoutAccount(order));
     }
+    crate::audit::record_in(
+        &mut tx,
+        &crate::audit::Record::new(order.user_id, "order.paid", Actor::Server)
+            .client_ip(client_ip)
+            .details(serde_json::json!({
+                "order": order.id,
+                "number": order.number,
+                "product": order.product,
+                "kind": order.kind.as_str(),
+                "plan": order.plan,
+                "amount": order.amount,
+                "currency": order.currency,
+                "channel": order.channel,
+                "channel_ref": channel_ref,
+            })),
+        now,
+    )
+    .await?;
     let order_id = order.id;
     let source_ref = order_id.to_string();
     let grant = |plan, secs| NewGrant {
@@ -607,6 +710,106 @@ pub async fn get(pool: &Pool, id: i64) -> Result<Option<Order>> {
     get_in(&mut conn, id).await
 }
 
+/// The order of number `number`, if there is one.
+pub async fn by_number(pool: &Pool, number: &str) -> Result<Option<Order>> {
+    let sql = format!("SELECT {COLUMNS} FROM orders WHERE number = ?");
+    let row: Option<OrderRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(number)
+        .fetch_optional(pool)
+        .await?;
+    row.map(Order::try_from).transpose()
+}
+
+/// The order of `channel` that the channel's transaction `channel_ref` paid, if there is one.
+pub async fn by_channel_ref(
+    pool: &Pool,
+    channel: &str,
+    channel_ref: &str,
+) -> Result<Option<Order>> {
+    let sql = format!("SELECT {COLUMNS} FROM orders WHERE channel = ? AND channel_ref = ?");
+    let row: Option<OrderRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(channel)
+        .bind(channel_ref)
+        .fetch_optional(pool)
+        .await?;
+    row.map(Order::try_from).transpose()
+}
+
+/// Notes that paying pending order `id` started with the channel's `method`, with the QR
+/// code's payload `qr` of a method that shows one. Returns `false` if the order is not pending.
+pub async fn set_payment(
+    pool: &Pool,
+    id: i64,
+    method: &str,
+    qr: Option<&str>,
+    now: i64,
+) -> Result<bool> {
+    if method.is_empty()
+        || method.len() > 32
+        || qr.is_some_and(|qr| qr.is_empty() || qr.len() > 1024)
+    {
+        return Err(Error::InvalidOrder(
+            "a method has 1 to 32 bytes and a QR code's payload 1 to 1024",
+        ));
+    }
+    Ok(sqlx::query(
+        "UPDATE orders SET pay_method = ?, pay_qr = ?, updated_at = ? \
+         WHERE id = ? AND status = 'pending'",
+    )
+    .bind(method)
+    .bind(qr)
+    .bind(now)
+    .bind(id)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// The pending orders of payment channels whose check is due at `now`, the longest waiting
+/// first: at most `limit`.
+pub async fn due(pool: &Pool, now: i64, limit: i64) -> Result<Vec<Order>> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM orders WHERE status = 'pending' AND next_check_at <= ? \
+         AND channel <> ? ORDER BY next_check_at, id LIMIT ?"
+    );
+    let rows: Vec<OrderRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(now)
+        .bind(FREE_CHANNEL)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(Order::try_from).collect()
+}
+
+/// Notes a check of pending order `id` at its channel: one more, and the next at `next`.
+pub async fn checked(pool: &Pool, id: i64, next: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE orders SET checks = checks + 1, next_check_at = ? \
+         WHERE id = ? AND status = 'pending'",
+    )
+    .bind(next)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Opens closed order `id` again, pending, because its channel reports a payment that came
+/// after it was closed: the money is taken, so the order is to be fulfilled after all. Returns
+/// `false` if it was not closed.
+pub async fn reopen(pool: &Pool, id: i64, now: i64) -> Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE orders SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'closed'",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 /// The orders of account `user_id`, newest first.
 pub async fn of_user(pool: &Pool, user_id: i64) -> Result<Vec<Order>> {
     let sql = format!("SELECT {COLUMNS} FROM orders WHERE user_id = ? ORDER BY id DESC");
@@ -658,14 +861,15 @@ pub(crate) async fn anonymize_in(tx: &mut Tx, user_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the orders of deleted accounts, with their refunds and coupon uses, whose last
+/// Deletes the orders of deleted accounts, with their refunds (those of payment channels too)
+/// and coupon uses, whose last
 /// change is `retention_years` before `now` or earlier. Returns how many orders there were.
 pub async fn purge(pool: &Pool, retention_years: u32, now: i64) -> Result<u64> {
     let cutoff = now.saturating_sub(i64::from(retention_years).saturating_mul(YEAR_SECS));
     let gone = "updated_at <= ? AND (user_id < 0 \
                 OR NOT EXISTS (SELECT 1 FROM users WHERE users.id = orders.user_id))";
     let mut tx = db::begin_immediate(pool).await?;
-    for table in ["refunds", "coupon_uses"] {
+    for table in ["refunds", "coupon_uses", "payment_refunds"] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE order_id IN (SELECT id FROM orders WHERE {gone})"
         )))

@@ -69,6 +69,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         20,
         "31fa9decbd87b29ba23b5e749d6db35bc169e44264ff7fdcf9f84c5e75e922c73f651037d6477bcd8e67facc9032a18f",
     ),
+    (
+        25,
+        "893ddaf65a4a27f48670514e0041c207ea628fcca0210d31f242cbb1fff1c99f1e5d605123aed29cef72092222c214eb",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -118,6 +122,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         20,
         "1faf912f4a97028d6cced5ced328f0b5db1dffcbdf2b1ced2155e0f2cde0de7ab982ff3aeef944785b1509d516fae526",
     ),
+    (
+        25,
+        "86fa0bb53412b5df3777d41f08172b1a4d741eb29ba52fb7c8bcd2465375344a0309749fcd3f0030a30ad6c3090497c3",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -151,6 +159,7 @@ const TABLES: &[&str] = &[
     "object_meta",
     "object_parts",
     "orders",
+    "payment_refunds",
     "pending_identities",
     "plugin_store",
     "price_locks",

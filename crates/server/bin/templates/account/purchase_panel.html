@@ -13,7 +13,11 @@
       {%- if let Some(note) = body.note %}
       <p class="small">{{ note }}</p>
       {%- endif %}
+      {%- if !body.currencies.is_empty() %}
+      <p class="small">{{ chrome.t.buy_currency }}{% for currency in body.currencies %} {% if currency.current %}<b>{{ currency.code }}</b>{% else %}<a href="{{ currency.href }}">{{ currency.code }}</a>{% endif %}{% endfor %}</p>
+      {%- endif %}
       <form class="inline" method="get" action="">
+        {%- if !body.currencies.is_empty() %}{% if let Some(forms) = body.forms %}<input type="hidden" name="currency" value="{{ forms.currency }}">{% endif %}{% endif %}
         <label for="coupon">{{ chrome.t.buy_coupon_label }}</label>
         <input id="coupon" name="coupon" value="{{ body.coupon }}" autocomplete="off" spellcheck="false" maxlength="80">
         <button class="btn sm" type="submit">{{ chrome.t.buy_coupon_apply }}</button>
@@ -23,24 +27,24 @@
       {%- endif %}
     </div>
     <div class="table-wrap"><table>
-      <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th></tr></thead>
+      <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th>{% if body.forms.is_some() %}<th><span class="sr-only">{{ chrome.t.buy_button }}</span></th>{% endif %}</tr></thead>
       <tbody>
       {%- for plan in body.plans %}
         <tr><td><b>{{ plan.name }}</b><div class="muted small">{{ plan.months }}</div></td>
           <td><b>{{ plan.price }}</b>{% if let Some(list) = plan.list %} <s class="muted"><span class="sr-only">{{ chrome.t.buy_standard_price }} </span>{{ list }}</s>{% endif %}{% if let Some(badge) = plan.badge %} <span class="badge ok">{{ badge }}</span>{% endif %}</td>
-          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td></tr>
+          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td>{% if body.forms.is_some() %}<td class="end">{% if let Some(buy) = plan.buy %}<a class="btn sm primary" href="{{ buy }}">{{ chrome.t.buy_button }}</a>{% endif %}</td>{% endif %}</tr>
       {%- endfor %}
       </tbody>
     </table></div>
     {%- if !body.upgrades.is_empty() %}
     <div class="panel-body sep"><h3>{{ chrome.t.buy_upgrade_title }}</h3><p class="muted small">{{ chrome.t.buy_upgrade_note }}</p></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th></tr></thead>
+      <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th>{% if body.forms.is_some() %}<th><span class="sr-only">{{ chrome.t.buy_button }}</span></th>{% endif %}</tr></thead>
       <tbody>
       {%- for plan in body.upgrades %}
         <tr><td><b>{{ plan.name }}</b><div class="muted small">{{ plan.months }}</div></td>
           <td><b>{{ plan.price }}</b>{% if let Some(list) = plan.list %} <s class="muted"><span class="sr-only">{{ chrome.t.buy_standard_price }} </span>{{ list }}</s>{% endif %}{% if let Some(badge) = plan.badge %} <span class="badge ok">{{ badge }}</span>{% endif %}{% if let Some(credit) = plan.credit %}<div class="muted small">{{ credit }}</div>{% endif %}</td>
-          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td></tr>
+          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td>{% if body.forms.is_some() %}<td class="end">{% if let Some(buy) = plan.buy %}<a class="btn sm primary" href="{{ buy }}">{{ chrome.t.buy_button }}</a>{% endif %}</td>{% endif %}</tr>
       {%- endfor %}
       </tbody>
     </table></div>
@@ -58,11 +62,31 @@
     <div class="panel-body sep">
       {%- if let Some(seats) = body.seats %}
       <p class="small">{{ seats }}</p>
+      {%- if let Some(forms) = body.forms %}{% if let Some(most) = forms.seats %}
+      <form class="inline" method="get" action="{{ forms.action }}">
+        <input type="hidden" name="kind" value="seats"><input type="hidden" name="currency" value="{{ forms.currency }}">
+        <label for="buy-seats">{{ chrome.t.buy_seats_count }}</label>
+        <input id="buy-seats" name="quantity" type="number" min="1" max="{{ most }}" value="1" required>
+        <button class="btn sm primary" type="submit">{{ chrome.t.buy_button }}</button>
+      </form>
+      {%- endif %}{% endif %}
       {%- endif %}
       <p class="small muted">{{ chrome.t.buy_codes_note }}</p>
+      {%- if let Some(forms) = body.forms %}{% if !forms.plans.is_empty() %}
+      <form class="inline" method="get" action="{{ forms.action }}">
+        <input type="hidden" name="kind" value="codes"><input type="hidden" name="currency" value="{{ forms.currency }}">{% if !forms.coupon.is_empty() %}<input type="hidden" name="coupon" value="{{ forms.coupon }}">{% endif %}
+        <label for="buy-codes-plan">{{ chrome.t.buy_codes_title }}</label>
+        <select id="buy-codes-plan" name="plan">{% for (id, name) in forms.plans %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select>
+        <label for="buy-codes">{{ chrome.t.buy_codes_count }}</label>
+        <input id="buy-codes" name="quantity" type="number" min="1" max="{{ forms.max_codes }}" value="1" required>
+        <button class="btn sm primary" type="submit">{{ chrome.t.buy_button }}</button>
+      </form>
+      {%- endif %}{% endif %}
     </div>
     <div class="panel-body sep">
-      {%- if body.in_wechat %}
+      {%- if let Some(ways) = body.ways %}
+      <p class="small">{{ ways }}</p>
+      {%- else if body.in_wechat %}
       <div class="flash warn" role="status">{{ chrome.t.buy_in_wechat }}</div>
       {%- else %}
       <div class="flash warn" role="status">{{ chrome.t.buy_not_open }}</div>

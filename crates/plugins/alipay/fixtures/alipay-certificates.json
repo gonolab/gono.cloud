@@ -1,0 +1,61 @@
+{
+  "calls": [
+    {
+      "call": "query",
+      "expect": {
+        "ok": {
+          "channel-ref": "2026120822001400000000000001",
+          "kind": "paid"
+        }
+      },
+      "order": {
+        "account": 42,
+        "channel-ref": null,
+        "created": 1796696940,
+        "description": "Example App · Yearly",
+        "expires": 1796698740,
+        "id": 1,
+        "number": "G1ABCDEFGH",
+        "plan": "year",
+        "price": {
+          "amount": 9800,
+          "currency": "CNY"
+        },
+        "product": "example-app"
+      }
+    }
+  ],
+  "http": [
+    {
+      "request": {
+        "method": "post",
+        "url": "https://openapi.alipay.com/gateway.do"
+      },
+      "response": {
+        "body": "{\"alipay_trade_query_response\":{\"buyer_logon_id\":\"tes***@example.com\",\"buyer_pay_amount\":\"98.00\",\"buyer_user_id\":\"2088000000000001\",\"code\":\"10000\",\"invoice_amount\":\"98.00\",\"msg\":\"Success\",\"out_trade_no\":\"G1ABCDEFGH\",\"point_amount\":\"0.00\",\"receipt_amount\":\"98.00\",\"send_pay_date\":\"2026-12-08 10:29:30\",\"total_amount\":\"98.00\",\"trade_no\":\"2026120822001400000000000001\",\"trade_status\":\"TRADE_SUCCESS\"},\"alipay_cert_sn\":\"0123456789abcdef0123456789abcdef\",\"sign\":\"ykJHcm6C6xL3frgBFdLflVevQAst1jwf2orNpXqXK1Zr5pAJjCouryChKe3NixCOdhUZBn7pvskU6cgFP4ylybtC3ba2PYVPM4EZed4sC1XehfKfMWvfo9YkT3b8fjOpqv/TA0WJwo/FlJWlQY+6iQr5eImXcVBcRsao6eGgkB2vtLmaUkupI1DF6vDbYHn/Xinswz087hVChqwE6tVQpQ6I95bYocyEdFR2+9P6sDT6/7hadaGOuhDyQGGAC6e5gJYzdwJfH2CrEpcDnzbvuKGOVDNjYC1uWyVVfYUfXCkLVJu2FC3XBhMuaR5EUM9nFVjUCmyfFQPL9li9Eza3aQ==\"}",
+        "headers": [
+          [
+            "content-type",
+            "text/html;charset=utf-8"
+          ]
+        ],
+        "status": 200
+      }
+    }
+  ],
+  "http-hosts": [
+    "openapi.alipay.com"
+  ],
+  "id": "alipay",
+  "keys": {
+    "alipay": "keys/alipay-certificate.pem",
+    "app": "keys/app.pem"
+  },
+  "now": 1796697000,
+  "settings": {
+    "alipay_root_cert_sn": "687b59193f3f462dd5336e5abf83c5d8_02941eef3187dddf3d3b83462e1dfcf6",
+    "app_cert_sn": "fedcba9876543210fedcba9876543210",
+    "app_id": "2021000000000001"
+  },
+  "world": "payment"
+}

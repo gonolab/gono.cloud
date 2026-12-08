@@ -1287,9 +1287,9 @@ sudo systemctl restart gono-cloud
   the page's own, "Buy Example App".
   `gono-cloud config check` shows what is sold, times in UTC. Only licence-only
   products are sold, and only with `[licence]`. Each of `channels` must be a payment channel
-  of `[payments.<id>]` ([plugins.md](plugins.md)) that charges one of the sale's currencies.
-  Paying through them comes with a later release: until then, the page says that payment is
-  not open and links to the redeem form.
+  of `[payments.<id>]` ([plugins.md](plugins.md)) that charges one of the sale's currencies;
+  buyers pay through them ([Payments](#payments)). Without one that the server runs, the page
+  says that payment is not open and links to the redeem form.
   `/account/redeem` leads to that form too. A product page part, `_purchase.md` (see
   [Product pages](#product-pages)), adds text of the operator's to the purchase page, such as
   the refund rules.
@@ -1341,12 +1341,15 @@ sudo systemctl restart gono-cloud
   once paid, the codes are on the order's page (`/account/orders/<id>`) for the buyer to hand
   out, and redeem as any code.
 - **Orders and refunds.** The products tab lists the account's orders, each with its page.
-  The admin UI's Sales tab lists every order and records a refund on an order's page; so does
-  the CLI. Recording a refund moves no money (the payment channel or the operator gives it
-  back): `full` takes back what the order gave (its time, its seats, the price it kept, its
-  unredeemed codes; refunding an upgrade gives the lower tier's time back, and an order whose
-  time a later upgrade took over is refunded after that upgrade), `keep` leaves it,
-  `shrink` shortens a plan or an upgrade in proportion to the money given back:
+  The admin UI's Sales tab lists every order and refunds one on its page; so does the CLI. A
+  refund of an order paid through a channel the server runs goes through that channel and is
+  recorded once the channel confirms it ([Payments](#payments)); "only record" (`--record-only`)
+  records money given back some other way and moves none. `full` takes back what the order
+  gave (its time, its seats, the price it kept, its unredeemed codes; refunding an upgrade
+  gives the lower tier's time back, and an order whose time a later upgrade took over is
+  refunded after that upgrade), `keep` leaves it, `shrink` shortens a plan or an upgrade in
+  proportion to the money given back. Without an amount, the refund is what the payment has
+  left:
 
   ```sh
   sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml orders list --status paid
@@ -1359,6 +1362,83 @@ sudo systemctl restart gono-cloud
   `utc_offset`, with the link to the purchase page). The mail needs `[smtp]` and is sent by the
   background cleanup, at most 100 messages every ten minutes; a message that cannot be sent is
   tried again ten minutes later. Accounts without an address are told on their pages only.
+
+## Payments
+
+Orders are paid through payment channels: plugins of `[payments.<id>]`, the official WeChat
+Pay and Alipay channels or channels of the operator's ([plugins.md](plugins.md), which has the
+settings and keys of each). A sale takes the channels its `channels` names, in that order:
+
+```toml
+[payments.wechat-pay]
+plugin = "builtin:wechat-pay"
+currencies = ["CNY"]
+http_hosts = ["api.mch.weixin.qq.com"]
+[payments.wechat-pay.settings]
+mchid = "1900000000"
+serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1"
+appid = "wx0000000000000000"
+platform_key_id = "PUB_KEY_ID_0000000000000000000000000000"
+[payments.wechat-pay.keys]
+merchant = "keys/wechatpay/apiclient_key.pem"
+platform = "keys/wechatpay/pub_key.pem"
+api_v3 = "keys/wechatpay/api_v3.key"
+
+[payments.alipay]
+plugin = "builtin:alipay"
+currencies = ["CNY"]
+http_hosts = ["openapi.alipay.com"]
+[payments.alipay.settings]
+app_id = "2021000000000000"
+[payments.alipay.keys]
+app = "keys/alipay/app_private_key.pem"
+alipay = "keys/alipay/alipay_public_key.pem"
+
+[products.example-app.sale]
+channels = ["wechat-pay", "alipay"]
+terms_url = "https://example.com/terms"
+```
+
+Keep the key files in `/etc/gono-cloud/keys`, owned by root, group `gono-cloud`, mode `0640`.
+
+- **Buying.** The purchase page says how to pay ("One-time payment through WeChat Pay or
+  Alipay.") in each currency a channel of the sale charges, and leads each plan, add-on seats
+  and codes to give to a checkout page. Above its pay button the checkout page says what is
+  bought, its price, until when it runs if paid now, that the order waits 30 minutes for its
+  payment, and where the refund rules are, with a box to tick to agree to the terms of sale
+  when the sale has `terms_url`. Every payment is a single one: nothing renews by itself, and
+  the pages never say otherwise.
+- **Methods by client.** A computer's browser gets QR codes and the channels' own pages; a
+  phone's browser the channels' pages (WeChat Pay's H5 or its QR code); WeChat's own browser
+  none, with a note to open the page in the phone's browser; the mini program the channels
+  that pay through `wx.requestPayment` ([wechat-miniprogram.md](wechat-miniprogram.md)).
+- **The order's page** (`/account/orders/<id>`) shows the QR code while the order waits, with
+  "I have paid" (which asks the channel at once) and "Cancel the order" (which closes it at the
+  channel too); it turns to "Paid" by itself when the payment arrives. A buyer coming back from
+  a channel's page lands there, and the page asks the channel. An order that costs nothing (a
+  coupon or an upgrade's credit covers it) is paid at once, without a channel.
+- **Notifications.** Channels report to `<base_url>/gono/v1/payments/<id>/notify` (any method,
+  at most 64 KiB, no sign-in): `base_url` must be the public `https` address, and the reverse
+  proxy must pass that path through. The plugin verifies each notification; the server then
+  checks each report against its order (the number, the amount, the currency, a transaction
+  that paid no other order) and fulfils the order once. The audit log records the payment
+  (`order.paid`) and what was refused (`payment.mismatch`, `payment.duplicate`). A payment of
+  an order that was closed meanwhile still fulfils it: the money is taken.
+- **The watcher.** Every 30 seconds the server asks the channels about orders that have waited
+  2 minutes or more, then less and less often (up to every 30 minutes), and closes each order
+  at its channel and here once its 30 minutes are over. It also asks again about refunds that
+  a channel has not confirmed yet, from 5 minutes on and less and less often (up to every 6
+  hours), under the same refund number, which channels treat as the same refund.
+- **Refunds.** A refund on the admin UI or with `orders refund` asks the order's channel first,
+  under a refund number of its own (`R…`); it is recorded when the channel confirms it, in its
+  answer, a notification or the watcher's check, and once only. While one waits, no other
+  refund of the order can start. A refund the channel refuses is recorded nowhere, and the
+  order's page says why. A refund made in the channel's own console is recorded as the channel
+  reports it, with the time kept. An order of a channel the server no longer runs is refunded
+  "only recorded", after giving the money back there.
+- **Testing.** The channels' sandboxes take test payments: point the channel at the sandbox
+  (Alipay's `gateway` setting) on a test server, never on the one that takes real payments.
+  `gono-cloud plugin test` runs a plugin against recorded exchanges ([plugins.md](plugins.md)).
 
 ## Product pages
 

@@ -4,7 +4,7 @@
 //! repository): a **product** plugin (`[products.<slug>] plugin`) or a **payment** plugin
 //! (`[payments.<id>] plugin`). This crate generates the bindings with `wit-bindgen`, gives
 //! every export a default, and adds helpers for what plugins do often: settings, amounts,
-//! forms, Base64 and hex. `docs/plugins.md` explains the rest.
+//! forms, times, Base64 and hex. `docs/plugins.md` explains the rest.
 //!
 //! ```toml
 //! [lib]
@@ -65,6 +65,7 @@ pub mod product;
 pub mod encoding;
 pub mod form;
 pub mod money;
+pub mod time;
 
 #[doc(hidden)]
 pub mod __private {

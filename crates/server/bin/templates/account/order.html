@@ -10,6 +10,27 @@
       </dl>
     </div>
   </section>
+  {%- if let Some(payment) = payment %}
+  <section class="panel" aria-labelledby="pay-title" data-order-status="{{ payment.base }}/status" data-order-shown="pending">
+    <div class="panel-head"><div><h2 id="pay-title">{{ chrome.t.order_pay_title }}</h2><p class="muted small"><time datetime="{{ payment.by_iso }}">{{ payment.by }}</time></p></div></div>
+    <div class="panel-body">
+      {%- if let Some(qr) = payment.qr %}
+      {%- if let Some(scan) = payment.scan %}
+      <p class="small">{{ scan }}</p>
+      {%- endif %}
+      {{ qr|safe }}
+      {%- endif %}
+      <p class="muted small">{{ chrome.t.order_pay_waiting }}</p>
+      <div class="actions">
+        {%- if payment.resume %}
+        <form method="post" action="{{ payment.base }}/pay"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn primary" type="submit">{{ chrome.t.order_pay_continue }}</button></form>
+        {%- endif %}
+        <form method="post" action="{{ payment.base }}/check"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn{% if !payment.resume %} primary{% endif %}" type="submit">{{ chrome.t.order_pay_paid }}</button></form>
+        <form method="post" action="{{ payment.base }}/cancel"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn ghost" type="submit">{{ chrome.t.order_pay_cancel }}</button></form>
+      </div>
+    </div>
+  </section>
+  {%- endif %}
   {%- if !refunds.is_empty() %}
   <section class="panel" aria-labelledby="refunds-title">
     <div class="panel-head"><div><h2 id="refunds-title">{{ chrome.t.order_refunds }}</h2></div></div>

@@ -22,6 +22,7 @@ mod nextcloud;
 mod notify_push;
 mod oauth;
 mod password_input;
+mod payments;
 mod plugins;
 mod qr;
 mod ratelimit;

@@ -35,8 +35,8 @@ compatible within a major version: released clients keep working with newer serv
 - The purchase page of a product on sale, `/account/purchase/<product>`: the account's
   subscription, and each plan with what the account pays in the sale's first currency, the list
   price struck through beside a lower price, and until when the subscription is paid if the plan
-  is bought now. Payment channels come later; until then the page says that payment is not
-  open. Inside WeChat's own browser it asks the user to open it in their browser. The products
+  is bought now. Without a payment channel the page says that payment is not open. Inside
+  WeChat's own browser it asks the user to open it in their browser. The products
   tab links to it, and `gono-cloud config check` shows what is sold.
 - `site_name` of a product names its site in the top bar and the title of its product pages and
   its purchase page, whose title is "Buy" and the product's name.
@@ -66,7 +66,8 @@ compatible within a major version: released clients keep working with newer serv
   imports give them the log, the time, random bytes, HTTPS to the hosts the operator allowed,
   signatures and encryption with keys the server holds and they only name, a key-value store
   of their own, and for product plugins the product's accounts and entitlements. The SDK
-  `gono-plugin-sdk` writes them in Rust. The engine calls them in a later release.
+  `gono-plugin-sdk` writes them in Rust. The commerce engine pays orders through payment
+  plugins; store receipts, auto-renewal and product plugins are called in a later release.
 - Payment channels in the configuration (`[payments.<id>]`): the plugin (`builtin:<name>`, or
   a file pinned by `plugin_sha256`), its currencies, `http_hosts`, settings, key files and
   store product ids. `serve` loads them at start and `config check` lists them. The
@@ -101,10 +102,11 @@ compatible within a major version: released clients keep working with newer serv
 - **One price quote for every purchase** (`gono_server_core::quotes`): the purchase page, the
   mini program and orders agree on what is paid, and an order records its list price, price,
   credit and coupon.
-- **Refunds**: the admin UI's Sales tab lists every order and records a refund on an order's
-  page, as `gono-cloud orders list|show|refund` does: in full (what the order gave is taken
-  back; refunding an upgrade gives the lower tier's time back), keeping the time, or shortening
-  it in proportion. Recording a refund moves no money.
+- **Refunds**: the admin UI's Sales tab lists every order and refunds one on its page, as
+  `gono-cloud orders list|show|refund` does: in full (what the order gave is taken back;
+  refunding an upgrade gives the lower tier's time back), keeping the time, or shortening it in
+  proportion. An order paid through a channel is refunded through it; "only record"
+  (`--record-only`) records money given back some other way.
 - The purchase page takes a coupon (`?coupon=`), offers the upgrades and the free trial, and
   says what an add-on seat costs. The products tab lists the account's orders, and
   `/account/orders/<id>` shows one with its refunds and the codes it bought to give.
@@ -114,6 +116,43 @@ compatible within a major version: released clients keep working with newer serv
   books; later releases add what refuses a deletion.
 - The mini program's buying API (`docs/wechat-miniprogram.md`, "Buying"): `prices`, `quote`,
   `trial`, `orders` and `orders/<id>`.
+- **Paying through payment channels** (`docs/deployment.md`, "Payments"): the purchase page
+  names the ways to pay and offers the currencies the sale's channels charge; each plan,
+  upgrade, add-on seats and codes to give lead to a checkout page that says, above the pay
+  button, what is bought, its price, until when it runs, the 30 minutes the order waits for its
+  payment and where the refund rules are, with an unticked box to agree to the terms of sale.
+  Every payment is a single one; nothing renews by itself. The methods fit the client: QR
+  codes (drawn by the server) and the channels' pages in browsers, `wx.requestPayment` in the
+  mini program. An order that costs nothing is paid at once, without a channel.
+- The order's page shows the QR code while the order waits, asks the channel at "I have paid"
+  and when the buyer comes back from a channel's page, cancels the order at the channel too,
+  and turns to "Paid" by itself.
+- `/gono/v1/payments/<channel>/notify` takes the channels' notifications (any method, at most
+  64 KiB) and answers what the plugin says. Each report is checked against its order (number,
+  amount, currency, a transaction that paid no other order) and fulfils it once; the audit log
+  records `order.paid`, `payment.mismatch` and `payment.duplicate`. A payment of an order that
+  closed meanwhile still fulfils it.
+- A watcher asks the channels about orders that have waited 2 minutes or more, backing off to
+  every 30 minutes, closes them at the channel once their 30 minutes are over, and asks again
+  about refunds the channels have not confirmed.
+- Refunds through payment channels, under refund numbers of the server's, recorded when the
+  channel confirms them (its answer, a notification or a check) and once only; a refund made in
+  the channel's own console is recorded as reported. The admin UI's order page lists the
+  refunds asked of the channel, with why one failed.
+- The official payment channels `builtin:wechat-pay` (WeChat Pay API v3: Native QR codes, H5
+  and JSAPI in the mini program; WeChat Pay public keys or platform certificates) and
+  `builtin:alipay` (Alipay page and wap pay, RSA2 in public-key or certificate mode), with
+  their settings and keys in `docs/plugins.md`, "Official channels", and fixtures made with
+  test keys.
+- The mini program pays (`docs/wechat-miniprogram.md`, "Buying"): `prices` lists the
+  `methods`; `POST products/<product>/orders` places an order and answers the parameters of
+  `wx.requestPayment`; `orders/<id>/pay`, `check` and `cancel`. Orders carry their `number`,
+  `pay_method` and `expires_at`.
+- `gono_plugin_sdk::time` formats and reads RFC 3339 and plain times at an offset, and
+  `form::encode_value` encodes one value of a form.
+- Migration 25: orders gain their number (`G` and the id for orders placed before), when they
+  close, the method they are paid with, the QR code's payload and their checks; the table
+  `payment_refunds`.
 - `[billing] retention_years` (10 by default, 1 to 30): how long the orders of deleted
   accounts, with their refunds and coupon uses, are kept after their last change.
 - Migration 20: `entitlement_periods`, `trials_used`, `coupons`, `coupon_uses` and `refunds`;
@@ -128,6 +167,8 @@ compatible within a major version: released clients keep working with newer serv
   retention_years` instead of three years.
 - The server knows no products of its own: their names, classes, seats and plans come from
   `[products.<slug>]`.
+- A full refund of an order whose time a later paid upgrade took over is refused before
+  anything is asked of a payment channel, not only when it is recorded.
 
 ## [3.3.0] - 2026-12-07
 

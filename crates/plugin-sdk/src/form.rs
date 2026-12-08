@@ -32,6 +32,11 @@ pub fn encode(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
+/// `text` encoded as one name or value of a query string: `a b&c` is `a+b%26c`.
+pub fn encode_value(text: &str) -> String {
+    encode_part(text)
+}
+
 fn decode(part: &[u8]) -> String {
     let mut out = Vec::with_capacity(part.len());
     let mut i = 0;

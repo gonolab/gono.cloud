@@ -598,14 +598,17 @@ account redeemed itself does not count. Other errors as in `account`; a body tha
 
 ### Buying: `prices`, `quote`, `trial`, `orders`
 
-What the mini program shows of buying a product on sale ([account-api.md](account-api.md) 8).
-Paying goes through payment channels, which come with later releases. Each call takes
+What the mini program shows of buying a product on sale ([account-api.md](account-api.md) 8),
+and paying for it through the sale's payment channels that pay with `wx.requestPayment`
+(WeChat Pay's JSAPI, [plugins.md](plugins.md#official-channels)). Every payment is a single
+one: nothing renews by itself, and the mini program must not say otherwise. Each call takes
 `Authorization: Bearer <session>`; a product that is not on sale (not licence-only, no
 `[products.<slug>.sale]`, or a server without licences) answers `404 not_found`. Amounts are in
 the currency's minor unit (fen), times in UNIX seconds.
 
-**`GET /gono/v1/wechat/products/<product>/prices?coupon=<typed>`**: what the account pays now,
-in the sale's first currency.
+**`GET /gono/v1/wechat/products/<product>/prices?coupon=<typed>&currency=<code>`**: what the
+account pays now, in `currency` if the sale has it and a channel charges it, else in the first
+such currency (the sale's first without channels).
 
 ```json
 {
@@ -623,7 +626,10 @@ in the sale's first currency.
   "seat": null,
   "seat_month": null,
   "trial": { "plan": "trial", "days": 7 },
-  "coupon_refused": null
+  "coupon_refused": null,
+  "methods": [
+    { "pay": "wechat-pay:jsapi", "channel": "wechat-pay", "method": "jsapi", "label": "微信支付" }
+  ]
 }
 ```
 
@@ -636,6 +642,9 @@ in the sale's first currency.
   time of a lower one. `seat`: one add-on seat (`kind` `seats`) until the current tier ends,
   `seat_month` its price per month, while the tier sells seats. `trial`: the free trial on
   offer (`plan`, `days`), `null` once the account had it.
+- `methods`: the ways to pay in the mini program, in the order of the sale's channels; `pay`
+  is what `orders` takes. Empty when no channel of the sale pays in the mini program: then
+  the product can be bought on the web only.
 - `coupon_refused`: why the coupon typed applies to no plan: `coupon_unknown`,
   `coupon_disabled`, `coupon_not_yet`, `coupon_ended`, `coupon_not_for_plan`,
   `coupon_not_for_currency`, `coupon_not_for_kind`, `coupon_used_up`,
@@ -654,18 +663,56 @@ account and product. `200` with the product as `products/<product>` shows it aft
 (`entitlement.trial` is `true`); `409 trial_used` once the account had it; `404 no_trial` for a
 plan that is not a trial on offer. The session alone is enough, as for `codes/redeem`.
 
+**`POST /gono/v1/wechat/products/<product>/orders`**
+`{"kind", "plan", "quantity", "currency", "coupon", "pay"}`: places an order at its quote (as
+`quote` gives it) and starts paying it. `pay` is a `methods[].pay`, or `free` for an order that
+costs nothing (a coupon or an upgrade's credit covers it); `quantity` defaults to 1 and
+`currency` to the sale's first. `201`:
+
+```json
+{
+  "order": { "id": 43, "number": "G43K7PX2M9Q", "status": "pending", "amount": 9880, "...": "..." },
+  "payment": {
+    "timeStamp": "1796428800", "nonceStr": "...", "package": "prepay_id=wx...",
+    "signType": "RSA", "paySign": "..."
+  }
+}
+```
+
+Pass `payment` to `wx.requestPayment` as it is. Its success means only that the user paid:
+the order is paid when the channel tells the server, so call `orders/<id>/check` afterwards
+(and again after a few seconds while it says `pending`). An order that costs nothing comes back
+`paid` with `payment` `null`, whatever `pay` named. `409` with the reason: one of `quote`'s,
+`no_method` (`pay` is no method of the mini program), `not_free` (`free` for an order that
+costs money), or `channel_refused` with the channel's `message`; `400 bad_pay` for a `pay` of
+the wrong form; `503 channel_unavailable` when the channel cannot be reached. An order the
+channel refused is closed at once.
+
+**`POST /gono/v1/wechat/orders/<id>/pay`**: `{"order", "payment"}` again, for an order still
+waiting for its payment (after the user cancelled `wx.requestPayment`, say). `409 not_pending`
+once it is paid, closed or past its 30 minutes.
+
+**`POST /gono/v1/wechat/orders/<id>/check`**: asks the channel where the order stands and
+answers the order afterwards (`status` `paid` once the channel has the payment).
+
+**`POST /gono/v1/wechat/orders/<id>/cancel`**: closes a waiting order at its channel and here
+and answers the order (`closed`); an order that does not wait is answered as it is. `409
+not_closed` when the channel did not close it: it may have the payment, so `check` it.
+
 **`GET /gono/v1/wechat/orders`**: `{"orders": [...]}`, the account's orders, newest first:
 
 ```json
 {
-  "id": 42, "product": "example-app", "kind": "codes", "plan": "pro-year", "quantity": 2,
-  "channel": "wechat-pay", "amount": 39760, "list_amount": 39760, "price": 39760,
-  "credit": 0, "currency": "CNY", "coupon": null, "ends_at": null, "status": "paid",
+  "id": 42, "number": "G42M3QX7HT2", "product": "example-app", "kind": "codes",
+  "plan": "pro-year", "quantity": 2, "channel": "wechat-pay", "pay_method": "jsapi",
+  "amount": 39760, "list_amount": 39760, "price": 39760, "credit": 0, "currency": "CNY",
+  "coupon": null, "ends_at": null, "status": "paid", "expires_at": 1796430600,
   "created_at": 1796428800, "updated_at": 1796428860
 }
 ```
 
-`status` is `pending`, `paid`, `refunded` (in full) or `closed` (not paid).
+`status` is `pending`, `paid`, `refunded` (in full) or `closed` (not paid); `expires_at` is when
+a pending order closes, `pay_method` the channel's method it is paid with.
 **`GET /gono/v1/wechat/orders/<id>`** is one of them with `refunds` (`amount`, `effect`:
 `full`, `keep` or `shrink`, `created_at`) and, for codes bought to give, `codes` (`code`,
 `redeemed_at`) and `codes_disabled` (a refund disabled the unredeemed ones). Another account's
@@ -890,12 +937,17 @@ are limited like `bind`.
 | `signup_closed` | 403 | The server lets no WeChat sign up (`allow_signup` is off). |
 | `username_taken` | 409 | The username is in use or retired. |
 | `username_locked` | 409 | The username can no longer change: an app password or a device uses it. |
-| `not_pending` | 409 | `account/restore`: the account waits for no deletion. |
+| `not_pending` | 409 | `account/restore`: the account waits for no deletion; `orders/<id>/pay`: the order waits for no payment. |
 | `deletion_blocked` | 409 | `account/delete`: something refuses the deletion for now (`account/deletion` lists it). |
 | `trial_used` | 409 | `products/<product>/trial`: the account had its free trial of the product. |
 | `no_trial` | 404 | `products/<product>/trial`: the plan is not a free trial on offer. |
-| `not_sold`, `nothing_to_upgrade`, `no_seats`, `bad_quantity`, `coupon_*` | 409 | `products/<product>/quote`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)). |
-| `bad_kind` | 400 | `products/<product>/quote`: `kind` is none of `plan`, `upgrade`, `seats`, `codes`. |
+| `not_sold`, `nothing_to_upgrade`, `no_seats`, `bad_quantity`, `coupon_*` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)). |
+| `bad_kind` | 400 | `products/<product>/quote` and `orders`: `kind` is none of `plan`, `upgrade`, `seats`, `codes`. |
+| `bad_pay` | 400 | `products/<product>/orders`: `pay` is neither `<channel>:<method>` nor `free`. |
+| `no_method`, `not_free` | 409 | `products/<product>/orders`: `pay` is no method of the mini program; `free` for an order that costs money. |
+| `channel_refused` | 409 | `products/<product>/orders`, `orders/<id>/pay`: the payment channel refused, for its `message`. |
+| `not_closed` | 409 | `orders/<id>/cancel`: the channel did not close the order; `check` it. |
+| `channel_unavailable` | 503 | The payment channel could not be reached or failed. |
 | `signup_limited` | 429 | Too many accounts were made today, from this network or on the server. |
 | `deletion_pending` | 409 | The account waits for its deletion (`until`). |
 | `bind_failed` | 409 | The account has another WeChat of this AppID. |

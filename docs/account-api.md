@@ -475,15 +475,19 @@ purchase page shows the first currency of the configuration.
   do not matter.
 - **Free trials.** A plan with `trial = true` is free, once per account and product: the
   purchase page and the mini program start it (`source` `trial`), and reminders name its end
-  as a trial's. Trials that need automatic renewal come with payment channels.
-- **Refunds.** An admin records a refund of a paid order, in the admin UI or with the command
-  line; payment channels will call the same function. `full` takes back what the order gave:
+  as a trial's. Trials that need automatic renewal come with a later release.
+- **Refunds.** An admin refunds a paid order, in the admin UI or with the command line. An
+  order paid through a payment channel is refunded through it first, under a refund number of
+  the server's (`R` and digits and letters), and the refund is recorded when the channel
+  confirms it, with the channel's ID of the refund, once; a refund the channel reports that
+  nobody asked for (made in its own console) is recorded as reported, with `keep`. `full`
+  takes back what the order gave:
   its grant (the time line is laid out without it), the price it kept, its add-on seats (their
   end goes back if none were bought since), its unredeemed codes; refunding an upgrade gives
   the lower tier's time back, and an order whose time a later upgrade replaced is refunded
   after that upgrade. `keep` gives money back and leaves the time. `shrink` keeps the part of a
   plan's or an upgrade's time that what is left paid for, in proportion. Refunds add up to at
-  most what was paid; they move no money themselves.
+  most what was paid; recording one moves no money itself.
 - **Keeping a price.** An order paid below the list price locks its price for the account, the
   plan and the currency, for good, after a lapse too: later orders of the plan pay it, whether
   the offer still runs or not. A lock is never changed afterwards, and goes with the account.
@@ -493,8 +497,11 @@ purchase page shows the first currency of the configuration.
   lands after its account was deleted marks the order paid and grants nothing, for a refund. A
   payment of a plan the configuration no longer names is refused and the order stays pending,
   to be fulfilled once the plan is back.
-  Payment channels (WeChat Pay, Alipay) come with later releases; until a server has one, its
-  purchase page says that payment is not open.
+  Each order has a number (`G`, its ID and eight letters and digits) that names it at the
+  channel, and waits 30 minutes for its payment; then it is closed, at the channel too. The
+  channel charges the order's amount as it was placed (`docs/deployment.md`, "Payments"); an
+  order that costs nothing is paid at once, without a channel. Every payment is a single one:
+  nothing renews by itself.
 - **Reminders.** Within five days of the end of a subscription to a product on sale, the
   products tab and the purchase page say that it ends soon, and the server mails the account's
   address once per end (`entitlements.reminded_until` records the end it told of), with the
@@ -505,8 +512,9 @@ comes back to the page, except the purchase page, which shows its prices to anyo
 
 | Page | What it is |
 |---|---|
-| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, a coupon field (`?coupon=`, which says whether it applies and why not), and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer, the account's own price or the coupon's) and until when the subscription is paid if the plan is bought now; the upgrades to plans of a higher tier with their credit; the free trial, once (`POST /account/purchase/<product>/trial`); the price of an add-on seat. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. |
+| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, a coupon field (`?coupon=`, which says whether it applies and why not), and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer, the account's own price or the coupon's) and until when the subscription is paid if the plan is bought now; the upgrades to plans of a higher tier with their credit; the free trial, once (`POST /account/purchase/<product>/trial`); the price of an add-on seat. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. With payment channels, it says how to pay ("One-time payment through WeChat Pay or Alipay."), offers the currencies they charge (`?currency=`), and links each plan, upgrade, add-on seats and codes to give to the checkout page. |
+| `/account/purchase/<product>/checkout` | `?kind=plan\|upgrade\|seats\|codes&plan=&quantity=&currency=&coupon=`: what one purchase costs and does, above the pay button: the price, until when it runs if paid now, the 30 minutes the order waits for its payment, where the refund rules are, and a box to agree to the terms of sale when the sale has `terms_url`, unticked. Then the methods of the sale's channels that fit the browser (QR codes on a computer, the channels' pages on a phone, none in WeChat's own browser), or "Place the order" when nothing is to be paid. `POST` it (`pay` = `<channel>:<method>` or `free`, `agree`) to place the order: a QR method leads to the order's page, a channel's page is opened from a page of the server's. |
 | `/account/redeem` | The redeem form (4), the first panel of `/account/products`. |
-| `/account/orders/<id>` | One order of the account: what it bought, the prices, its refunds, and the codes it bought to give with whether each was redeemed. The products tab lists the account's orders. `404` for an order of another account. |
+| `/account/orders/<id>` | One order of the account: its number, what it bought, the prices, its refunds, and the codes it bought to give with whether each was redeemed. While it waits for its payment: the QR code to scan, "I have paid" (`POST .../check`, which asks the channel at once), "Continue to pay" (`POST .../pay`, for a channel's page) and "Cancel the order" (`POST .../cancel`, which closes it at the channel too); the page reloads itself when `GET .../status` (`{"status": "pending"}`) changes. `?check=1`, where a channel's page sends the buyer back, asks the channel first. The products tab lists the account's orders. `404` for an order of another account. |
 | `continue` on the consent page | `/login/v2/flow/<login token>?continue=<path>`, the page a device's sign-in opens (`docs/connect-protocol.md` 4.2): once the user grants the device, the browser goes on to `<path>` instead of the page that says access was granted, so that 升级到 Pro on a device that is not signed in signs it in and opens the purchase page in one trip. Only a local path is taken: one leading `/`, not `//`, no `\`, no control characters, at most 1024 bytes, checked after decoding; anything else is ignored. The sign-in form, third-party sign-in, two-step verification and its enrolment come back to the page with it; `deny` and refusals show the usual pages. The device polls for its token as usual. |
 

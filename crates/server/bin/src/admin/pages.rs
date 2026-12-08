@@ -473,6 +473,10 @@ pub struct OrderPage {
     pub codes_disabled: bool,
     /// It is paid: the refund form is shown.
     pub refundable: bool,
+    /// The refunds asked of the payment channel that it has not confirmed, or refused.
+    pub channel_refunds: Vec<String>,
+    /// It was paid through a payment channel: what refunding does there.
+    pub through_channel: Option<String>,
     /// What the payment has left after its refunds.
     pub left: String,
     /// It bought a plan or an upgrade, which a refund may shorten.

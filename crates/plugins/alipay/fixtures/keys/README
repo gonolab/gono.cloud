@@ -1,0 +1,11 @@
+Keys for the fixtures of the Alipay plugin only, made with openssl for the tests (the
+certificate is valid until 2126). They belong to no application and to Alipay in no way: never
+use them anywhere else.
+
+- app.pem, app-public.pem: the application's private key (`keys.app`).
+- alipay-private.pem: signs the recorded answers and notifications, as Alipay would;
+  alipay.pem is its public key (`keys.alipay`, public-key mode) and alipay-certificate.pem a
+  certificate of it (`keys.alipay`, certificate mode).
+
+`cargo test -p gono-server-plugins --test channels` checks that the fixtures are what these
+keys make; with GONO_WRITE_FIXTURES=1 it writes them again.
