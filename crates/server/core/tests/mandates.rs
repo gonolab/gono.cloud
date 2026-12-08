@@ -12,7 +12,7 @@ use gono_server_core::{
     db::{self, Pool},
     deletion::{self, Ending},
     entitlements, events,
-    mandates::{self, EndReason, Mandate, NewMandate, Placed, Refusal, Signed, State},
+    mandates::{self, EndReason, Mandate, NewMandate, Pays, Placed, Refusal, Signed, State},
     orders::{self, Fulfilment, Status},
     payments::SkuConfig,
     products::{self, Products},
@@ -88,6 +88,7 @@ async fn create_trial(
             channel: CHANNEL,
             method: Some("native"),
             trial,
+            pays: Pays::Plan,
         },
         at,
     )
@@ -158,6 +159,7 @@ async fn an_account_signs_one_mandate_per_product() {
             channel: CHANNEL,
             method: None,
             trial: None,
+            pays: Pays::Plan,
         },
         NOW,
     )
@@ -202,6 +204,7 @@ async fn an_account_signs_one_mandate_per_product() {
             channel: CHANNEL,
             method: None,
             trial: None,
+            pays: Pays::Plan,
         },
         NOW,
     )
@@ -848,6 +851,7 @@ async fn deleting_an_account_cancels_its_mandates() {
                 channel: CHANNEL,
                 method: None,
                 trial: None,
+                pays: Pays::Plan,
             },
             NOW,
         )

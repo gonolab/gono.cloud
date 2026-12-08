@@ -1706,7 +1706,7 @@ async fn auto_renewals_are_listed_shown_and_cancelled() {
     use gono_server_core::{
         config::DbConfig,
         db::{self, OpenMode},
-        mandates::{self, NewMandate, Signed},
+        mandates::{self, NewMandate, Pays, Signed},
     };
 
     let instance = Instance::new();
@@ -1739,6 +1739,7 @@ async fn auto_renewals_are_listed_shown_and_cancelled() {
             channel: "gone-pay",
             method: None,
             trial: None,
+            pays: Pays::Plan,
         },
         now,
     )

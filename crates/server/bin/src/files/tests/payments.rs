@@ -102,6 +102,7 @@ impl Payment for Fake {
         Ok(Support {
             receipts: false,
             mandates: false,
+            bills: false,
         })
     }
 

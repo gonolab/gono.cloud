@@ -2799,7 +2799,7 @@ async fn admins_make_disable_and_list_coupons() {
 
 /// An active mandate of `user_id` for the monthly plan at ¥10.00 of a channel no plugin serves.
 async fn active_mandate(f: &Fixture, user_id: i64) -> gono_server_core::mandates::Mandate {
-    use gono_server_core::mandates::{self, NewMandate, Signed};
+    use gono_server_core::mandates::{self, NewMandate, Pays, Signed};
 
     let now = db::unix_now();
     let mandate = mandates::create(
@@ -2813,6 +2813,7 @@ async fn active_mandate(f: &Fixture, user_id: i64) -> gono_server_core::mandates
             channel: "gone-pay",
             method: None,
             trial: None,
+            pays: Pays::Plan,
         },
         now,
     )

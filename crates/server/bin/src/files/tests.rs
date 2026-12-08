@@ -3979,6 +3979,7 @@ async fn a_device_that_needs_two_step_verification_is_sent_to_the_overview_and_b
     );
 }
 
+mod autopay;
 mod billing;
 mod code_sign_in;
 mod commerce;

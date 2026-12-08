@@ -1,0 +1,669 @@
+//! Mandates of postpaid bills (D42) and organizations' auto-renewal and trials (D43) against a
+//! real database (SQLite, or MySQL with `GONO_TEST_MYSQL_URL`): a bill issued after the
+//! mandate was signed is collected through it up to its cap, paid by the order the mandate
+//! charges, or left to its page when the charge fails or the mandate ends; two failures in a row are counted for
+//! the mandate's end; an organization's renewal renews its add-on seats at a price that
+//! includes them, and a refund of the renewal gives the seats their end back; handing an
+//! organization over ends its mandates; an organization tries a
+//! product sold to organizations once.
+
+use gono_server_core::{
+    Username,
+    audit::Actor,
+    bills::{self, Bill},
+    credits::{self, By},
+    db::{self, Pool},
+    deletion::{self, Ending},
+    entitlements::{self, NewGrant, Source},
+    hooks::Client,
+    mandates::{
+        self, Collected, Collection, EndReason, Mandate, NewMandate, Pays, Placed, PlacedBill,
+        Refusal, Signed, State,
+    },
+    orders::{self, Fulfilment, Status},
+    organizations,
+    products::Products,
+    refunds::{self, Effect, NewRefund},
+    trials,
+    users::{self, NewUser},
+};
+
+/// 2026-12-05 00:00 UTC.
+const NOW: i64 = 1_796_428_800;
+const DAY: i64 = 86_400;
+const CHANNEL: &str = "example-pay";
+
+/// A metered product, a team product sold to organizations with add-on seats and a trial, and
+/// a solo product with a trial that is not.
+fn registry() -> Products {
+    Products::from_toml(
+        r#"
+[products.metered]
+name = "Metered"
+class = "licence-only"
+services = ["files", "relay"]
+
+[products.metered.plans.month]
+months = 1
+
+[products.metered.sale]
+utc_offset = "+08:00"
+
+[products.metered.sale.prices.CNY]
+month = "10"
+
+[products.metered.meters.relay_bytes]
+unit = "1 GB"
+prices.CNY = "0.80"
+
+[products.team]
+name = "Team"
+class = "licence-only"
+organizations = true
+seats = 3
+services = ["files"]
+
+[products.team.tiers.team]
+rank = 1
+
+[products.team.plans.team-month]
+tier = "team"
+months = 1
+
+[products.team.plans.try]
+tier = "team"
+days = 7
+trial = true
+
+[products.team.sale.prices.CNY]
+team-month = "100"
+
+[products.team.sale.seat_prices.CNY]
+team = "30"
+
+[products.solo]
+name = "Solo"
+class = "licence-only"
+
+[products.solo.plans.month]
+months = 1
+
+[products.solo.plans.try]
+days = 7
+trial = true
+
+[products.solo.sale.prices.CNY]
+month = "10"
+"#,
+    )
+    .unwrap()
+}
+
+async fn fixture() -> (tempfile::TempDir, Pool) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::testing::database(dir.path()).await;
+    (dir, pool)
+}
+
+async fn user(pool: &Pool, name: &str) -> i64 {
+    let username = Username::new(name).unwrap();
+    users::create(
+        pool,
+        &NewUser {
+            username: &username,
+            display_name: name,
+            password_hash: "x",
+            is_admin: false,
+            services: gono_server_core::services::Services::ALL,
+        },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap()
+}
+
+fn by() -> By<'static> {
+    Actor::Cli.into()
+}
+
+/// Makes `user_id` postpaid in CNY, up to `cap` a month.
+async fn postpaid(pool: &Pool, user_id: i64, cap: Option<i64>) {
+    credits::set_currency(pool, user_id, "CNY", Actor::Admin.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    credits::set_postpaid(pool, user_id, true, cap, Actor::Admin.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// A signed mandate of `user_id` paying `pays` of `product` at `price`, signed at `at`.
+async fn signed(
+    pool: &Pool,
+    user_id: i64,
+    pays: Pays,
+    product: &str,
+    plan: &str,
+    price: i64,
+    at: i64,
+) -> Mandate {
+    let mandate = mandates::create(
+        pool,
+        &NewMandate {
+            user_id,
+            product,
+            pays,
+            plan,
+            currency: "CNY",
+            price,
+            channel: CHANNEL,
+            method: None,
+            trial: None,
+        },
+        at,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    match mandates::signed(pool, mandate.id, &format!("C-{}", mandate.number), at)
+        .await
+        .unwrap()
+    {
+        Signed::Active(mandate) => mandate,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An issued bill of `user_id` of `amount` for the month from `start`, issued at `issued_at`.
+async fn bill(pool: &Pool, user_id: i64, amount: i64, start: i64, issued_at: i64) -> Bill {
+    let mut tx = db::begin_immediate(pool).await.unwrap();
+    let id = db::next_id(&mut tx, "bills").await.unwrap();
+    let number = format!("{}{id:06}", bills::NUMBER_PREFIX);
+    sqlx::query(
+        "INSERT INTO bills (id, number, user_id, currency, period_start, period_end, amount, \
+         state, issued_at, due_at, created_at, updated_at) \
+         VALUES (?, ?, ?, 'CNY', ?, ?, ?, 'issued', ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(&number)
+    .bind(user_id)
+    .bind(start)
+    .bind(start + 30 * DAY)
+    .bind(amount)
+    .bind(issued_at)
+    .bind(issued_at + 7 * DAY)
+    .bind(issued_at)
+    .bind(issued_at)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    bills::by_number(pool, &number).await.unwrap().unwrap()
+}
+
+async fn collection(pool: &Pool, bill: &Bill) -> Option<Collection> {
+    mandates::collection_of(pool, bill.id)
+        .await
+        .unwrap()
+        .map(|(collection, ..)| collection)
+}
+
+async fn get(pool: &Pool, id: i64) -> Mandate {
+    mandates::get(pool, id).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn bills_are_collected_through_a_mandate_of_bills_up_to_its_cap() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let alice = user(&pool, "alice").await;
+    postpaid(&pool, alice, Some(50_000)).await;
+    // A bill issued before the mandate was signed is not collected.
+    let before = bill(&pool, alice, 1_000, NOW - 40 * DAY, NOW - DAY).await;
+
+    let mandate = signed(
+        &pool,
+        alice,
+        Pays::Bills,
+        "metered",
+        mandates::BILLS_PLAN,
+        20_000,
+        NOW,
+    )
+    .await;
+    assert_eq!(mandate.pays, Pays::Bills);
+    // One mandate of bills per account, and it is not a plan's auto-renewal.
+    let again = mandates::create(
+        &pool,
+        &NewMandate {
+            user_id: alice,
+            product: "metered",
+            pays: Pays::Bills,
+            plan: mandates::BILLS_PLAN,
+            currency: "CNY",
+            price: 10_000,
+            channel: CHANNEL,
+            method: None,
+            trial: None,
+        },
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(again, Err(Refusal::Renewing));
+    assert_eq!(
+        mandates::current(&pool, alice, "metered").await.unwrap(),
+        None
+    );
+    assert_eq!(mandates::live(&pool, alice, "metered").await.unwrap(), None);
+    assert_eq!(
+        mandates::of_bills(&pool, alice)
+            .await
+            .unwrap()
+            .map(|found| found.id),
+        Some(mandate.id)
+    );
+    let plan = signed(&pool, alice, Pays::Plan, "metered", "month", 1_000, NOW).await;
+    assert_eq!(
+        mandates::current(&pool, alice, "metered")
+            .await
+            .unwrap()
+            .map(|found| found.id),
+        Some(plan.id)
+    );
+
+    assert_eq!(
+        mandates::collect_bill(&pool, &before, NOW).await.unwrap(),
+        Collected::NoMandate
+    );
+    assert_eq!(collection(&pool, &before).await, None);
+
+    let issued_at = NOW + 2 * DAY;
+    let first = bill(&pool, alice, 12_000, NOW - 10 * DAY, issued_at).await;
+    match mandates::collect_bill(&pool, &first, issued_at)
+        .await
+        .unwrap()
+    {
+        Collected::Collecting(found) => assert_eq!(found.id, mandate.id),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        collection(&pool, &first).await,
+        Some(Collection::Collecting)
+    );
+    // The renewal job looks at it now.
+    assert!(
+        get(&pool, mandate.id)
+            .await
+            .next_at
+            .is_some_and(|at| at <= issued_at)
+    );
+
+    // Above the cap: not charged.
+    let big = bill(&pool, alice, 30_000, NOW + 20 * DAY, issued_at).await;
+    assert!(matches!(
+        mandates::collect_bill(&pool, &big, issued_at)
+            .await
+            .unwrap(),
+        Collected::OverCap(_)
+    ));
+    assert_eq!(
+        mandates::collection_of(&pool, big.id).await.unwrap(),
+        Some((Collection::OverCap, 20_000, "CNY".to_owned()))
+    );
+
+    // The renewal job places the order paying the bill; the mandate charges one at a time.
+    let PlacedBill::Order(order) = mandates::place_bill(&pool, &products, mandate.id, issued_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!(order.plan, first.number);
+    assert_eq!(order.amount, 12_000);
+    assert_eq!(order.mandate_id, Some(mandate.id));
+    assert_eq!(
+        get(&pool, mandate.id).await.renewal_order_id,
+        Some(order.id)
+    );
+    assert_eq!(
+        mandates::place_bill(&pool, &products, mandate.id, issued_at)
+            .await
+            .unwrap(),
+        PlacedBill::NotActive
+    );
+
+    match orders::fulfil(&pool, &products, order.id, "T1", None, issued_at + 60)
+        .await
+        .unwrap()
+    {
+        Fulfilment::Paid { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        mandates::renewed(&pool, mandate.id, order.id, issued_at + 60)
+            .await
+            .unwrap()
+    );
+    let paid = bills::by_number(&pool, &first.number)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(paid.state, bills::State::Paid);
+    assert_eq!(collection(&pool, &first).await, Some(Collection::Collected));
+    assert_eq!(
+        mandates::place_bill(&pool, &products, mandate.id, issued_at + 60)
+            .await
+            .unwrap(),
+        PlacedBill::Nothing
+    );
+    let mut collections = mandates::collections(&pool, alice).await.unwrap();
+    collections.sort_unstable_by_key(|(id, _)| *id);
+    assert_eq!(
+        collections,
+        vec![
+            (first.id, Collection::Collected),
+            (big.id, Collection::OverCap)
+        ]
+    );
+
+    // Deleting the account cancels it, as any mandate.
+    let review = deletion::review(&pool, &products, alice, 10, NOW)
+        .await
+        .unwrap();
+    assert!(
+        review.endings.contains(&Ending::AutomaticBills {
+            channel: CHANNEL.to_owned()
+        }),
+        "{:?}",
+        review.endings
+    );
+}
+
+#[tokio::test]
+async fn a_failed_collection_leaves_the_bill_to_its_page() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let bob = user(&pool, "bob").await;
+    postpaid(&pool, bob, None).await;
+    let mandate = signed(
+        &pool,
+        bob,
+        Pays::Bills,
+        "metered",
+        mandates::BILLS_PLAN,
+        20_000,
+        NOW,
+    )
+    .await;
+
+    for (month, failures) in [(0, 1), (1, 2)] {
+        let issued_at = NOW + (30 * month + 2) * DAY;
+        let issued = bill(&pool, bob, 5_000, NOW + 30 * month * DAY, issued_at).await;
+        assert!(matches!(
+            mandates::collect_bill(&pool, &issued, issued_at)
+                .await
+                .unwrap(),
+            Collected::Collecting(_)
+        ));
+        let PlacedBill::Order(order) =
+            mandates::place_bill(&pool, &products, mandate.id, issued_at)
+                .await
+                .unwrap()
+        else {
+            panic!("no order");
+        };
+        assert_eq!(
+            mandates::failed(&pool, mandate.id, "declined", issued_at, issued_at)
+                .await
+                .unwrap(),
+            failures
+        );
+        assert_eq!(collection(&pool, &issued).await, Some(Collection::Failed));
+        let closed = orders::get(&pool, order.id).await.unwrap().unwrap();
+        assert_eq!(closed.status, Status::Closed);
+        // The bill is paid on its page, by an order of its own.
+        let open = bills::by_number(&pool, &issued.number)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(open.state.unpaid());
+        let own = bills::order(&pool, &products, bob, &issued.number, CHANNEL, issued_at)
+            .await
+            .unwrap()
+            .unwrap();
+        orders::fulfil(
+            &pool,
+            &products,
+            own.id,
+            &format!("T-own-{month}"),
+            None,
+            issued_at + 60,
+        )
+        .await
+        .unwrap();
+        // Paid otherwise: the failed collection stays as it was.
+        assert_eq!(collection(&pool, &issued).await, Some(Collection::Failed));
+    }
+    assert!(get(&pool, mandate.id).await.failures >= mandates::MAX_BILL_FAILURES);
+
+    // Ended while it charges a bill: the bill goes back to its page.
+    let issued_at = NOW + 62 * DAY;
+    let issued = bill(&pool, bob, 5_000, NOW + 60 * DAY, issued_at).await;
+    mandates::collect_bill(&pool, &issued, issued_at)
+        .await
+        .unwrap();
+    let PlacedBill::Order(order) = mandates::place_bill(&pool, &products, mandate.id, issued_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    mandates::end(
+        &pool,
+        &products,
+        mandate.id,
+        EndReason::Account,
+        Actor::User,
+        None,
+        issued_at + 60,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(collection(&pool, &issued).await, None);
+    let closed = orders::get(&pool, order.id).await.unwrap().unwrap();
+    assert_eq!(closed.status, Status::Closed);
+}
+
+#[tokio::test]
+async fn organizations_renew_their_add_on_seats_and_a_new_payer_signs_again() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let carol = user(&pool, "carol").await;
+    let dave = user(&pool, "dave").await;
+    let org = organizations::create(&pool, "Acme", carol, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    let holder = org.holder_id;
+    let (product, plan) = products.plan("team", "team-month").unwrap();
+    let (entitlement, _) = entitlements::grant(
+        &pool,
+        &products,
+        holder,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        NOW,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE entitlements SET extra_seats = 2, extra_seats_until = ? WHERE user_id = ? \
+         AND product = 'team'",
+    )
+    .bind(entitlement.paid_until)
+    .bind(holder)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // A month of the plan and of two seats at 30 yuan each.
+    assert_eq!(
+        mandates::renewal_price(&pool, &products, holder, "team", "team-month", "CNY", NOW)
+            .await
+            .unwrap(),
+        Some(10_000 + 2 * 3_000)
+    );
+    assert_eq!(
+        mandates::renewal_seats(&pool, &products, holder, "team", "team-month", "CNY", NOW)
+            .await
+            .unwrap(),
+        2
+    );
+    // Accounts renew without seats.
+    assert_eq!(
+        mandates::renewal_price(&pool, &products, carol, "solo", "month", "CNY", NOW)
+            .await
+            .unwrap(),
+        Some(1_000)
+    );
+
+    // Signed at the plan's price alone, the seats make it higher: it waits for consent.
+    let low = signed(&pool, holder, Pays::Plan, "team", "team-month", 10_000, NOW).await;
+    let renew_at = entitlement.paid_until - mandates::RENEW_LEAD_SECS;
+    assert_eq!(
+        mandates::place_renewal(&pool, &products, low.id, renew_at)
+            .await
+            .unwrap(),
+        Placed::Higher(16_000)
+    );
+    mandates::end(
+        &pool,
+        &products,
+        low.id,
+        EndReason::Account,
+        Actor::User,
+        None,
+        renew_at,
+    )
+    .await
+    .unwrap();
+
+    let mandate = signed(&pool, holder, Pays::Plan, "team", "team-month", 16_000, NOW).await;
+    let Placed::Order(order) = mandates::place_renewal(&pool, &products, mandate.id, renew_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!(order.seats, 2);
+    assert_eq!(order.amount, 16_000);
+    orders::fulfil(&pool, &products, order.id, "T-renew", None, renew_at + 60)
+        .await
+        .unwrap();
+    let renewed = entitlements::get(&pool, &products, holder, "team", renew_at + 60)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(renewed.paid_until > entitlement.paid_until);
+    assert_eq!(renewed.extra_seats, 2);
+    assert_eq!(renewed.extra_seats_until, Some(renewed.paid_until));
+
+    // Refunded in full, the seats end when they did before the renewal.
+    refunds::refund(
+        &pool,
+        &products,
+        &NewRefund {
+            order_id: order.id,
+            amount: 16_000,
+            effect: Effect::Full,
+            reason: "test",
+            actor: Actor::Admin,
+            admin: None,
+            channel_ref: None,
+            client_ip: None,
+        },
+        renew_at + 120,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let refunded = entitlements::get(&pool, &products, holder, "team", renew_at + 120)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refunded.paid_until, entitlement.paid_until);
+    assert_eq!(refunded.extra_seats, 2);
+    assert_eq!(refunded.extra_seats_until, Some(entitlement.paid_until));
+
+    // Handing the organization over ends its mandates; the new payer signs again.
+    let invitation = organizations::invite(&pool, org.id, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    organizations::accept(&pool, &invitation.code, dave, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    organizations::set_payer(&pool, org.id, dave, &by(), NOW + 60)
+        .await
+        .unwrap()
+        .unwrap();
+    let ended = get(&pool, mandate.id).await;
+    assert_eq!(ended.state, State::Cancelled);
+    assert_eq!(ended.end_reason, Some(EndReason::PayerChanged));
+    assert!(ended.cancel_at.is_some(), "cancelled at the channel too");
+    assert_eq!(mandates::live(&pool, holder, "team").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_organization_tries_a_product_sold_to_organizations_once() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let erin = user(&pool, "erin").await;
+    let org = organizations::create(&pool, "Initech", erin, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    let holder = org.holder_id;
+    let team = products.find("team").unwrap();
+    let solo = products.find("solo").unwrap();
+    assert!(trials::may_try(&pool, team, holder).await.unwrap());
+    assert!(!trials::may_try(&pool, solo, holder).await.unwrap());
+    assert!(trials::may_try(&pool, solo, erin).await.unwrap());
+
+    assert!(start(&pool, &products, "team", holder).await.is_ok());
+    assert!(matches!(
+        start(&pool, &products, "team", holder).await,
+        Err(trials::Refusal::Used)
+    ));
+    assert!(matches!(
+        start(&pool, &products, "solo", holder).await,
+        Err(trials::Refusal::NoTrial)
+    ));
+    // The payer's own trial is its own.
+    assert!(start(&pool, &products, "team", erin).await.is_ok());
+}
+
+/// Starts the trial `try` of `product` for `user_id`.
+async fn start(
+    pool: &Pool,
+    products: &Products,
+    product: &str,
+    user_id: i64,
+) -> Result<entitlements::Entitlement, trials::Refusal> {
+    trials::start(
+        pool,
+        products,
+        user_id,
+        product,
+        "try",
+        Actor::User,
+        Client::Browser,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap()
+}

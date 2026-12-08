@@ -4393,3 +4393,158 @@ async fn the_mini_program_joins_organizations_and_manages_seats() {
         "{audited:?}"
     );
 }
+
+#[tokio::test]
+async fn the_mini_program_signs_checks_and_cancels_automatic_payment_of_bills() {
+    use gono_server_core::mandates::{self, EndReason};
+
+    const AUTOPAY: &str = "/gono/v1/wechat/billing/autopay";
+    let (mut f, api, _) = with_wechat(None).await;
+    super::offer_products(&mut f).await;
+    let signer = super::autopay::sell_bills(&mut f).await;
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+    let alice = alice(&f).await.id;
+
+    // Not offered before the account is postpaid.
+    let shown = mini.with_bearer("GET", AUTOPAY, &session).await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.json());
+    let shown = shown.json();
+    assert_eq!(shown["autopay"], Value::Null);
+    assert_eq!(shown["postpaid"], false);
+    assert_eq!(shown["channels"], json!([]));
+    let refused = mini
+        .act("POST", AUTOPAY, &session, &json!({ "channel": "sign-pay" }))
+        .await;
+    assert_eq!(
+        refused.error(),
+        (StatusCode::CONFLICT, "not_postpaid".to_owned())
+    );
+
+    super::autopay::postpaid(&f.state.db, alice, Some(50_000)).await;
+    let shown = mini.with_bearer("GET", AUTOPAY, &session).await.json();
+    assert_eq!(shown["postpaid"], true);
+    assert_eq!(shown["currency"], "CNY");
+    assert_eq!(shown["cap"], 50_000);
+    assert_eq!(
+        shown["channels"],
+        json!([{ "channel": "sign-pay", "label": "Sign Pay" }])
+    );
+    assert!(
+        shown["consent"]
+            .as_str()
+            .unwrap()
+            .starts_with("我同意：本账号的每张月度账单出具后"),
+        "{}",
+        shown["consent"]
+    );
+    let above = mini
+        .act(
+            "POST",
+            AUTOPAY,
+            &session,
+            &json!({ "channel": "sign-pay", "cap": 60_000 }),
+        )
+        .await;
+    assert_eq!(above.error(), (StatusCode::CONFLICT, "cap".to_owned()));
+
+    // A first try abandoned, then one up to ¥200 a bill.
+    let abandoned = mini
+        .act("POST", AUTOPAY, &session, &json!({ "channel": "sign-pay" }))
+        .await;
+    assert_eq!(
+        abandoned.status,
+        StatusCode::CREATED,
+        "{}",
+        abandoned.json()
+    );
+    let abandoned = abandoned.json()["autopay"].clone();
+    assert_eq!(abandoned["price"], 50_000);
+    let signing = mini
+        .act(
+            "POST",
+            AUTOPAY,
+            &session,
+            &json!({ "channel": "sign-pay", "cap": 20_000 }),
+        )
+        .await;
+    assert_eq!(signing.status, StatusCode::CREATED, "{}", signing.json());
+    let signing = signing.json();
+    let mandate = signing["autopay"]["id"].as_i64().unwrap();
+    let number = signing["autopay"]["number"].as_str().unwrap().to_owned();
+    assert_eq!(signing["autopay"]["state"], "pending");
+    assert_eq!(signing["autopay"]["kind"], "bills");
+    assert_eq!(signing["autopay"]["price"], 20_000);
+    assert_eq!(
+        signing["call"]["navigateToMiniProgram"]["extraData"]["contract"],
+        number.as_str()
+    );
+    let ended = mandates::get(&f.state.db, abandoned["id"].as_i64().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.end_reason, Some(EndReason::Unsigned));
+
+    let check = format!("{AUTOPAY}/check");
+    let pending = mini
+        .act("POST", &check, &session, &json!({ "mandate": mandate }))
+        .await
+        .json();
+    assert_eq!(pending["autopay"]["state"], "pending");
+    signer.sign(&number);
+    let active = mini
+        .act("POST", &check, &session, &json!({ "mandate": mandate }))
+        .await
+        .json();
+    assert_eq!(active["autopay"]["state"], "active");
+    let again = mini
+        .act("POST", AUTOPAY, &session, &json!({ "channel": "sign-pay" }))
+        .await;
+    assert_eq!(again.error(), (StatusCode::CONFLICT, "renewing".to_owned()));
+    // Not a mandate of a plan, nor someone else's.
+    assert_eq!(
+        mini.act("POST", &check, &session, &json!({ "mandate": 999 }))
+            .await
+            .error()
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // A bill being charged offers no payment.
+    let bill = super::autopay::issue(&f.state.db, alice, 960, 0).await;
+    let shown = mini
+        .with_bearer(
+            "GET",
+            &format!("/gono/v1/wechat/bills/{}", bill.number),
+            &session,
+        )
+        .await
+        .json();
+    assert_eq!(shown["collection"], "collecting");
+    assert_eq!(shown["methods"], json!([]));
+    assert_eq!(
+        mini.act(
+            "POST",
+            &format!("/gono/v1/wechat/bills/{}/pay", bill.number),
+            &session,
+            &json!({ "pay": "sign-pay:app" }),
+        )
+        .await
+        .error(),
+        (StatusCode::CONFLICT, "collecting".to_owned())
+    );
+
+    let cancelled = mini
+        .act(
+            "POST",
+            &format!("{AUTOPAY}/cancel"),
+            &session,
+            &json!({ "mandate": mandate }),
+        )
+        .await;
+    assert_eq!(cancelled.status, StatusCode::OK);
+    assert_eq!(cancelled.json()["autopay"], Value::Null);
+    assert_eq!(signer.cancelled(), std::slice::from_ref(&number));
+    let ended = mandates::get(&f.state.db, mandate).await.unwrap().unwrap();
+    assert_eq!(ended.end_reason, Some(EndReason::Account));
+}

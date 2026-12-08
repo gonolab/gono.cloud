@@ -76,7 +76,7 @@ pub(super) struct Signer {
 }
 
 impl Signer {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(SignerState {
                 signed: Vec::new(),
@@ -117,7 +117,7 @@ impl Signer {
         self.state.lock().unwrap().noticed.clone()
     }
 
-    fn charged(&self) -> Vec<String> {
+    pub(super) fn charged(&self) -> Vec<String> {
         self.state.lock().unwrap().charged.clone()
     }
 
@@ -143,6 +143,7 @@ impl Payment for Signer {
         Ok(Support {
             receipts: true,
             mandates: true,
+            bills: true,
         })
     }
 
@@ -370,7 +371,7 @@ async fn alice(f: &Fixture) -> i64 {
 }
 
 /// The mails sent once there are `count` (they are sent in the background).
-async fn mails(mailer: &MemoryMailer, count: usize) -> Vec<Sent> {
+pub(super) async fn mails(mailer: &MemoryMailer, count: usize) -> Vec<Sent> {
     for _ in 0..300 {
         let sent = mailer.sent();
         if sent.len() >= count {
@@ -395,6 +396,7 @@ async fn signed(f: &Fixture, plan: &str, price: i64) -> mandates::Mandate {
             channel: CHANNEL,
             method: None,
             trial: None,
+            pays: mandates::Pays::Plan,
         },
         now,
     )
