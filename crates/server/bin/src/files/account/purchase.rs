@@ -22,10 +22,14 @@
 //!   comes back.
 //! - **The product's own part.** The operator's `_purchase.md` of the product's pages
 //!   ([`crate::files::pages`]) is shown under the plans: the terms, the refund rules, links.
-//! - **Paying.** Payment channels come with their own changes; until one is configured the
-//!   page says that payment is not open and links to the redeem form. Inside WeChat's own
-//!   browser, which takes no payment the website can offer, the page asks the user to open it
-//!   in their browser instead.
+//! - **Paying** (`crate::payments`). Each plan, upgrade, add-on seats and codes to give has a
+//!   Buy button to the checkout page ([`super::checkout`]) while a channel of the sale charges
+//!   the page's currency with a method that fits the browser; a line generated from those
+//!   methods names the ways to pay, one-time payments only. A sale in several currencies that
+//!   channels charge offers a choice of currency (`?currency=`); the page shows the first by
+//!   default. Without a channel the page says that payment is not open and links to the redeem
+//!   form; inside WeChat's own browser, where no method fits, it asks the user to open it in
+//!   their browser instead.
 //! - **`/account/redeem`** leads to the redeem form at the top of `/account/products`, which
 //!   signs the visitor in first if need be.
 
@@ -49,7 +53,7 @@ use gono_server_core::{
 };
 use serde::Deserialize;
 
-use super::{AccountFrame, Tab, products};
+use super::{AccountFrame, Tab, checkout::Item, products};
 use crate::{
     app::AppState,
     client_ip::client_ip,
@@ -59,6 +63,7 @@ use crate::{
         visitor,
     },
     i18n::{Lang, Text, fill},
+    payments::{self, Engine},
     web::{self, Chrome, Nav, page},
 };
 
@@ -84,6 +89,31 @@ pub struct PlanRow {
     /// UTC time, which the page's script shows in the browser's time zone.
     pub until: String,
     pub until_iso: String,
+    /// The checkout page of the plan, while it can be paid.
+    pub buy: Option<String>,
+}
+
+/// A currency the page can show.
+#[derive(Debug, Clone)]
+pub struct CurrencyLink {
+    pub code: String,
+    pub href: String,
+    pub current: bool,
+}
+
+/// The forms that buy add-on seats and codes to give.
+#[derive(Debug, Clone)]
+pub struct BuyForms {
+    /// The checkout page.
+    pub action: String,
+    pub currency: String,
+    /// The coupon typed, for codes.
+    pub coupon: String,
+    /// Add-on seats can be bought: the most at once.
+    pub seats: Option<i64>,
+    /// The plans codes are sold of: ID and name.
+    pub plans: Vec<(String, String)>,
+    pub max_codes: i64,
 }
 
 /// The free trial the page offers.
@@ -108,6 +138,9 @@ pub struct PurchaseQuery {
     /// What failed: `trial-used`.
     #[serde(default)]
     failed: String,
+    /// The currency to show prices in.
+    #[serde(default)]
+    currency: String,
 }
 
 /// The launch offer's note, around its end: the end is a `<time>` that the page's script shows
@@ -147,6 +180,13 @@ struct PurchaseBody {
     seats: Option<String>,
     /// The page is open in WeChat's own browser.
     in_wechat: bool,
+    /// The ways to pay, while there are some: "One-time payment through WeChat Pay or
+    /// Alipay."
+    ways: Option<String>,
+    /// The currencies to choose from, when channels charge more than one.
+    currencies: Vec<CurrencyLink>,
+    /// The forms for seats and codes, while the page's currency can be paid.
+    forms: Option<BuyForms>,
     terms_url: Option<String>,
     /// Signed out: the sign-in page, which comes back here.
     sign_in: Option<String>,
@@ -187,6 +227,16 @@ pub(crate) struct OnSale<'a> {
 /// The sale of `product`, if the server sells it: `[products.<product>.sale]` of a
 /// licence-only product, on a server that issues licences.
 pub(crate) fn on_sale<'a>(state: &'a AppState, product: &str) -> Option<OnSale<'a>> {
+    on_sale_in(state, product, None)
+}
+
+/// [`on_sale`] with the prices in `wanted` if the sale sells in it, otherwise in the first
+/// currency a payment channel of the sale charges.
+pub(crate) fn on_sale_in<'a>(
+    state: &'a AppState,
+    product: &str,
+    wanted: Option<&str>,
+) -> Option<OnSale<'a>> {
     if !products::offered(state) {
         return None;
     }
@@ -195,8 +245,117 @@ pub(crate) fn on_sale<'a>(state: &'a AppState, product: &str) -> Option<OnSale<'
     Some(OnSale {
         product,
         sale,
-        currency: sale.currency()?,
+        currency: Engine::of(state).currency_for(sale, wanted)?,
     })
+}
+
+/// What the page offers to pay with in its currency: the ways-to-pay line, the currencies to
+/// choose from and whether Buy buttons are shown.
+struct Paying {
+    ways: Option<String>,
+    currencies: Vec<CurrencyLink>,
+}
+
+impl Paying {
+    async fn of(
+        state: &AppState,
+        headers: &HeaderMap,
+        on_sale: OnSale<'_>,
+        lang: Lang,
+        coupon: Option<&str>,
+    ) -> Self {
+        let engine = Engine::of(state);
+        let offers = engine
+            .offers(
+                on_sale.sale,
+                on_sale.currency,
+                payments::client_of(headers),
+                lang,
+            )
+            .await;
+        let mut labels: Vec<&str> = Vec::new();
+        for offer in &offers {
+            if !labels.contains(&offer.method.label.as_str()) {
+                labels.push(&offer.method.label);
+            }
+        }
+        let t = lang.t();
+        let ways = match labels.split_last() {
+            None => None,
+            Some((last, [])) => Some(fill(t.buy_ways, &[last])),
+            Some((last, rest)) => {
+                let comma = if lang == Lang::Zh { "、" } else { ", " };
+                Some(fill(
+                    t.buy_ways,
+                    &[&format!("{}{}{last}", rest.join(comma), t.buy_or)],
+                ))
+            }
+        };
+        let payable = engine.payable_currencies(on_sale.sale);
+        let currencies = if payable.len() > 1 {
+            payable
+                .iter()
+                .map(|code| {
+                    let mut href =
+                        format!("/account/purchase/{}?currency={code}", on_sale.product.slug);
+                    if let Some(coupon) = coupon {
+                        href.push_str(&format!("&coupon={}", encode_query(coupon)));
+                    }
+                    CurrencyLink {
+                        code: (*code).to_owned(),
+                        href,
+                        current: *code == on_sale.currency,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { ways, currencies }
+    }
+
+    fn open(&self) -> bool {
+        self.ways.is_some()
+    }
+}
+
+/// The checkout page of `quote`, with its coupon if it applies.
+fn buy_link(product: &str, quote: &Quote) -> String {
+    format!(
+        "/account/purchase/{product}/checkout?{}",
+        Item::query(
+            quote.kind,
+            &quote.plan,
+            1,
+            &quote.currency,
+            quote.coupon.as_deref().unwrap_or_default()
+        )
+    )
+}
+
+/// The forms for seats and codes.
+fn buy_forms(
+    t: &Text,
+    lang: Lang,
+    on_sale: OnSale<'_>,
+    plans: &[Quote],
+    seats: Option<i64>,
+    coupon: Option<&str>,
+) -> BuyForms {
+    BuyForms {
+        action: format!("/account/purchase/{}/checkout", on_sale.product.slug),
+        currency: on_sale.currency.to_owned(),
+        coupon: coupon.unwrap_or_default().to_owned(),
+        seats,
+        plans: plans
+            .iter()
+            .filter_map(|quote| {
+                let plan = on_sale.product.plan(&quote.plan)?;
+                Some((quote.plan.clone(), products::plan_name(t, lang, plan)))
+            })
+            .collect(),
+        max_codes: quotes::MAX_CODES,
+    }
 }
 
 /// Whether the request comes from WeChat's own browser (its in-app browser, the desktop
@@ -226,7 +385,8 @@ pub async fn page(
     Path(product): Path<String>,
     Query(query): Query<PurchaseQuery>,
 ) -> Response {
-    let Some(on_sale) = on_sale(&state, &product) else {
+    let wanted = (!query.currency.is_empty()).then_some(query.currency.as_str());
+    let Some(on_sale) = on_sale_in(&state, &product, wanted) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let now = db::unix_now();
@@ -336,6 +496,21 @@ pub async fn page(
             ),
             failed: (query.failed == "trial-used").then_some(t.err_trial_used),
         });
+    let paying = Paying::of(&state, &headers, on_sale, lang, coupon).await;
+    let most_seats = seats
+        .as_ref()
+        .map(|(_, _)| entitlements::MAX_SEATS - entitlement.as_ref().map_or(0, |e| e.seats));
+    let forms = paying.open().then(|| {
+        let quotes: Vec<Quote> = rows.iter().map(|(quote, _)| quote.clone()).collect();
+        buy_forms(
+            t,
+            lang,
+            on_sale,
+            &quotes,
+            most_seats.filter(|most| *most > 0),
+            coupon,
+        )
+    });
     let seats = seats.map(|(quote, _tier)| {
         let month = on_sale
             .sale
@@ -357,17 +532,28 @@ pub async fn page(
         note,
         plans: rows
             .iter()
-            .filter_map(|(quote, starts)| plan_row(t, lang, on_sale.product, quote, *starts, now))
+            .filter_map(|(quote, starts)| {
+                let mut row = plan_row(t, lang, on_sale.product, quote, *starts, now)?;
+                row.buy = paying.open().then(|| buy_link(&product, quote));
+                Some(row)
+            })
             .collect(),
         coupon: coupon.unwrap_or_default().to_owned(),
         coupon_note,
         upgrades: upgrades
             .iter()
-            .filter_map(|quote| upgrade_row(t, lang, on_sale.product, quote, now))
+            .filter_map(|quote| {
+                let mut row = upgrade_row(t, lang, on_sale.product, quote, now)?;
+                row.buy = paying.open().then(|| buy_link(&product, quote));
+                Some(row)
+            })
             .collect(),
         trial,
         seats,
         in_wechat: in_wechat(&headers),
+        ways: paying.ways,
+        currencies: paying.currencies,
+        forms,
         terms_url: on_sale.sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: None,
         part: pages::part(&state, &product, pages::PURCHASE_PART, lang).await,
@@ -474,6 +660,10 @@ async fn public_page(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let paying = Paying::of(state, headers, on_sale, lang, coupon).await;
+    let forms = paying
+        .open()
+        .then(|| buy_forms(t, lang, on_sale, &quotes, None, coupon));
     let body = PurchaseBody {
         title: fill(t.buy_title, &[on_sale.product.name(lang == Lang::Zh)]),
         current: None,
@@ -482,7 +672,11 @@ async fn public_page(
         note: None,
         plans: quotes
             .iter()
-            .filter_map(|quote| plan_row(t, lang, on_sale.product, quote, now, now))
+            .filter_map(|quote| {
+                let mut row = plan_row(t, lang, on_sale.product, quote, now, now)?;
+                row.buy = paying.open().then(|| buy_link(product, quote));
+                Some(row)
+            })
             .collect(),
         coupon: coupon.unwrap_or_default().to_owned(),
         coupon_note: coupon_note(t, coupon, refused, quotes.iter()),
@@ -490,6 +684,9 @@ async fn public_page(
         trial: None,
         seats: None,
         in_wechat: in_wechat(headers),
+        ways: paying.ways,
+        currencies: paying.currencies,
+        forms,
         terms_url: on_sale.sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: Some(format!("/login?next={}", encode_query(here))),
         part: pages::part(state, product, pages::PURCHASE_PART, lang).await,
@@ -568,6 +765,7 @@ fn upgrade_row(
             .then(|| fill(t.buy_credit, &[&money(quote.credit, &quote.currency)])),
         until,
         until_iso,
+        buy: None,
     })
 }
 
@@ -601,6 +799,7 @@ fn plan_row(
         credit: None,
         until,
         until_iso,
+        buy: None,
     })
 }
 

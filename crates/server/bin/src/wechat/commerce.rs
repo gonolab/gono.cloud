@@ -1,14 +1,18 @@
 //! What the mini program shows of buying (`docs/wechat-miniprogram.md`, "Buying"): prices,
-//! the free trial, orders, and what deleting the account ends. Paying goes through payment
-//! channels, which come with their own changes.
+//! the free trial, orders, paying them through a payment channel (`crate::payments`), and
+//! what deleting the account ends.
 //!
 //! | Request | What it does |
 //! |---|---|
-//! | `GET /gono/v1/wechat/products/<product>/prices?coupon=` | What the session's account pays now for each plan, each upgrade, an add-on seat; the trial; what became of the coupon. |
+//! | `GET /gono/v1/wechat/products/<product>/prices?coupon=&currency=` | What the session's account pays now for each plan, each upgrade, an add-on seat; the trial; what became of the coupon; the `methods` to pay with. |
 //! | `GET /gono/v1/wechat/products/<product>/quote?kind=&plan=&quantity=&coupon=` | One quote ([`gono_server_core::quotes`]): `409` with the refusal's code when it cannot be bought. |
 //! | `POST /gono/v1/wechat/products/<product>/trial` `{plan}` | Starts the free trial, once per account and product. |
 //! | `GET /gono/v1/wechat/orders` | The account's orders, newest first. |
+//! | `POST /gono/v1/wechat/products/<product>/orders` `{kind, plan, quantity, currency, coupon, pay}` | Places an order at its quote and starts paying it: the parameters of `wx.requestPayment`. |
 //! | `GET /gono/v1/wechat/orders/<id>` | One of them, with its refunds and the codes it bought to give. |
+//! | `POST /gono/v1/wechat/orders/<id>/pay` | Parameters of `wx.requestPayment` again, for a pending order. |
+//! | `POST /gono/v1/wechat/orders/<id>/check` | Asks the payment channel where a pending order stands (after `requestPayment` succeeded). |
+//! | `POST /gono/v1/wechat/orders/<id>/cancel` | Closes a pending order at its channel and here. |
 //! | `GET /gono/v1/wechat/account/deletion` | What deleting the account would end, and what stops it. |
 
 use std::net::SocketAddr;
@@ -23,18 +27,24 @@ use gono_server_core::{
     audit::Actor,
     codes, coupons, db,
     deletion::{self, Ending},
-    entitlements,
-    orders::{self, Order},
+    entitlements, identities,
+    orders::{self, Order, Status},
     quotes::{self, Ask, Kind, Quote},
     refunds, trials,
 };
+use gono_server_plugins::payment_types::{Action, Client};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
     database, error, json, licence_only_product, parse, product_summary, session_account, wechat_of,
 };
-use crate::{app::AppState, client_ip::client_ip};
+use crate::{
+    app::AppState,
+    client_ip::client_ip,
+    i18n::Lang,
+    payments::{Checkout, CheckoutError, Engine, Pay, Purchase},
+};
 
 /// The wire form of a quote.
 pub fn quote_json(quote: &Quote) -> Value {
@@ -76,6 +86,9 @@ pub fn order_json(order: &Order) -> Value {
         "coupon": order.coupon,
         "ends_at": order.ends_at,
         "status": order.status.as_str(),
+        "number": order.number,
+        "pay_method": order.pay_method,
+        "expires_at": order.expires_at,
         "created_at": order.created_at,
         "updated_at": order.updated_at,
     })
@@ -103,13 +116,18 @@ pub fn ending_json(ending: &Ending) -> Value {
 pub struct PricesQuery {
     #[serde(default)]
     coupon: String,
+    #[serde(default)]
+    currency: String,
 }
 
-/// `GET /gono/v1/wechat/products/<product>/prices?coupon=`: in the sale's first currency,
-/// `plans` (the quote of each plan sold), `upgrades` (of each plan of a higher tier the
-/// account can upgrade to), `seat` (one add-on seat, if the current tier sells them),
-/// `trial` (`{plan, days}` if the account had none), and `coupon_refused` (the refusal's
-/// code, when the coupon typed applies to no plan). `not_found` for a product not on sale.
+/// `GET /gono/v1/wechat/products/<product>/prices?coupon=&currency=`: in `currency` if the
+/// sale sells in it, otherwise the first a payment channel charges, `plans` (the quote of
+/// each plan sold), `upgrades` (of each plan of a higher tier the account can upgrade to),
+/// `seat` (one add-on seat, if the current tier sells them), `trial` (`{plan, days}` if the
+/// account had none), `coupon_refused` (the refusal's code, when the coupon typed applies to
+/// no plan), and `methods` (`{pay, channel, method, label}`, the methods of the sale's
+/// channels that the mini program pays with in the currency; empty: payment is not open).
+/// `not_found` for a product not on sale.
 pub async fn prices(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -126,10 +144,29 @@ pub async fn prices(
         Ok(account) => account,
         Err(response) => return *response,
     };
-    let Some(on_sale) = crate::files::account::purchase::on_sale(&state, &slug) else {
+    let wanted = Some(query.currency.as_str()).filter(|wanted| !wanted.is_empty());
+    let Some(on_sale) = crate::files::account::purchase::on_sale_in(&state, &slug, wanted) else {
         return error(StatusCode::NOT_FOUND, "not_found");
     };
     let coupon = Some(query.coupon.trim()).filter(|typed| !typed.is_empty());
+    let methods: Vec<Value> = Engine::of(&state)
+        .offers(
+            on_sale.sale,
+            on_sale.currency,
+            Client::MiniProgram,
+            Lang::Zh,
+        )
+        .await
+        .iter()
+        .map(|offer| {
+            json!({
+                "pay": offer.value(),
+                "channel": offer.channel,
+                "method": offer.method.id,
+                "label": offer.method.label,
+            })
+        })
+        .collect();
     let now = db::unix_now();
     let user_id = Some(account.user_id);
     let found = async {
@@ -186,6 +223,7 @@ pub async fn prices(
             }),
             "trial": trial,
             "coupon_refused": refused.map(coupons::Refusal::as_str),
+            "methods": methods,
         }))
     }
     .await;
@@ -399,6 +437,229 @@ pub async fn show_order(
         Ok(Some(body)) => json(StatusCode::OK, &body),
         Ok(None) => error(StatusCode::NOT_FOUND, "not_found"),
         Err(err) => database(&err, "read an order"),
+    }
+}
+
+/// The body of `create_order`.
+#[derive(Deserialize)]
+struct OrderRequest {
+    kind: String,
+    #[serde(default)]
+    plan: String,
+    #[serde(default)]
+    quantity: Option<i64>,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    coupon: Option<String>,
+    /// `<channel>:<method>` of `prices.methods`, or `free` for an order that costs nothing.
+    pay: String,
+}
+
+/// The parameters a channel returned for `wx.requestPayment`, as JSON.
+fn payment_json(action: &Action) -> Value {
+    match action {
+        Action::ClientCall(params) => serde_json::from_str(params).unwrap_or(Value::Null),
+        Action::Qr(_) | Action::Redirect(_) => Value::Null,
+    }
+}
+
+/// What a failed checkout answers.
+fn checkout_error(err: &CheckoutError) -> Response {
+    match err {
+        CheckoutError::Refused(refusal) => error(StatusCode::CONFLICT, refusal.as_str()),
+        CheckoutError::NotFree => error(StatusCode::CONFLICT, "not_free"),
+        CheckoutError::NoMethod => error(StatusCode::CONFLICT, "no_method"),
+        CheckoutError::Channel(message) => json(
+            StatusCode::CONFLICT,
+            &json!({ "error": "channel_refused", "message": message }),
+        ),
+        CheckoutError::Unavailable => error(StatusCode::SERVICE_UNAVAILABLE, "channel_unavailable"),
+    }
+}
+
+/// The openid of the session's WeChat identity, which pays.
+async fn openid(state: &AppState, identity_id: i64) -> Result<Option<String>, Box<Response>> {
+    identities::subject(&state.db, identity_id)
+        .await
+        .map_err(|err| Box::new(database(&err, "read the identity of a session")))
+}
+
+/// `POST /gono/v1/wechat/products/<product>/orders` `{kind, plan, quantity, currency,
+/// coupon, pay}`: places an order at its quote and starts paying it through `pay` (a method
+/// of `prices.methods`). `201 {order, payment}`: `payment` holds the parameters of
+/// `wx.requestPayment` (`timeStamp`, `nonceStr`, `package`, `signType`, `paySign`), or is
+/// `null` for an order that cost nothing and is paid already. `409` with a quote's refusal,
+/// `no_method`, `not_free` or `channel_refused` (with the channel's `message`); `503
+/// channel_unavailable`.
+pub async fn create_order(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let wechat = match wechat_of(&state) {
+        Ok(wechat) => wechat,
+        Err(response) => return *response,
+    };
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let account = match session_account(&state, &wechat, client, &headers).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+    let request: OrderRequest = match parse(body) {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    let Some(on_sale) = crate::files::account::purchase::on_sale(&state, &slug) else {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let Some(kind) = Kind::parse(&request.kind) else {
+        return error(StatusCode::BAD_REQUEST, "bad_kind");
+    };
+    let Some(pay) = Pay::parse(&request.pay) else {
+        return error(StatusCode::BAD_REQUEST, "bad_pay");
+    };
+    let openid = match openid(&state, account.identity_id).await {
+        Ok(openid) => openid,
+        Err(response) => return *response,
+    };
+    let purchase = Purchase {
+        user_id: account.user_id,
+        ask: Ask {
+            product: &slug,
+            kind,
+            plan: &request.plan,
+            quantity: request.quantity.unwrap_or(1),
+            currency: request.currency.as_deref().unwrap_or(on_sale.currency),
+            coupon: request
+                .coupon
+                .as_deref()
+                .map(str::trim)
+                .filter(|typed| !typed.is_empty()),
+        },
+        pay,
+        client: Client::MiniProgram,
+        ip: client,
+        openid: openid.as_deref(),
+        lang: Lang::Zh,
+    };
+    match Engine::of(&state).checkout(&purchase).await {
+        Ok(Ok(Checkout::Free(order))) => json(
+            StatusCode::CREATED,
+            &json!({ "order": order_json(&order), "payment": null }),
+        ),
+        Ok(Ok(Checkout::Pay { order, action })) => json(
+            StatusCode::CREATED,
+            &json!({ "order": order_json(&order), "payment": payment_json(&action) }),
+        ),
+        Ok(Err(err)) => checkout_error(&err),
+        Err(err) => database(&err, "place an order"),
+    }
+}
+
+/// The order `id` of the session's account, or the response that ends the request.
+async fn own_order(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    id: i64,
+) -> Result<(Order, std::net::IpAddr, i64), Box<Response>> {
+    let wechat = wechat_of(state)?;
+    let client = client_ip(peer.ip(), headers, &state.trusted_proxies);
+    let account = session_account(state, &wechat, client, headers).await?;
+    match orders::get(&state.db, id).await {
+        Ok(Some(order)) if order.user_id == account.user_id => {
+            Ok((order, client, account.identity_id))
+        }
+        Ok(_) => Err(Box::new(error(StatusCode::NOT_FOUND, "not_found"))),
+        Err(err) => Err(Box::new(database(&err, "read an order"))),
+    }
+}
+
+/// `POST /gono/v1/wechat/orders/<id>/pay`: `{order, payment}` with the parameters of
+/// `wx.requestPayment` again, for a pending order paid with a method of the mini program.
+/// `409 not_pending` for an order that is not waiting for its payment.
+pub async fn pay_order(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let (order, client, identity_id) = match own_order(&state, &headers, peer, id).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    if order.status != Status::Pending || order.expired(db::unix_now()) {
+        return error(StatusCode::CONFLICT, "not_pending");
+    }
+    let openid = match openid(&state, identity_id).await {
+        Ok(openid) => openid,
+        Err(response) => return *response,
+    };
+    match Engine::of(&state)
+        .resume(
+            &order,
+            Client::MiniProgram,
+            client,
+            openid.as_deref(),
+            Lang::Zh,
+        )
+        .await
+    {
+        Ok(Ok(action @ Action::ClientCall(_))) => json(
+            StatusCode::OK,
+            &json!({ "order": order_json(&order), "payment": payment_json(&action) }),
+        ),
+        Ok(Ok(_)) => error(StatusCode::CONFLICT, "no_method"),
+        Ok(Err(err)) => checkout_error(&err),
+        Err(err) => database(&err, "pay an order"),
+    }
+}
+
+/// `POST /gono/v1/wechat/orders/<id>/check`: asks the payment channel where a pending order
+/// stands and answers the order afterwards, `paid` once the channel has the payment.
+pub async fn check_order(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let (order, client, _) = match own_order(&state, &headers, peer, id).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    match Engine::of(&state).check(&order, Some(client)).await {
+        Ok(order) => json(StatusCode::OK, &order_json(&order)),
+        Err(err) => database(&err, "check an order"),
+    }
+}
+
+/// `POST /gono/v1/wechat/orders/<id>/cancel`: closes a pending order at its channel and here,
+/// answering the order afterwards; `409 not_closed` when the channel did not close it (it may
+/// have the payment: check again).
+pub async fn cancel_order(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let (order, client, _) = match own_order(&state, &headers, peer, id).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    if order.status != Status::Pending {
+        return json(StatusCode::OK, &order_json(&order));
+    }
+    match Engine::of(&state).close(&order, Some(client)).await {
+        Ok(true) => match orders::get(&state.db, id).await {
+            Ok(Some(order)) => json(StatusCode::OK, &order_json(&order)),
+            Ok(None) => error(StatusCode::NOT_FOUND, "not_found"),
+            Err(err) => database(&err, "read an order"),
+        },
+        Ok(false) => error(StatusCode::CONFLICT, "not_closed"),
+        Err(err) => database(&err, "cancel an order"),
     }
 }
 

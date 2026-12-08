@@ -93,10 +93,6 @@ pub struct AppState {
     /// Database connection pool.
     pub db: db::Pool,
     /// The plugins of payment channels and products (`crate::plugins`), current after reloads.
-    #[allow(
-        dead_code,
-        reason = "the engine's payment routes and product hooks will call them"
-    )]
     pub plugins: Arc<gono_server_plugins::Plugins>,
     /// Device authentication (app passwords) with the shared rate limiter.
     pub auth: Arc<Authenticator>,
@@ -311,6 +307,13 @@ pub fn router(state: AppState) -> Router {
         router = router.merge(admin::routes(admin.prefix()));
     }
     router = router.merge(wechat::routes(state.wechat.as_deref()));
+    // Notifications of payment channels: any method, bodies up to 64 KiB.
+    router = router.route(
+        crate::payments::NOTIFY_PATH,
+        any(crate::payments::notify).layer(axum::extract::DefaultBodyLimit::max(
+            crate::payments::MAX_NOTIFICATION_BYTES,
+        )),
+    );
     // The pages every browser UI shares; `/login` and `/logout` answer 404 without the file UI.
     router = router
         .route("/", get(site::root))

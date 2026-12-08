@@ -176,6 +176,26 @@ pub fn routes() -> Router<AppState> {
             get(account::orders::page),
         )
         .route(
+            &format!("{ACCOUNT}/purchase/{{product}}/checkout"),
+            get(account::checkout::page).post(account::checkout::pay),
+        )
+        .route(
+            &format!("{ACCOUNT}/orders/{{id}}/status"),
+            get(account::orders::status_json),
+        )
+        .route(
+            &format!("{ACCOUNT}/orders/{{id}}/check"),
+            post(account::orders::check),
+        )
+        .route(
+            &format!("{ACCOUNT}/orders/{{id}}/cancel"),
+            post(account::orders::cancel),
+        )
+        .route(
+            &format!("{ACCOUNT}/orders/{{id}}/pay"),
+            post(account::orders::pay),
+        )
+        .route(
             &format!("{ACCOUNT}/purchase/{{product}}/trial"),
             post(account::purchase::start_trial),
         )

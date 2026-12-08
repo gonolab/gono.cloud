@@ -3977,5 +3977,6 @@ mod commerce;
 mod email;
 mod oauth;
 mod pages;
+mod payments;
 mod purchase;
 mod wechat;

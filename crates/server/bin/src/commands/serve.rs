@@ -469,6 +469,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         licences,
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));
+    // Pending orders and refunds at the payment channels (`crate::payments`).
+    let payments_task = crate::payments::Watcher {
+        engine: crate::payments::Engine::of(&state),
+    }
+    .spawn();
     // The mini program's subscription messages, while a template is configured.
     let messages_task = state.wechat.as_ref().and_then(|wechat| {
         let api = wechat.message_api()?;
@@ -527,6 +532,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         task.abort();
     }
     janitor.abort();
+    payments_task.abort();
     plugins_task.abort();
     pool.close().await;
     tracing::info!("stopped");

@@ -3602,3 +3602,144 @@ async fn the_mini_program_quotes_starts_the_trial_and_shows_orders() {
         json!({ "kind": "records", "orders": 1, "years": 10 })
     );
 }
+
+#[tokio::test]
+async fn the_mini_program_places_orders_and_pays_them_through_a_channel() {
+    const PRICES: &str = "/gono/v1/wechat/products/example-app/prices";
+    const ORDERS: &str = "/gono/v1/wechat/products/example-app/orders";
+    let (mut f, api, _) = with_wechat(None).await;
+    super::offer_products(&mut f).await;
+    let fake = super::payments::sell_through_fake(&mut f);
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+
+    // The mini program's methods only.
+    let prices = mini.with_bearer("GET", PRICES, &session).await.json();
+    assert_eq!(
+        prices["methods"],
+        json!([{ "pay": "fake-pay:app", "channel": "fake-pay", "method": "app", "label": "Fake Pay" }])
+    );
+
+    // A web method is not the mini program's; nothing to pay needs `free`.
+    let order = |plan: &str, coupon: Option<&str>, pay: &str| json!({ "kind": "plan", "plan": plan, "currency": "CNY", "coupon": coupon, "pay": pay });
+    assert_eq!(
+        mini.act(
+            "POST",
+            ORDERS,
+            &session,
+            &order("year", None, "fake-pay:qr")
+        )
+        .await
+        .error(),
+        (StatusCode::CONFLICT, "no_method".to_owned())
+    );
+    assert_eq!(
+        mini.act("POST", ORDERS, &session, &order("year", None, "free"))
+            .await
+            .error(),
+        (StatusCode::CONFLICT, "not_free".to_owned())
+    );
+    assert_eq!(
+        mini.act("POST", ORDERS, &session, &order("year", None, "nonsense"))
+            .await
+            .error(),
+        (StatusCode::BAD_REQUEST, "bad_pay".to_owned())
+    );
+
+    // The parameters of `wx.requestPayment`, for the session's openid.
+    let placed = mini
+        .act(
+            "POST",
+            ORDERS,
+            &session,
+            &order("year", None, "fake-pay:app"),
+        )
+        .await;
+    assert_eq!(placed.status, StatusCode::CREATED, "{}", placed.json());
+    let body = placed.json();
+    let number = body["order"]["number"].as_str().unwrap().to_owned();
+    let id = body["order"]["id"].as_i64().unwrap();
+    assert_eq!(body["order"]["status"], "pending");
+    assert_eq!(body["order"]["amount"], 10_000);
+    assert_eq!(body["order"]["pay_method"], "app");
+    assert_eq!(
+        body["payment"],
+        json!({ "package": format!("prepay_id={number}"), "openid": ALICE_OPENID })
+    );
+    let again = mini
+        .act(
+            "POST",
+            &format!("/gono/v1/wechat/orders/{id}/pay"),
+            &session,
+            &json!({}),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()["payment"], body["payment"]);
+
+    // Checked: pending, then paid.
+    let check = format!("/gono/v1/wechat/orders/{id}/check");
+    let pending = mini.act("POST", &check, &session, &json!({})).await;
+    assert_eq!(pending.json()["status"], "pending");
+    fake.pay("tx-mini");
+    let paid = mini.act("POST", &check, &session, &json!({})).await;
+    assert_eq!(paid.json()["status"], "paid");
+    assert_eq!(
+        mini.act(
+            "POST",
+            &format!("/gono/v1/wechat/orders/{id}/pay"),
+            &session,
+            &json!({})
+        )
+        .await
+        .error(),
+        (StatusCode::CONFLICT, "not_pending".to_owned())
+    );
+
+    // Cancelled before paying; free with the coupon that covers it all.
+    let placed = mini
+        .act(
+            "POST",
+            ORDERS,
+            &session,
+            &order("month", None, "fake-pay:app"),
+        )
+        .await
+        .json();
+    let id = placed["order"]["id"].as_i64().unwrap();
+    let cancelled = mini
+        .act(
+            "POST",
+            &format!("/gono/v1/wechat/orders/{id}/cancel"),
+            &session,
+            &json!({}),
+        )
+        .await;
+    // The fake channel still reports the earlier payment for any order: not closed.
+    assert_eq!(
+        cancelled.error(),
+        (StatusCode::CONFLICT, "not_closed".to_owned())
+    );
+    fake.unpay();
+    let cancelled = mini
+        .act(
+            "POST",
+            &format!("/gono/v1/wechat/orders/{id}/cancel"),
+            &session,
+            &json!({}),
+        )
+        .await;
+    assert_eq!(cancelled.status, StatusCode::OK);
+    assert_eq!(cancelled.json()["status"], "closed");
+    let free = mini
+        .act(
+            "POST",
+            ORDERS,
+            &session,
+            &order("month", Some("gift"), "free"),
+        )
+        .await;
+    assert_eq!(free.status, StatusCode::CREATED, "{}", free.json());
+    assert_eq!(free.json()["order"]["status"], "paid");
+    assert_eq!(free.json()["payment"], Value::Null);
+}

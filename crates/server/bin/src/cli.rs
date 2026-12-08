@@ -720,8 +720,10 @@ pub enum OrdersCommand {
         id: i64,
     },
 
-    /// Record a refund of a paid order. It moves no money: give it back through the payment
-    /// channel or by hand.
+    /// Refund a paid order. An order paid through a payment channel (`[payments.*]`) is
+    /// refunded through it: the money goes back there, and the refund is recorded once the
+    /// channel confirms it (a running server asks the channel again until it does).
+    /// `--record-only` records a refund given back outside the channel, which moves no money.
     ///
     /// `--effect full` takes back what the order gave (its time, add-on seats, kept price,
     /// unredeemed codes; refunding an upgrade gives the lower tier's time back), `keep` leaves
@@ -741,6 +743,10 @@ pub enum OrdersCommand {
         /// Why, for the books (at most 255 bytes).
         #[arg(long, value_name = "TEXT")]
         reason: String,
+
+        /// Only record it: the money was given back outside the payment channel.
+        #[arg(long)]
+        record_only: bool,
     },
 }
 

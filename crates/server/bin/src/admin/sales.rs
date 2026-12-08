@@ -5,8 +5,11 @@
 //!   order's page (`<admin>/orders/<id>`) shows what it bought, its refunds and the codes it
 //!   bought to give, and records a refund ([`refund`], [`refunds::refund`]): an amount up to
 //!   what the payment has left (empty for a full refund: all of it), what becomes of what the
-//!   order gave (taken back, kept, or shortened in proportion) and why. Recording a refund
-//!   moves no money: the payment channel or the operator gives it back.
+//!   order gave (taken back, kept, or shortened in proportion) and why. An order paid through a
+//!   payment channel is refunded through it first (`crate::payments`): the refund is recorded
+//!   once the channel confirms it, and the page lists the refunds the channel has not
+//!   confirmed or refused. "Only record it" records a refund given back outside the channel;
+//!   recording one moves no money.
 //! - **Coupons** (`<admin>/coupons`): the configuration's coupons with their uses, the batches
 //!   made in bulk with theirs, disabling and enabling a batch, the codes of a batch
 //!   (`<admin>/coupons/<batch>`), and a form that makes a batch ([`create_coupons`]), as
@@ -29,7 +32,8 @@ use gono_server_core::{
     coupons::{self, Batch, NewBatch, Off, Terms},
     db,
     orders::{self, Order, Status},
-    refunds::{self, Effect, NewRefund, Refusal},
+    payment_refunds,
+    refunds::{self, Effect, Refusal},
     sales, users,
 };
 use serde::Deserialize;
@@ -44,6 +48,7 @@ use crate::{
     client_ip::client_ip,
     files::account::{orders as account_orders, purchase::money},
     i18n::{Text, fill},
+    payments::{Engine, RefundAsk, RefundDone, RefundError},
     web,
 };
 
@@ -209,8 +214,12 @@ pub(super) async fn order_page(
         Ok(session) => session,
         Err(halt) => return *halt,
     };
-    let notice = (done.done.as_deref() == Some("refunded"))
-        .then(|| session.chrome.t.a_notice_refunded.to_owned());
+    let t = session.chrome.t;
+    let notice = match done.done.as_deref() {
+        Some("refunded") => Some(t.a_notice_refunded.to_owned()),
+        Some("refund-asked") => Some(t.a_notice_refund_asked.to_owned()),
+        _ => None,
+    };
     render_order(&state, &admin, &session, id, notice, None, StatusCode::OK).await
 }
 
@@ -232,10 +241,18 @@ async fn render_order(
         let refunds = refunds::of_order(&state.db, id).await?;
         let (codes, codes_disabled) = codes::of_order(&state.db, id).await?;
         let accounts = accounts(state, admin, std::slice::from_ref(&order)).await?;
-        Ok::<_, gono_server_core::Error>(Some((order, refunds, codes, codes_disabled, accounts)))
+        let asked = payment_refunds::of_order(&state.db, id).await?;
+        Ok::<_, gono_server_core::Error>(Some((
+            order,
+            refunds,
+            codes,
+            codes_disabled,
+            accounts,
+            asked,
+        )))
     }
     .await;
-    let (order, refunds, codes, codes_disabled, accounts) = match found {
+    let (order, refunds, codes, codes_disabled, accounts, asked) = match found {
         Ok(Some(found)) => found,
         Ok(None) => {
             let page = web::Message::new(
@@ -312,6 +329,25 @@ async fn render_order(
             .collect(),
         codes_disabled,
         refundable: order.status == Status::Paid,
+        channel_refunds: asked
+            .iter()
+            .filter_map(|asked| {
+                let amount = money(asked.amount, &asked.currency);
+                let when = pages::time(asked.created_at);
+                match asked.status {
+                    payment_refunds::Status::Pending => {
+                        Some(fill(t.a_refund_pending, &[&asked.channel, &when, &amount]))
+                    }
+                    payment_refunds::Status::Failed => Some(fill(
+                        t.a_refund_failed,
+                        &[&amount, &when, asked.message.as_deref().unwrap_or_default()],
+                    )),
+                    payment_refunds::Status::Done => None,
+                }
+            })
+            .collect(),
+        through_channel: through_channel(&order)
+            .then(|| fill(t.a_refund_channel_note, &[&order.channel])),
         left: money(left, &order.currency),
         shrinkable: matches!(order.kind, orders::Kind::Plan | orders::Kind::Upgrade),
         action: admin.url(&format!("/orders/{}/refund", order.id)),
@@ -332,9 +368,23 @@ pub(super) struct RefundForm {
     effect: String,
     #[serde(default)]
     reason: String,
+    /// Only record it: given back outside the channel.
+    #[serde(default)]
+    record_only: String,
 }
 
-/// `POST <admin>/orders/<id>/refund`: records a refund of a paid order.
+/// Whether `order` was paid through a payment channel, which refunds give the money back
+/// through.
+fn through_channel(order: &Order) -> bool {
+    !order.is_free()
+        && order
+            .channel_ref
+            .as_deref()
+            .is_some_and(|reference| !reference.starts_with("free:"))
+}
+
+/// `POST <admin>/orders/<id>/refund`: refunds a paid order, through its payment channel
+/// unless only recorded.
 pub(super) async fn refund(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -370,57 +420,48 @@ pub(super) async fn refund(
         return wrong(t.a_err_refund_reason).await;
     }
     let amount = match form.amount.trim() {
-        "" => match left(&state, id).await {
-            Ok(Some(left)) => left,
-            Ok(None) => return wrong(t.a_no_such_order).await,
-            Err(err) => return internal_error(&session.chrome, &err),
-        },
-        "0" => 0,
+        "" => None,
+        "0" => Some(0),
         text => match sales::parse_price(text) {
-            Ok(amount) => amount,
+            Ok(amount) => Some(amount),
             Err(_) => return wrong(t.a_err_refund_amount).await,
         },
     };
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
-    let refused = match refunds::refund(
-        &state.db,
-        &state.products,
-        &NewRefund {
-            order_id: id,
-            amount,
-            effect,
-            reason,
-            actor: Actor::Admin,
-            channel_ref: None,
-            client_ip: Some(client),
-        },
-        db::unix_now(),
-    )
-    .await
-    {
-        Ok(Ok(recorded)) => {
+    let ask = RefundAsk {
+        order_id: id,
+        amount,
+        effect,
+        reason,
+        actor: Actor::Admin,
+        client_ip: Some(client),
+        record_only: !form.record_only.is_empty(),
+    };
+    let failed = match Engine::of(&state).refund(&ask).await {
+        Ok(Ok(RefundDone::Recorded(recorded))) => {
             tracing::info!(
                 by = %session.user.username,
                 order = id,
                 amount = recorded.amount,
                 effect = effect.as_str(),
-                "admin recorded a refund"
+                "admin refunded an order"
             );
             return see_other(&admin.url(&format!("/orders/{id}?done=refunded")));
         }
-        Ok(Err(refused)) => refused,
+        Ok(Ok(RefundDone::Pending(asked))) => {
+            tracing::info!(
+                by = %session.user.username,
+                order = id,
+                amount = asked.amount,
+                channel = asked.channel,
+                "admin asked the payment channel for a refund"
+            );
+            return see_other(&admin.url(&format!("/orders/{id}?done=refund-asked")));
+        }
+        Ok(Err(failed)) => failed,
         Err(err) => return internal_error(&session.chrome, &err),
     };
-    let error = match refused {
-        Refusal::NotFound => t.a_no_such_order.to_owned(),
-        Refusal::NotPaid => t.a_err_refund_not_paid.to_owned(),
-        Refusal::Amount => t.a_err_refund_amount.to_owned(),
-        Refusal::CannotShrink => t.a_err_refund_shrink.to_owned(),
-        Refusal::UpgradeFirst(upgrade) => {
-            fill(t.a_err_refund_upgrade_first, &[&upgrade.to_string()])
-        }
-        Refusal::TooLong => t.a_err_refund_reason.to_owned(),
-    };
+    let error = refund_error(t, &failed);
     render_order(
         &state,
         &admin,
@@ -433,17 +474,23 @@ pub(super) async fn refund(
     .await
 }
 
-/// What the payment of order `id` has left after its refunds.
-async fn left(state: &AppState, id: i64) -> gono_server_core::Result<Option<i64>> {
-    let Some(order) = orders::get(&state.db, id).await? else {
-        return Ok(None);
-    };
-    let refunded: i64 = refunds::of_order(&state.db, id)
-        .await?
-        .iter()
-        .map(|refund| refund.amount)
-        .sum();
-    Ok(Some(order.amount - refunded))
+/// Why a refund was not made, in words.
+fn refund_error(t: &Text, failed: &RefundError) -> String {
+    match failed {
+        RefundError::Refused(refused) => match refused {
+            Refusal::NotFound => t.a_no_such_order.to_owned(),
+            Refusal::NotPaid => t.a_err_refund_not_paid.to_owned(),
+            Refusal::Amount => t.a_err_refund_amount.to_owned(),
+            Refusal::CannotShrink => t.a_err_refund_shrink.to_owned(),
+            Refusal::UpgradeFirst(upgrade) => {
+                fill(t.a_err_refund_upgrade_first, &[&upgrade.to_string()])
+            }
+            Refusal::TooLong => t.a_err_refund_reason.to_owned(),
+        },
+        RefundError::NoChannel(channel) => fill(t.a_err_refund_no_channel, &[channel]),
+        RefundError::UnderWay => t.a_err_refund_under_way.to_owned(),
+        RefundError::Channel(message) => fill(t.a_err_refund_channel, &[message]),
+    }
 }
 
 /// One coupon of the configuration.

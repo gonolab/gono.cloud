@@ -2522,6 +2522,28 @@ async fn admins_list_orders_and_record_refunds() {
         );
     }
 
+    // Paid through a channel this server does not run: only recorded, when the box says so.
+    let page = browser.get(&path(&format!("/orders/{upgrade}"))).await;
+    assert!(page.body.contains("name=\"record_only\""), "{}", page.body);
+    let no_channel = browser
+        .post(
+            &path(&format!("/orders/{upgrade}/refund")),
+            &[
+                ("csrf", &csrf),
+                ("effect", "full"),
+                ("reason", "changed their mind"),
+            ],
+        )
+        .await;
+    assert!(no_channel.status.is_client_error(), "{}", no_channel.status);
+    assert!(
+        no_channel
+            .body
+            .contains("The order was paid through example-pay, which this server does not run now"),
+        "{}",
+        no_channel.body
+    );
+
     // Refunding the upgrade in full gives the basic month back.
     let up = browser
         .post(
@@ -2530,6 +2552,7 @@ async fn admins_list_orders_and_record_refunds() {
                 ("csrf", &csrf),
                 ("effect", "full"),
                 ("reason", "changed their mind"),
+                ("record_only", "1"),
             ],
         )
         .await;
@@ -2569,6 +2592,7 @@ async fn admins_list_orders_and_record_refunds() {
                 ("effect", "keep"),
                 ("amount", "2.50"),
                 ("reason", "goodwill"),
+                ("record_only", "1"),
             ],
         )
         .await;

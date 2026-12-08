@@ -1,14 +1,16 @@
 //! `gono-cloud orders ...`: orders of products on sale and their refunds
-//! ([`gono_server_core::orders`], [`gono_server_core::refunds`]).
+//! ([`gono_server_core::orders`], [`gono_server_core::refunds`]). Refunds go through the
+//! payment channel of the order ([`crate::payments`]), whose plugin this command loads.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use anyhow::bail;
 use gono_server_core::{
+    Config,
     audit::Actor,
     db,
     orders::{self, Order, Status},
-    refunds::{self, Effect, NewRefund, Refusal},
+    refunds::{self, Effect, Refusal},
     sales, users,
 };
 
@@ -16,7 +18,10 @@ use super::{
     open_database,
     output::{format_optional_time, format_time, print_table},
 };
-use crate::cli::OrdersCommand;
+use crate::{
+    cli::OrdersCommand,
+    payments::{Engine, RefundAsk, RefundDone, RefundError},
+};
 
 /// Runs one `orders` subcommand.
 pub async fn run(config_path: &Path, command: OrdersCommand) -> anyhow::Result<()> {
@@ -107,67 +112,88 @@ pub async fn run(config_path: &Path, command: OrdersCommand) -> anyhow::Result<(
                 amount: given,
                 effect,
                 reason,
+                record_only,
             } => {
                 let Some(effect) = Effect::parse(&effect) else {
                     bail!("--effect is full, keep or shrink");
                 };
-                let Some(order) = orders::get(&pool, id).await? else {
-                    bail!("there is no order {id}");
-                };
                 let money = match given.as_deref() {
-                    None => {
-                        let refunded: i64 = refunds::of_order(&pool, id)
-                            .await?
-                            .iter()
-                            .map(|refund| refund.amount)
-                            .sum();
-                        order.amount - refunded
-                    }
-                    Some("0") => 0,
-                    Some(text) => {
-                        sales::parse_price(text).map_err(|err| anyhow::anyhow!("--amount {err}"))?
-                    }
+                    None => None,
+                    Some("0") => Some(0),
+                    Some(text) => Some(
+                        sales::parse_price(text)
+                            .map_err(|err| anyhow::anyhow!("--amount {err}"))?,
+                    ),
                 };
-                let refund = refunds::refund(
-                    &pool,
-                    &config.products,
-                    &NewRefund {
-                        order_id: id,
-                        amount: money,
-                        effect,
-                        reason: &reason,
-                        actor: Actor::Cli,
-                        channel_ref: None,
-                        client_ip: None,
-                    },
-                    db::unix_now(),
-                )
-                .await?;
-                match refund {
-                    Ok(refund) => {
+                let engine = engine(&config, &pool, record_only).await?;
+                let ask = RefundAsk {
+                    order_id: id,
+                    amount: money,
+                    effect,
+                    reason: &reason,
+                    actor: Actor::Cli,
+                    client_ip: None,
+                    record_only,
+                };
+                match engine.refund(&ask).await? {
+                    Ok(RefundDone::Recorded(refund)) => {
+                        let through = refund
+                            .channel_ref
+                            .as_deref()
+                            .map_or(String::new(), |reference| {
+                                format!(" through the payment channel ({reference})")
+                            });
                         println!(
-                            "Recorded a refund of {} for order {id} ({}); it took back {} \
-                             seconds. Give the money back through the payment channel or by \
-                             hand.",
+                            "Refunded {} of order {id}{through} ({}); it took back {} seconds.",
                             amount(refund.amount, &refund.currency),
                             effect.as_str(),
                             refund.secs
                         );
+                        if refund.channel_ref.is_none() {
+                            println!(
+                                "Recorded only: give the money back through the payment \
+                                 channel or by hand."
+                            );
+                        }
                         Ok(())
                     }
-                    Err(Refusal::NotFound) => bail!("there is no order {id}"),
-                    Err(Refusal::NotPaid) => bail!("order {id} is not paid"),
-                    Err(Refusal::Amount) => bail!(
-                        "the amount must be more than 0 and at most what the payment has left; \
-                         only a full refund may be 0"
+                    Ok(RefundDone::Pending(asked)) => {
+                        println!(
+                            "Asked the payment channel {} for a refund of {} of order {id} \
+                             (refund {}). It is recorded once the channel confirms it; a running \
+                             server asks the channel until it does.",
+                            asked.channel,
+                            amount(asked.amount, &asked.currency),
+                            asked.number
+                        );
+                        Ok(())
+                    }
+                    Err(RefundError::Refused(refused)) => match refused {
+                        Refusal::NotFound => bail!("there is no order {id}"),
+                        Refusal::NotPaid => bail!("order {id} is not paid"),
+                        Refusal::Amount => bail!(
+                            "the amount must be more than 0 and at most what the payment has \
+                             left; only a full refund may be 0"
+                        ),
+                        Refusal::CannotShrink => {
+                            bail!("add-on seats and codes are refunded in full or kept, not shrunk")
+                        }
+                        Refusal::UpgradeFirst(upgrade) => {
+                            bail!("order {upgrade} upgraded this order's time: refund it first")
+                        }
+                        Refusal::TooLong => bail!("the reason is longer than 255 bytes"),
+                    },
+                    Err(RefundError::NoChannel(channel)) => bail!(
+                        "order {id} was paid through {channel}, which is not configured: give the \
+                         money back there and run this again with --record-only"
                     ),
-                    Err(Refusal::CannotShrink) => {
-                        bail!("add-on seats and codes are refunded in full or kept, not shrunk")
+                    Err(RefundError::UnderWay) => bail!(
+                        "a refund of order {id} is under way at the payment channel: wait until it \
+                         is confirmed"
+                    ),
+                    Err(RefundError::Channel(message)) => {
+                        bail!("the payment channel refused the refund: {message}")
                     }
-                    Err(Refusal::UpgradeFirst(upgrade)) => {
-                        bail!("order {upgrade} upgraded this order's time: refund it first")
-                    }
-                    Err(Refusal::TooLong) => bail!("the reason is longer than 255 bytes"),
                 }
             }
         }
@@ -175,6 +201,22 @@ pub async fn run(config_path: &Path, command: OrdersCommand) -> anyhow::Result<(
     .await;
     pool.close().await;
     result
+}
+
+/// The payment engine of `config`, with its plugins loaded unless only recording.
+async fn engine(config: &Config, pool: &db::Pool, record_only: bool) -> anyhow::Result<Engine> {
+    let set = if record_only || config.payments.is_empty() {
+        gono_server_plugins::Set::default()
+    } else {
+        let host = crate::plugins::host(pool)?;
+        crate::plugins::load(&host, config).await?
+    };
+    Ok(Engine {
+        db: pool.clone(),
+        products: Arc::new(config.products.clone()),
+        plugins: Arc::new(gono_server_plugins::Plugins::new(set)),
+        base_url: Arc::new(config.server.base_url.clone()),
+    })
 }
 
 /// "example-app year", "example-app 2 seats", "example-app 5 codes of year".

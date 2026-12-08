@@ -563,7 +563,43 @@
     window.setTimeout(poll, 2000);
   }
 
+  // The page of an order waiting for its payment: polls its status and reloads once the
+  // payment channel confirmed the payment (or the order closed).
+  function setupOrderStatus() {
+    const panel = document.querySelector("[data-order-status]");
+    if (!panel) return;
+    const url = panel.getAttribute("data-order-status");
+    const shown = panel.getAttribute("data-order-shown");
+    let polls = 0;
+    const poll = async () => {
+      polls += 1;
+      try {
+        const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+        if (response.ok) {
+          const body = await response.json();
+          if (body.status !== shown) {
+            window.location.replace(window.location.pathname);
+            return;
+          }
+        }
+      } catch (_) {
+        // The next poll tries again.
+      }
+      // Every 3 s for 10 minutes, then every 15 s.
+      window.setTimeout(poll, polls < 200 ? 3000 : 15000);
+    };
+    window.setTimeout(poll, 3000);
+  }
+
+  // The page that sends the buyer on to the payment channel's page.
+  function setupPayRedirect() {
+    const link = document.querySelector("a[data-pay-go]");
+    if (link) window.location.replace(link.href);
+  }
+
   function start() {
+    setupPayRedirect();
+    setupOrderStatus();
     setupWeChatSignIn();
     setupTheme();
     setupTimes();

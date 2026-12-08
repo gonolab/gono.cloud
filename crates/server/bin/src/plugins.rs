@@ -3,8 +3,7 @@
 //! SIGHUP. A reload re-reads the `[payments.*]` tables of the configuration file and replaces
 //! every plugin at once, or none: when one of them does not load, the old ones stay.
 //!
-//! Nothing calls the plugins yet; the engine's payment routes and product hooks will, through
-//! `AppState::plugins`.
+//! The payment engine (`crate::payments`) calls them through `AppState::plugins`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -1,0 +1,50 @@
+{%- extends "account/frame.html" -%}
+{%- block title %}{{ title }}{% endblock -%}
+{%- block content %}
+<div class="stack">
+  <section class="panel" aria-labelledby="checkout-title">
+    <div class="panel-head"><div><h2 id="checkout-title">{{ title }}</h2></div><a class="btn sm ghost" href="{{ back }}">{{ chrome.t.pay_back }}</a></div>
+    <div class="panel-body">
+      {%- if let Some(error) = error %}
+      <div class="flash bad" role="alert">{{ error }}</div>
+      {%- endif %}
+      {%- if !facts.is_empty() %}
+      <dl class="facts">
+      {%- for (label, value) in facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+      {%- endif %}
+      {%- if let Some(closed) = closed %}
+      <div class="flash warn" role="status">{{ closed }}</div>
+      <p class="actions"><a class="btn" href="/account/redeem">{{ chrome.t.buy_redeem }}</a></p>
+      {%- endif %}
+    </div>
+    {%- if payable %}
+    <form class="panel-body sep" method="post" action="{{ action }}">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      {%- for (name, value) in hidden %}
+      <input type="hidden" name="{{ name }}" value="{{ value }}">
+      {%- endfor %}
+      <ul class="small disclosures">
+      {%- for line in disclosures %}
+        <li>{{ line }}</li>
+      {%- endfor %}
+      </ul>
+      {%- if free %}
+      <input type="hidden" name="pay" value="free">
+      {%- else %}
+      <fieldset>
+        <legend>{{ chrome.t.pay_method }}</legend>
+        {%- for choice in choices %}
+        <label class="check"><input type="radio" name="pay" value="{{ choice.value }}"{% if choice.checked %} checked{% endif %} required><span>{{ choice.label }}</span></label>
+        {%- endfor %}
+      </fieldset>
+      {%- endif %}
+      {%- if let Some(terms) = terms_url %}
+      <label class="check"><input type="checkbox" name="agree" value="1" required><span>{{ chrome.t.pay_agree_before }}<a href="{{ terms }}" rel="noopener noreferrer" target="_blank">{{ chrome.t.buy_terms }}</a>{{ chrome.t.pay_agree_after }}</span></label>
+      {%- endif %}
+      <p class="actions">{% if free %}<button class="btn primary" type="submit">{{ chrome.t.pay_free_button }}</button>{% else %}<button class="btn primary" type="submit">{{ pay_label }}</button>{% endif %}</p>
+    </form>
+    {%- endif %}
+  </section>
+</div>
+{%- endblock %}

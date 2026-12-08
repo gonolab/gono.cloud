@@ -620,6 +620,8 @@ input[type=file] { max-inline-size: 100%; font: inherit; font-size: 14px; }
 fieldset { min-inline-size: 0; margin: 0 0 16px; padding: 0; border: 0; }
 legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 500; }
 .choices { display: grid; gap: 8px; }
+.disclosures { margin: 0 0 16px; padding-inline-start: 18px; }
+.disclosures li + li { margin-top: 4px; }
 .choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-input); cursor: pointer; }
 .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .choice input { margin: 4px 0 0; }
