@@ -3771,7 +3771,7 @@ async fn the_mini_program_shows_credits_usage_and_bills_and_pays_a_bill() {
         (StatusCode::NOT_FOUND, "not_found".to_owned())
     );
 
-    super::billing::metered(&mut f);
+    super::billing::metered(&mut f).await;
     let mini = Mini::new(&f);
     let alice = alice(&f).await.id;
     let body = mini

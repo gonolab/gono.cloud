@@ -1,13 +1,15 @@
 //! Metered usage, prepaid credits and postpaid bills against a real database (SQLite, or MySQL
 //! with `GONO_TEST_MYSQL_URL`): counting and charging, included amounts, the fraction carried,
-//! the free tier, top-ups and their refunds, bills from open to paid, and deleting an account.
+//! the services funded usage grants and the free tier, top-ups and their refunds, bills from
+//! open to paid, and deleting an account.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use gono_server_core::{
     Username,
     audit::Actor,
     bills::{self, State},
+    config::QuotaConfig,
     credits::{self, EntryKind, Limit},
     db::{self, Pool},
     deletion::{self, Blocker, Ending},
@@ -16,9 +18,10 @@ use gono_server_core::{
     metering::{self, Count, Counters, Meter},
     orders::{self, Fulfilment, Kind, NewOrder, Order},
     products::Products,
+    quota::{self, Quotas, Reason},
     quotes::{self, Ask, Refusal},
     refunds::{self, Effect, NewRefund},
-    services::Services,
+    services::{Service, Services},
     users::{self, NewUser},
 };
 
@@ -34,6 +37,7 @@ static PRODUCTS: LazyLock<Products> = LazyLock::new(|| {
 [products.metered]
 name = "Metered"
 class = "licence-only"
+services = ["files", "webdav", "s3", "relay"]
 
 [products.metered.plans.month]
 months = 1
@@ -80,10 +84,17 @@ prices.CNY = "0.01"
 async fn fixture() -> (tempfile::TempDir, Pool) {
     let dir = tempfile::tempdir().unwrap();
     let pool = db::testing::database(dir.path()).await;
+    metering::keep_services(&pool, &PRODUCTS).await.unwrap();
     (dir, pool)
 }
 
+/// A new account with every switch on.
 async fn user(pool: &Pool, name: &str) -> i64 {
+    user_with(pool, name, Services::ALL).await
+}
+
+/// A new account with the switches `services`.
+async fn user_with(pool: &Pool, name: &str, services: Services) -> i64 {
     let username = Username::new(name).unwrap();
     users::create(
         pool,
@@ -92,13 +103,21 @@ async fn user(pool: &Pool, name: &str) -> i64 {
             display_name: name,
             password_hash: "x",
             is_admin: false,
-            services: Services::ALL,
+            services,
         },
         |_| Ok(()),
     )
     .await
     .unwrap()
 }
+
+/// The services account `user_id` may use now.
+async fn services(pool: &Pool, user_id: i64) -> Services {
+    users::by_id(pool, user_id).await.unwrap().unwrap().services
+}
+
+/// Direct connections alone: the free tier of metered usage.
+const FREE_TIER: Services = Services::NONE.with(Service::Direct, true);
 
 /// Buys `plan` for `user_id` in `currency` at `at`, paid at once.
 async fn buy(pool: &Pool, user_id: i64, plan: &str, currency: &str, at: i64) -> Order {
@@ -382,13 +401,24 @@ async fn subscriptions_include_usage_each_month_and_fractions_carry() {
 }
 
 #[tokio::test]
-async fn spent_credits_limit_the_metered_services_until_a_top_up() {
+async fn credits_grant_the_metered_services_until_they_are_spent() {
     let (_dir, pool) = fixture().await;
-    let carol = user(&pool, "carol").await;
+    let carol = user_with(&pool, "carol", Services::NONE).await;
     events::set_listeners(&pool, &[PRODUCT.to_owned()], NOW)
         .await
         .unwrap();
+    // No switch, no credits: no service.
+    assert_eq!(services(&pool, carol).await, Services::NONE);
+    assert_eq!(
+        devices::account_access(&pool, carol, false)
+            .await
+            .unwrap()
+            .refusal,
+        Some(devices::RemoteAccessRefusal::ServiceOff)
+    );
+    // Credits grant the metered product's services, the relay at the full rate included.
     let order = buy(&pool, carol, "credits-50", "CNY", NOW).await;
+    assert_eq!(services(&pool, carol).await, Services::ALL);
     assert!(
         devices::account_access(&pool, carol, false)
             .await
@@ -431,15 +461,14 @@ async fn spent_credits_limit_the_metered_services_until_a_top_up() {
     assert_eq!(charged.limited, [carol]);
     assert_eq!(balance(&pool, carol).await, -100);
     assert_eq!(limit(&pool, carol).await, Some(Limit::Credits));
-    assert!(
-        !devices::account_access(&pool, carol, false)
-            .await
-            .unwrap()
-            .full_relay
-    );
+    // The free tier: direct connections with the relay at the limited rate, no file service.
+    assert_eq!(services(&pool, carol).await, FREE_TIER);
+    let access = devices::account_access(&pool, carol, false).await.unwrap();
+    assert_eq!(access.refusal, None);
+    assert!(!access.full_relay);
     let due = credits::due_notices(&pool, 10).await.unwrap();
     assert_eq!(due[0].notice, credits::Notice::Limited(Limit::Credits));
-    // Storage is not sampled while limited: its files are closed.
+    // Storage is not sampled while limited: its files are closed, with the quota's grace.
     sqlx::query("INSERT INTO storage_usage (user_id, file_bytes) VALUES (?, ?)")
         .bind(carol)
         .bind(GB as i64)
@@ -451,6 +480,38 @@ async fn spent_credits_limit_the_metered_services_until_a_top_up() {
             .await
             .unwrap(),
         0
+    );
+    let quotas = Quotas::new(
+        pool.clone(),
+        Arc::new(PRODUCTS.clone()),
+        QuotaConfig {
+            default: None,
+            grace_days: 30,
+        },
+    );
+    let reviewed = quota::review(&quotas, NOW + 2 * HOUR, 10).await.unwrap();
+    assert_eq!(reviewed.started, 1);
+    assert_eq!(reviewed.notices[0].grace.reason, Reason::Unfunded);
+    // An admin's switch wins over the free tier, and keeps the files open.
+    let name = Username::new("carol").unwrap();
+    let files = Services::NONE.with(Service::Files, true);
+    users::set_services(&pool, &name, files).await.unwrap();
+    assert_eq!(
+        services(&pool, carol).await,
+        files.with(Service::Direct, true)
+    );
+    assert!(
+        credits::unfunded_among(&pool, &[carol])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    users::set_services(&pool, &name, Services::NONE)
+        .await
+        .unwrap();
+    assert_eq!(
+        credits::unfunded_among(&pool, &[carol]).await.unwrap(),
+        [carol]
     );
 
     // Refunding the top-up in full takes its credits back.
@@ -477,12 +538,16 @@ async fn spent_credits_limit_the_metered_services_until_a_top_up() {
     buy(&pool, carol, "credits-100", "CNY", NOW + 4 * HOUR).await;
     assert_eq!(balance(&pool, carol).await, 4900);
     assert_eq!(limit(&pool, carol).await, None);
+    assert_eq!(services(&pool, carol).await, Services::ALL);
     assert!(
         devices::account_access(&pool, carol, false)
             .await
             .unwrap()
             .full_relay
     );
+    // The files are open again: the grace period ends.
+    let reviewed = quota::review(&quotas, NOW + 4 * HOUR, 10).await.unwrap();
+    assert_eq!(reviewed.cleared, 1);
     // Admins adjust, audited; a shrinking refund takes credits back in proportion.
     let entry = credits::adjust(
         &pool,
@@ -507,7 +572,7 @@ async fn spent_credits_limit_the_metered_services_until_a_top_up() {
 #[tokio::test]
 async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     let (_dir, pool) = fixture().await;
-    let dave = user(&pool, "dave").await;
+    let dave = user_with(&pool, "dave", Services::NONE).await;
     let products = &*PRODUCTS;
     assert_eq!(
         credits::set_postpaid(&pool, dave, true, Some(1000), Actor::Admin.into(), NOW)
@@ -519,10 +584,14 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
         .await
         .unwrap()
         .unwrap();
+    // A billing account without credits has the free tier only.
+    assert_eq!(services(&pool, dave).await, FREE_TIER);
     credits::set_postpaid(&pool, dave, true, Some(1000), Actor::Admin.into(), NOW)
         .await
         .unwrap()
         .unwrap();
+    // Paying afterwards grants the metered services.
+    assert_eq!(services(&pool, dave).await, Services::ALL);
     let hour = metering::hour_of(NOW);
     // ¥8 of relaying: on the month's bill, not the credits.
     count(&pool, "a", hour, dave, Meter::RelayBytes, 10 * GB).await;
@@ -542,6 +611,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     let bill = bills::get(&pool, bill.id).await.unwrap().unwrap();
     assert_eq!((bill.amount, bill.forgiven), (1000, 200));
     assert_eq!(limit(&pool, dave).await, Some(Limit::Cap));
+    assert_eq!(services(&pool, dave).await, FREE_TIER);
     // Raising the cap lifts it.
     credits::set_postpaid(
         &pool,
@@ -555,6 +625,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     .unwrap()
     .unwrap();
     assert_eq!(limit(&pool, dave).await, None);
+    assert_eq!(services(&pool, dave).await, Services::ALL);
     let lines = bills::lines(&pool, bill.id).await.unwrap();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].amount, 1200);
@@ -608,6 +679,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
         .unwrap();
     assert_eq!(overdue.len(), 1);
     assert_eq!(limit(&pool, dave).await, Some(Limit::Overdue));
+    assert_eq!(services(&pool, dave).await, FREE_TIER);
     assert_eq!(
         bills::due_notices(&pool, overdue_at, 10).await.unwrap()[0].1,
         bills::Notice::Overdue
@@ -638,6 +710,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     assert_eq!(paid.state, State::Paid);
     assert_eq!(paid.order_id, Some(order.id));
     assert_eq!(limit(&pool, dave).await, None);
+    assert_eq!(services(&pool, dave).await, Services::ALL);
     assert!(
         bills::order(
             &pool,
@@ -672,6 +745,17 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     let reopened = bills::get(&pool, bill.id).await.unwrap().unwrap();
     assert_eq!(reopened.state, State::Overdue);
     assert_eq!(limit(&pool, dave).await, Some(Limit::Overdue));
+    // An admin's switch keeps a service whatever is owed.
+    let name = Username::new("dave").unwrap();
+    users::set_services(&pool, &name, Services::NONE.with(Service::Relay, true))
+        .await
+        .unwrap();
+    assert!(
+        devices::account_access(&pool, dave, false)
+            .await
+            .unwrap()
+            .full_relay
+    );
     // The currency stays while a bill is owed.
     assert_eq!(
         credits::set_currency(&pool, dave, "USD", Actor::Admin.into(), overdue_at)

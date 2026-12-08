@@ -1,6 +1,6 @@
 //! Metered usage on the account page (`/account/billing`): credits bought on the purchase page,
-//! usage charged to them, the ledger, and a postpaid bill paid on its page through a payment
-//! channel.
+//! the services they grant, usage charged to them, the ledger, and a postpaid bill paid on its
+//! page through a payment channel.
 
 use std::sync::Arc;
 
@@ -12,14 +12,19 @@ use gono_server_core::{
     metering::{self, Count, HOUR, Meter},
     orders::{self, Status},
     products::Products,
+    services::Services,
+    users,
 };
 use gono_server_plugins::{Payment, Plugins, Set};
 
-use super::{Browser, Fixture, commerce::REGISTRY, fixture, offer_products, payments::Fake};
+use super::{
+    Browser, Fixture, Username, commerce::REGISTRY, fixture, offer_products, payments::Fake,
+};
 
 const GB: u64 = 1_000_000_000;
 
-/// [`REGISTRY`] with meters, a credits plan and the channel `fake-pay`.
+/// [`REGISTRY`] with meters that grant the web files, a credits plan and the channel
+/// `fake-pay`.
 pub(super) fn registry() -> String {
     format!(
         "{}
@@ -41,16 +46,21 @@ prices.CNY = \"0.80\"
 unit = 10000
 prices.CNY = \"0.01\"
 ",
-        REGISTRY.replace(
-            "[products.example-app.sale.prices.CNY]\n",
-            "[products.example-app.sale.prices.CNY]\ncredits-50 = \"50\"\n",
-        )
+        REGISTRY
+            .replace(
+                "[products.example-app.sale.prices.CNY]\n",
+                "[products.example-app.sale.prices.CNY]\ncredits-50 = \"50\"\n",
+            )
+            .replace("seats = 2\n", "seats = 2\nservices = [\"files\"]\n")
     )
 }
 
 /// The products of [`registry`], sold through a fake channel.
-pub(super) fn metered(f: &mut Fixture) -> Arc<Fake> {
+pub(super) async fn metered(f: &mut Fixture) -> Arc<Fake> {
     f.state.products = Arc::new(Products::from_toml(&registry()).unwrap());
+    metering::keep_services(&f.state.db, &f.state.products)
+        .await
+        .unwrap();
     let fake = Fake::new();
     let mut set = Set::default();
     set.payments
@@ -101,9 +111,18 @@ async fn the_billing_tab_sells_credits_and_charges_usage_to_them() {
         StatusCode::NOT_FOUND
     );
 
-    let fake = metered(&mut f);
+    let fake = metered(&mut f).await;
+    // Without a switch, the web files wait for credits.
+    let name = Username::new("alice").unwrap();
+    users::set_services(&f.state.db, &name, Services::NONE)
+        .await
+        .unwrap();
     let mut browser = Browser::new(&f.state);
     let csrf = browser.sign_in().await;
+    assert_eq!(
+        browser.get("/apps/files/").await.status,
+        StatusCode::FORBIDDEN
+    );
     let overview = browser.get("/account/").await.text();
     assert!(overview.contains("href=\"/account/billing\""), "{overview}");
     let page = browser.get("/account/billing").await;
@@ -161,6 +180,8 @@ async fn the_billing_tab_sells_credits_and_charges_usage_to_them() {
         .post(&format!("{order_page}/check"), &[("csrf", &csrf)])
         .await;
     assert_eq!(paid.location(), format!("{order_page}?done=paid"));
+    // The credits grant the web files.
+    assert_eq!(browser.get("/apps/files/").await.status, StatusCode::OK);
 
     // Usage before now is charged to them.
     let alice = super::commerce::alice_id(&f).await;
@@ -197,13 +218,17 @@ async fn the_billing_tab_sells_credits_and_charges_usage_to_them() {
         text.contains("Your credits are spent: metered services are at their free tier"),
         "{text}"
     );
+    assert_eq!(
+        browser.get("/apps/files/").await.status,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]
 async fn a_postpaid_bill_is_paid_on_its_page() {
     let mut f = fixture().await;
     offer_products(&mut f).await;
-    let fake = metered(&mut f);
+    let fake = metered(&mut f).await;
     let alice = super::commerce::alice_id(&f).await;
     credits::set_currency(&f.state.db, alice, "CNY", Actor::Admin.into(), 0)
         .await
