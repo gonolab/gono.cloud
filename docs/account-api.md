@@ -435,6 +435,10 @@ is refused, and so is the token with any byte of either part changed.
 | `entitlement.seats_changed` | The seats change (3) | admin, CLI | product, seats before and after |
 | `licence.issued` | A device takes a seat (2.2) | device | product, plan, tier, `expires_at`, seats; client IP |
 | `device.removed` | A device is signed out, by itself, another device of the product, the user or the mini program (2.3, 2.4) | device, user, mini program | — |
+| `credits.currency` | An admin sets the currency of an account's billing account, opening it (8) | admin, CLI | currency; the admin and client IP in the admin UI |
+| `credits.adjusted` | An admin adds credits or takes them (8) | admin, CLI | amount, currency, balance after, note; the admin and client IP |
+| `credits.postpaid` | An admin lets an account pay afterwards, or takes that away (8) | admin, CLI | postpaid, cap; the admin and client IP |
+| `credits.other_currency` | A top-up was paid in another currency than the account's credits: nothing was added, for a refund (8) | server | order, its currency, the credits' currency |
 
 ## 7. Storage
 
@@ -452,12 +456,18 @@ is refused, and so is the token with any byte of either part changed.
 | `coupon_uses` | Each order that used a coupon: `held` while it waits for payment, `used` once paid, with the discount |
 | `trials_used` | The free trial each account had of each product. Goes with the account |
 | `price_locks` | The offer price an account keeps for a plan of a product in a currency (8): amount, the paid order that set it. Goes with the account |
+| `usage_counters` | Metered usage (8): per account, meter, hour and instance, what was counted and how much of it was charged. Goes with the account; kept 400 days |
+| `billing_accounts` | Each account's currency of credits, its balance, whether it pays afterwards and its cap a month, and whether and why its metered services are at their free tier, with the notices told. Goes with the account |
+| `credit_entries` | The ledger of credits, append-only: top-ups, hourly usage, adjustments, refunds, the balance forfeited at the deletion, each with the balance after |
+| `bills` | The monthly bills of postpaid accounts: number (`B`, its ID and eight letters), month, amount, what the cap forgave, state (`open`, `issued`, `overdue`, `paid`, `void`), due date, the order that paid it |
+| `usage_charges` | What each hourly charge took per meter: the usage, what the allowance covered, the amount, the fraction carried to the next hour, and the ledger entry or bill it went to |
 
-Deleting an account deletes its entitlements, grants, licences, price locks and trials. Its
-orders, their refunds and coupon uses stay without the account (their account becomes a random
-negative ID) for `[billing] retention_years` (10 by default) after their last change, as
-transaction records must, and its audit records 180 days (`docs/deployment.md`, "Deleted
-accounts"). Codes it bought to give stay valid.
+Deleting an account deletes its entitlements, grants, licences, price locks, trials, billing
+account and usage counters. Its orders, their refunds and coupon uses, its credits ledger
+(ending with the balance forfeited), usage charges and bills stay without the account (their
+account becomes a random negative ID) for `[billing] retention_years` (10 by default) after
+their last change, as transaction records must, and its audit records 180 days
+(`docs/deployment.md`, "Deleted accounts"). Codes it bought to give stay valid.
 
 ---
 
@@ -523,6 +533,15 @@ purchase page shows the first currency of the configuration.
   products tab and the purchase page say that it ends soon, and the server mails the account's
   address once per end (`entitlements.reminded_until` records the end it told of), with the
   link to the purchase page. A grant moves the end; the new end is told in its turn.
+- **Metered usage** (`docs/deployment.md`, "Metered usage"). The product with meters sells
+  **credits**: a plan with `credits = true` is a top-up whose list price the paid order adds to
+  the account's credits. It is a plan order (`kind` `plan`) with neither an offer price, nor a
+  kept price, nor a grant; it is refused in another currency than the account's credits
+  (`other_currency`). Usage spends the credits by the hour. An account an admin lets pay
+  afterwards gets a monthly **bill** instead, paid as an order of kind `plan` whose `plan` is
+  the bill's number, at the bill's amount and currency; paying it marks the bill paid, a full
+  refund of it reopens the bill. A refund of a top-up takes back its credits, as far as the
+  refunds go. An unpaid bill (`unpaid_bill`) refuses the account's own deletion.
 
 The products open these pages in the browser. Each signs the visitor in first if need be and
 comes back to the page, except the purchase page, which shows its prices to anyone:
@@ -532,6 +551,8 @@ comes back to the page, except the purchase page, which shows its prices to anyo
 | `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, a coupon field (`?coupon=`, which says whether it applies and why not), and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer, the account's own price or the coupon's) and until when the subscription is paid if the plan is bought now; the upgrades to plans of a higher tier with their credit; the free trial, once (`POST /account/purchase/<product>/trial`); the price of an add-on seat. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. With payment channels, it says how to pay ("One-time payment through WeChat Pay or Alipay."), offers the currencies they charge (`?currency=`), and links each plan, upgrade, add-on seats and codes to give to the checkout page. |
 | `/account/purchase/<product>/checkout` | `?kind=plan\|upgrade\|seats\|codes&plan=&quantity=&currency=&coupon=`: what one purchase costs and does, above the pay button: the price, until when it runs if paid now, the 30 minutes the order waits for its payment, where the refund rules are, and a box to agree to the terms of sale when the sale has `terms_url`, unticked. Then the methods of the sale's channels that fit the browser (QR codes on a computer, the channels' pages on a phone, none in WeChat's own browser), or "Place the order" when nothing is to be paid. `POST` it (`pay` = `<channel>:<method>` or `free`, `agree`) to place the order: a QR method leads to the order's page, a channel's page is opened from a page of the server's. |
 | `/account/redeem` | The redeem form (4), the first panel of `/account/products`. |
+| `/account/billing` | While the server meters usage: the account's credits or postpaid terms (and whether its metered services are at their free tier, and why), this month's usage, charges and prices by meter, its bills, and the ledger (`?before=<entry>` pages back). A link to the purchase page tops up. |
+| `/account/billing/bills/<number>` | One bill: its month, amount, dates and lines by meter, and while it is to be paid the methods of the metered product's channels in its currency; `POST .../pay` (`pay` = `<channel>:<method>`) places the order that pays it and goes on as a checkout does. `404` for a bill of another account. |
 | `/account/orders/<id>` | One order of the account: its number, what it bought, the prices, its refunds, and the codes it bought to give with whether each was redeemed. While it waits for its payment: the QR code to scan, "I have paid" (`POST .../check`, which asks the channel at once), "Continue to pay" (`POST .../pay`, for a channel's page) and "Cancel the order" (`POST .../cancel`, which closes it at the channel too); the page reloads itself when `GET .../status` (`{"status": "pending"}`) changes. `?check=1`, where a channel's page sends the buyer back, asks the channel first. The products tab lists the account's orders. `404` for an order of another account. |
 | `continue` on the consent page | `/login/v2/flow/<login token>?continue=<path>`, the page a device's sign-in opens (`docs/connect-protocol.md` 4.2): once the user grants the device, the browser goes on to `<path>` instead of the page that says access was granted, so that 升级到 Pro on a device that is not signed in signs it in and opens the purchase page in one trip. Only a local path is taken: one leading `/`, not `//`, no `\`, no control characters, at most 1024 bytes, checked after decoding; anything else is ignored. The sign-in form, third-party sign-in, two-step verification and its enrolment come back to the page with it; `deny` and refusals show the usual pages. The device polls for its token as usual. |
 

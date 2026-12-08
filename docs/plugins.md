@@ -502,6 +502,9 @@ without such a plugin gets none, and none are kept for it):
 | `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it |
 | `device-registered`, `device-removed` | a device of the product joined or left the account |
 | `account-deleting`, `account-deleted` | the account asked to be deleted, or was (to every listening product) |
+| `credits-low` | the account's prepaid credits run low (below a fifth of its last top-up), once until the next top-up; to the metered product (`balance`) |
+| `bill-issued` | a monthly bill of metered usage was issued (`number`, `amount`, `due-at`); to the metered product |
+| `bill-overdue` | it was not paid by its due date, and the account fell to its free tier (`number`, `amount`) |
 
 The mandate events come with auto-renewal. The server delivers each event at least once, in
 the order they happened for each account of a product: an event waits while an earlier one of

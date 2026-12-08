@@ -754,9 +754,73 @@ confirmation screen before `account/delete`:
 
 `subscription`: time paid and not used, which ends without a refund; `kept_prices`: offer
 prices the account keeps, which are lost; `unredeemed_codes`: codes it bought to give, which
-stay valid; `records`: its orders, kept without the account for `years`. `blockers` lists what
-refuses the deletion until it is dealt with (later releases add theirs); while it is not empty,
-`account/delete` answers `409 deletion_blocked`.
+stay valid; `records`: its orders, kept without the account for `years`; `credits`: prepaid
+credits (`amount`, `currency`), forfeited; `unbilled_usage`: usage of the month not billed yet
+(`amount`, `currency`), not charged. `blockers` lists the codes of what refuses the deletion
+until it is dealt with, and `blocking` the same with their details: `unpaid_bill` (`number`,
+`amount`, `currency`), a bill to pay first (below). While they are not empty, `account/delete`
+answers `409 deletion_blocked`.
+
+### Billing: `billing`, `bills`
+
+While the server meters usage (`docs/deployment.md`, "Metered usage"), the mini program shows
+the account's credits, usage, bills and ledger, and pays bills. Credits are bought as the
+plans of the metered product with `credits = true`, through `prices` and `orders` above.
+
+**`GET /gono/v1/wechat/billing`** (`?before=<entry id>` for older entries):
+
+```json
+{
+  "product": "my-cloud",
+  "account": { "currency": "CNY", "balance": 4040, "postpaid": false, "cap": null,
+               "limited": null, "low": false },
+  "month": { "start": 1796054400, "end": 1798732800 },
+  "usage": [
+    { "meter": "relay_bytes", "used": 12000000000, "included": 0, "amount": 960,
+      "currency": "CNY", "unit": "1 GB", "price": 80 }
+  ],
+  "bills": [],
+  "entries": [
+    { "id": 7, "kind": "usage", "amount": -960, "currency": "CNY", "balance": 4040,
+      "order": null, "note": null, "at": 1796432400 },
+    { "id": 6, "kind": "top_up", "amount": 5000, "currency": "CNY", "balance": 5000,
+      "order": 42, "note": null, "at": 1796428860 }
+  ],
+  "more": false
+}
+```
+
+`account` is `null` until a first top-up or an admin opens a billing account. `limited` is
+`credits`, `overdue` or `cap` while the account's metered services are at their free tier
+(spent credits, an overdue bill, the month's cap), `low` that its credits run low. `usage` has
+a row per meter the product prices, this month in the sale's time zone: `used` in the meter's
+counter unit (bytes; byte-hours for `storage_gb_days`; requests), `included` what the plan's
+allowance covered, `amount` what was charged, `price` the price of a `unit` in minor units.
+Entries are `top_up`, `usage`, `adjustment` (an admin's, with its `note`), `refund` or
+`forfeit`, latest first; `more` says older ones exist. `404 not_found` while the server meters
+nothing.
+
+**`GET /gono/v1/wechat/bills/<number>`**: one bill, its `lines` per meter (`meter`, `used`,
+`included`, `amount`), and while it is to be paid, `methods` as `prices` has them, in the bill's
+currency:
+
+```json
+{
+  "bill": { "number": "B3K7QXM2TPA", "period_start": 1793462400, "period_end": 1796054400,
+            "amount": 960, "forgiven": 0, "currency": "CNY", "state": "issued",
+            "issued_at": 1796055420, "due_at": 1796660220, "paid_at": null, "order": null },
+  "lines": [ { "meter": "relay_bytes", "used": 12000000000, "included": 0, "amount": 960 } ],
+  "methods": [ { "pay": "wechat-pay:jsapi", "channel": "wechat-pay", "method": "jsapi",
+                 "label": "微信支付" } ]
+}
+```
+
+`state` is `open` (the month runs), `issued`, `overdue`, `paid` or `void`; `forgiven` what the
+cap left unbilled. **`POST /gono/v1/wechat/bills/<number>/pay`** `{"pay": "<channel>:<method>"}`
+places the order that pays the bill and answers `201 {"order", "payment"}` as `orders` does;
+the order's `plan` is the bill's number, and `check`, `pay` and `cancel` work on it as on any
+order. `409 not_unpaid` for a bill that is not to be paid, `409 no_method`, `400 bad_pay`; another
+account's bill is `404 not_found`.
 
 ### `POST /gono/v1/wechat/unbind`
 
@@ -968,6 +1032,8 @@ are limited like `bind`.
 | `no_method`, `not_free` | 409 | `products/<product>/orders`: `pay` is no method of the mini program; `free` for an order that costs money. |
 | `channel_refused` | 409 | `products/<product>/orders`, `orders/<id>/pay`: the payment channel refused, for its `message`. |
 | `not_closed` | 409 | `orders/<id>/cancel`: the channel did not close the order; `check` it. |
+| `not_unpaid` | 409 | `bills/<number>/pay`: the bill is not to be paid (open, paid or void). |
+| `other_currency` | 409 | `products/<product>/orders` of credits: the account's credits are in another currency. |
 | `channel_unavailable` | 503 | The payment channel could not be reached or failed. |
 | `signup_limited` | 429 | Too many accounts were made today, from this network or on the server. |
 | `deletion_pending` | 409 | The account waits for its deletion (`until`). |

@@ -217,6 +217,35 @@ compatible within a major version: released clients keep working with newer serv
   and 1 TB with monthly and yearly plans.
 - Migration 35: `storage_usage` (what each account stores, its own quota and its grace period)
   and the bytes of unfinished Nextcloud uploads.
+- **Metered usage** (`[products.<slug>.meters.<meter>]`, `docs/deployment.md`, "Metered
+  usage"): bytes relayed at the full rate, bytes downloaded (WebDAV, the web file UI, direct
+  links, S3), storage sampled hourly and S3 requests are counted per account by every instance,
+  written every minute and charged by the hour at the prices of one product, with an allowance
+  each month while a plan of it runs. Fractions of a minor unit carry over.
+- **Prepaid credits**: plans with `credits = true` are top-ups that add their list price to the
+  account's credits, in one currency per account. Usage spends them; when they run low the
+  account is told once (`credits.low`, a mail), and once spent its metered services fall to
+  their free tier (the relay's limited rate; the file services closed with the grace period of
+  storage quotas) until a top-up. Refunding a top-up takes its credits back.
+- **Postpaid bills**: an admin lets an account pay afterwards, with an optional cap a month. Its
+  usage goes on a monthly bill, issued when the month ends (`bill.issued`, a mail), reminded a
+  day before it is due and overdue `[billing] due_days` (7) later (`bill.overdue`), when the
+  account falls to its free tier until it pays. Bills are paid as orders through the payment
+  channels. An unpaid bill stops the account's deletion; deleting it forfeits its credits.
+- The billing tab of the account page (`/account/billing`): credits or postpaid terms, this
+  month's usage and prices by meter, bills with their pages and payment, and the ledger. The
+  purchase page lists the top-ups with the plans. The mini program has `GET billing`,
+  `GET bills/<number>` and `POST bills/<number>/pay`, and `blocking` in `GET account/deletion`.
+- The admin UI's user page shows the account's metered usage by month and hour, its bills and
+  ledger, and sets its currency, adjusts its credits and sets its postpaid terms, audited
+  (`credits.currency`, `credits.adjusted`, `credits.postpaid`) with the admin's name and
+  address.
+- Plugin events `credits-low`, `bill-issued` and `bill-overdue` (WIT `gono:server` product
+  world); template T1 forwards them.
+- **Template T5** (`templates/metered-usage`): a metered product to copy, with a monthly plan
+  that includes an allowance, top-ups of credits and prices for the four meters.
+- Migration 45: `usage_counters`, `billing_accounts`, `credit_entries`, `bills` and
+  `usage_charges`.
 
 ### Changed
 
@@ -230,6 +259,8 @@ compatible within a major version: released clients keep working with newer serv
 - A tier's `quota` is the storage quota of the accounts that run it, no longer only read.
 - The usage of the web file UI and of WebDAV and the Nextcloud apps is read from
   `storage_usage` instead of summing the account's files on every request.
+- `[billing] retention_years` also keeps the credits ledgers and bills of deleted accounts,
+  without the account; `gono-cloud config check` shows `[billing]` and the meters.
 
 ## [3.3.0] - 2026-12-07
 
