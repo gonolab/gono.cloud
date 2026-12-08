@@ -9,6 +9,16 @@ name_zh = "我的工具"
 site_name = "My Tool"
 class = "licence-only"            # licences for the app, no remote access
 seats = 3                         # devices that may hold a licence at once
+# The plugin is optional (README.md, "What the plugin adds"): build it from ./plugin, then
+# uncomment these two lines and the settings below. Its SHA-256 pins the file: change it with it.
+# plugin = "plugins/my-tool.wasm"   # relative to this file
+# plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-tool.wasm` prints>"
+
+# The plugin's settings: each one turns a rule on. Paid orders only.
+# [products.my-tool.settings]
+# early_renewal_months = 2          # renewing the updates while they run adds 2 months
+# launch_months = 6                 # licences, renewals and upgrades paid before launch_until
+# launch_until = "2027-03-31T23:59:59+08:00"
 
 [products.my-tool.tiers.standard]
 rank = 1

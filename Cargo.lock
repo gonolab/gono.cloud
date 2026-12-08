@@ -2054,7 +2054,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "gono-template-metered-usage"
+version = "4.0.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gono-template-perpetual-licence"
+version = "4.0.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gono-template-service-membership"
+version = "4.0.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gono-template-storage-plans"
+version = "4.0.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gono-template-subscription-licence"
+version = "4.0.0"
+dependencies = [
+ "gono-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gono-template-team-seats"
 version = "4.0.0"
 dependencies = [
  "gono-plugin-sdk",

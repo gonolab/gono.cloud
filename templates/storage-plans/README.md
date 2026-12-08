@@ -3,12 +3,14 @@
 A cloud drive sells storage by size: plans of 50 GB, 200 GB or 1 TB by the month or the year, on
 top of what every account stores for free. Buyers pay on the account pages (or in the WeChat mini
 program) and redeem activation codes; the quota holds at once. The engine does all of it from the
-configuration, so this template has no plugin.
+configuration; an optional plugin keeps a smaller plan from being taken for a switch while a
+larger one runs.
 
 ```text
 storage-plans/
   gono-cloud.toml        # the tables to add to the server's configuration
   pages/my-drive/        # its public pages ([pages]): home, purchase text, footer
+  plugin/                # an optional product plugin (Rust, wasm32-wasip2)
 ```
 
 ## How the quota works
@@ -42,6 +44,39 @@ storage-plans/
 `docs/deployment.md` ("Quotas") has the details, and `gono-cloud quota show <account>` what an
 account stores and where its quota comes from.
 
+## What the plugin adds
+
+The plugin in `plugin/` is optional. Without it the template works as described above: an
+account may buy any plan at any time, and a smaller plan bought while a larger one runs starts
+when the larger one ends. With it, `may-buy` checks each purchase first, its rule off until its
+settings are set in `[products.my-drive.settings]`:
+
+| Setting | What it does |
+| --- | --- |
+| `sizes_gb` | The size of each plan in GB, by the plan's id. An account whose larger plan runs cannot buy a smaller one (`smaller-size`) until the last `smaller_window_days` days of its time; the refusal says from when. Buyers who take a smaller plan for a switch would pay for months that start only later, and find the account read-only then if it stores more than the smaller size; near the end it is the renewal it is meant to be. The same size (another period) and larger sizes (upgrades) are never held back, nor plans it does not list. |
+| `smaller_window_days` | Those last days; 0 to wait for the end itself. |
+
+The sizes are the plugin's own setting because `may-buy` gets the plan, not its tier, and
+neither tier ranks nor quotas: keep them in step with the tiers' `quota`. The time it compares
+with is the account's whole paid time, smaller plans already bought included. There is no hook
+on quotas or on what an account stores; the engine keeps both, with its own notices. The
+plugin keeps no state.
+
+To use it, build it and check what it exports:
+
+```sh
+rustup target add wasm32-wasip2
+cargo build --release --target wasm32-wasip2        # in plugin/, after step 6 below
+gono-cloud plugin check target/wasm32-wasip2/release/my_drive.wasm
+```
+
+Copy the `.wasm` next to the configuration (`plugins/my-drive.wasm`), and uncomment `plugin`,
+`plugin_sha256` (the SHA-256 that `plugin check` printed) and the settings in `gono-cloud.toml`.
+`gono-cloud config check` shows the plugin and its hook; `gono-cloud plugin reload` (or SIGHUP)
+loads a new build without a restart. The plugin's tests run natively (`cargo test`); the server's
+repository loads the built component with fake services in
+`crates/server/plugins/tests/templates/`.
+
 ## Making it yours
 
 1. Copy the directory out of the repository and rename the product: `my-drive` in
@@ -55,6 +90,12 @@ account stores and where its quota comes from.
    grace periods.
 5. Add the tables of `gono-cloud.toml` to the server's configuration and the pages to
    `[pages] dir`. `gono-cloud config check` shows the quota settings and the product.
+6. To use the plugin, rename its crate in `plugin/Cargo.toml` and give it the SDK of the server's
+   release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
+   "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
+   `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. Give
+   `sizes_gb` your plans' sizes.
 
-A product plugin is optional: to add rules (a webhook on every order, a first-order bonus), start
-from the plugin of [subscription-licence](../subscription-licence/) and point `plugin` at it.
+For more rules (a webhook of every event, a first-order bonus), the plugin of
+[subscription-licence](../subscription-licence/) (T1) shows how; its hooks combine with this one's
+in one plugin.

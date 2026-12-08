@@ -16,6 +16,14 @@ class = "licence-only"            # sold on the account pages; no devices of its
 # The services of this server every tier opens while its time runs (service grants). An admin's
 # switches on the user page add to them; they never take a granted service away.
 services = ["files", "webdav"]
+# The plugin is optional (README.md, "What the plugin adds"): build it from ./plugin, then
+# uncomment these two lines and the settings below. Its SHA-256 pins the file: change it with it.
+# plugin = "plugins/my-plus.wasm"   # relative to this file
+# plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-plus.wasm` prints>"
+
+# The plugin's settings.
+# [products.my-plus.settings]
+# require_email = true              # no buying or trying without a verified email address
 
 [products.my-plus.tiers.member]
 rank = 1

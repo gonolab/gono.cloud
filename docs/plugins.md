@@ -649,16 +649,36 @@ lower price; `templates/service-membership` (T3) sells this server's own service
 while a membership runs; `templates/storage-plans` (T4) sells storage by size;
 `templates/metered-usage` (T5) sells usage, paid with prepaid credits or on monthly bills;
 `templates/team-seats` (T6) sells seats to organizations, whose payer assigns them to members.
-The engine does all five from the configuration, so they have sample configurations and pages
-but no plugin; to add rules, start from the plugin of T1. A plugin of a product with meters hears
-`credits-low`, `bill-issued` and `bill-overdue` of its own credits and bills; an organization's grants and events carry its
-holder's account, its members' and seats' events the member's ("Organizations" in
-[Events](#events)). A plugin of a perpetual product sees
-the licence in its grants (`adjust-grant` gets the plan, whose kind the configuration says) and
-in its events: `entitlement-ending` and `entitlement-lapsed` then tell of the update period,
-never of the licence. An upgrade of a licence to a higher tier is an order of kind `upgrade` of
-the higher plan, priced by the difference of the two plans' list prices: `may-buy` sees that
-amount, and `adjust-grant` may change the new licence's update period as for any purchase.
+The engine does all five from the configuration. Each also has a sample plugin in `plugin/`,
+optional, that shows the hooks its case needs, each rule off until a setting turns it on; the
+template's `gono-cloud.toml` has the plugin and its settings commented out (T6's README has
+them), and its README says what the template does without it. They are built and tested with the
+repository as T1's is (`crates/server/plugins/tests/templates/`).
+
+| Template | Hooks | What the sample plugin adds |
+| --- | --- | --- |
+| T2 | `adjust-grant` | More months of updates for a holder that renews while its updates run, and for licences, renewals and upgrades paid during a launch. |
+| T3 | `may-buy` | No membership bought or tried without a verified email address, since the notices of a lapse and of the files' cleanup go by mail. |
+| T4 | `may-buy` | A smaller plan than the one running only in the last days of its time, with the plans' sizes in its settings. |
+| T5 | `on-event` | Signed alerts of `credits-low`, `bill-issued` and `bill-overdue` for the operator, with a line of text for a team chat. |
+| T6 | `on-event`, `licence-claims` | The organization's id and name in the tokens of members with a seat, from a roster of seats it keeps in `store`; a signed directory of members and seats for the app's own server. |
+
+A plugin of a product with meters hears `credits-low`, `bill-issued` and `bill-overdue` of its
+own credits and bills; an organization's grants and events carry its holder's account, its
+members' and seats' events the member's ("Organizations" in [Events](#events)). A plugin of a
+perpetual product sees the licence in its grants (`adjust-grant` gets the plan, whose kind the
+configuration says, with the update period as its months) and in its events:
+`entitlement-ending` and `entitlement-lapsed` then tell of the update period, never of the
+licence. An upgrade of a licence to a higher tier is an order of kind `upgrade` of the higher
+plan, priced by the difference of the two plans' list prices: `may-buy` sees that amount, and
+`adjust-grant` may change the new licence's update period as for any purchase.
+
+What the hooks do not see, so the samples work around it: `may-buy` gets a plan, not its tier
+(T4 keeps sizes by plan); `commerce.get-entitlement` gives the plan that runs now and the end of
+all the time paid, not whether a perpetual licence is held or when its updates end (T2 compares
+plans, so a holder in a trial of a higher tier is not taken for renewing); no import or event
+tells of an account's storage or quota; and a top-up of credits is no grant, so no hook changes
+it.
 
 ## Imports and limits
 

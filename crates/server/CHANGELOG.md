@@ -409,6 +409,14 @@ compatible within a major version: released clients keep working with newer serv
   `gono:commerce@1.0.0` (`docs/plugins.md`, "Events"), with the organization's id and name, the
   product and tier of a seat, and the reason, to the plugin of the seat's product or of every
   product the organization holds; template T1 posts them to its webhook.
+- **Sample plugins of templates T2 to T6** (`templates/*/plugin`, `docs/plugins.md`,
+  "Templates"), optional, built and tested with the repository as T1's is: T2 adds months of
+  updates for renewing on time and during a launch (`adjust-grant`); T3 asks for an email
+  address before a membership is bought or tried (`may-buy`); T4 sells a smaller storage plan
+  only in the last days of a larger one (`may-buy`); T5 posts signed alerts of low credits and of
+  bills for the operator (`on-event`); T6 names the organization in the tokens of members with a
+  seat (`licence-claims`, from the seat events) and posts a signed directory of members and seats
+  for the app's server (`on-event`). Each README says what its template does without it.
 - Migration 55: `organizations`, `organization_members`, `organization_invitations` and
   `organization_seats`.
 - Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
