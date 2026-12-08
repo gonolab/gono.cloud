@@ -1813,7 +1813,7 @@ its `channels` charges.
   tells the buyer through the channel where the channel asks for that (WeChat Pay's 预扣费通知,
   sent between 07:00 and 22:00 China time), and charges it from one day before the end, and
   not before the channel allows. A paid charge extends the subscription like any order and
-  the product's plugin hears `order.paid`. A failed charge is tried again 6 hours later, then
+  the product's plugin hears `order-paid`. A failed charge is tried again 6 hours later, then
   twice as long each time, with a mail each time; after 4 failures auto-renewal ends with a
   mail, and the time paid runs out. Mails need `[smtp]` and an address on the account.
 - **A higher price** (a changed list price, an offer that ended) is never charged without the
@@ -1849,8 +1849,8 @@ its `channels` charges.
   channel again until it confirms; the CLI loads the channel's plugin), tells the account by
   mail and in the mini program, and keeps the time paid. The audit log records
   `mandate.cancelled` by `admin` (with the admin's address) or `cli`.
-- **Events.** The product's plugin hears `mandate.created`, `mandate.cancelled` and
-  `mandate.charge_failed` ([plugins.md](plugins.md#events)); the audit log records
+- **Events.** The product's plugin hears `mandate-created`, `mandate-cancelled` and
+  `mandate-charge-failed` ([plugins.md](plugins.md#events)); the audit log records
   `mandate.signed`, `mandate.cancelled`, `mandate.ended`, `mandate.charge_failed`,
   `mandate.price_changed` and `mandate.price_accepted`.
 

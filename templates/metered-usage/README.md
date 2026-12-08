@@ -33,14 +33,14 @@ metered-usage/
   direct connections, with the relay at its limited rate. An admin's switches always hold.
 - **Prepaid credits**: a paid order of a `credits = true` plan adds its list price to the
   account's credits. An account keeps one currency. When the credits run low (below a fifth of
-  the last top-up) its user is told once, by mail and the `credits.low` event; once they are
+  the last top-up) its user is told once, by mail and the `credits-low` event; once they are
   spent, the metered services fall to their free tier: the relay at its limited rate, and the
   file services closed (the files kept, with the grace period and notices of storage quotas).
   A top-up opens them again at once.
 - **Postpaid bills**: an admin lets an account pay afterwards (the user page of the admin UI),
   with an optional cap a month. Its usage goes on a bill per month, issued when the month ends
-  (`bill.issued`, a mail) and due `[billing] due_days` later; a reminder goes out a day before.
-  A bill not paid by then is overdue (`bill.overdue`): the account falls to its free tier until
+  (`bill-issued`, a mail) and due `[billing] due_days` later; a reminder goes out a day before.
+  A bill not paid by then is overdue (`bill-overdue`): the account falls to its free tier until
   it is paid. Usage beyond the cap is not billed, and the account falls to its free tier for the
   rest of the month. Bills are paid like orders, on the account's billing page or in the mini
   program.

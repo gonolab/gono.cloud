@@ -32,7 +32,7 @@ perpetual-licence/
 - **Refunds.** A full refund of the order that made the licence takes the licence back; refunding
   a renewal takes back only its update time.
 - **Reminders.** 5 days before the update period ends the account gets "updates end soon" by mail
-  (and the event `entitlement.ending`); at its end the event `entitlement.lapsed`, which for a
+  (and the event `entitlement-ending`); at its end the event `entitlement-lapsed`, which for a
   perpetual licence means the update period ended, not the licence.
 
 ## In the app
