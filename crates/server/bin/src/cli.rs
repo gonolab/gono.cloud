@@ -72,6 +72,10 @@ pub enum Command {
     #[command(subcommand)]
     S3(S3Command),
 
+    /// Plugins: WebAssembly components of payment channels and products (docs/plugins.md).
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+
     /// Re-read files that were changed directly in the data directory.
     ///
     /// The data directory belongs to the server. After changing files behind its back (SSH,
@@ -506,6 +510,40 @@ pub enum DeviceCommand {
         #[arg(long, value_name = "ENDPOINT_ID")]
         confirm: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginCommand {
+    /// Print what a plugin is: its world, version, exports, imports and SHA-256.
+    ///
+    /// The plugin is a component file or `builtin:<name>`. It is loaded as the server loads it,
+    /// without keys, settings or HTTP hosts; pin a file with the printed hash
+    /// (`plugin_sha256`). Needs no configuration file.
+    Check {
+        /// A component file, or `builtin:<name>`.
+        plugin: String,
+    },
+
+    /// Call a plugin with the recorded inputs of a fixture, and compare what it returns.
+    ///
+    /// The fixture (JSON, see docs/plugins.md) gives the plugin's settings, keys and HTTP hosts,
+    /// the HTTP exchanges to replay, and the calls with what they should return. The plugin's
+    /// store is in memory and nothing reaches the network. Fails when an answer differs from
+    /// its `expect`. Needs no configuration file.
+    Test {
+        /// A component file, or `builtin:<name>`.
+        plugin: String,
+
+        /// The fixture file.
+        fixture: PathBuf,
+    },
+
+    /// Load the plugins of the configuration, then make the running server reload them.
+    ///
+    /// The server re-reads the `[payments.*]` tables of its configuration file within five
+    /// seconds and replaces its plugins, or keeps the old ones when one does not load. SIGHUP
+    /// does the same.
+    Reload,
 }
 
 #[derive(Debug, Subcommand)]

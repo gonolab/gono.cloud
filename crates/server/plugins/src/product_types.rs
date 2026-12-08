@@ -1,0 +1,449 @@
+//! The types of product plugins (`interface product-types` of `wit/product.wit`): hook inputs,
+//! requests to `handle` and its answers, pages and their widgets.
+
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "runtime")]
+use wasmtime::component::{ComponentType, Lift, Lower};
+
+#[cfg(feature = "runtime")]
+types_only_interface!("gono:commerce/product-types@1.0.0");
+
+pub use crate::types::{AccountId, Client, Header, Method, Money, Timestamp};
+
+/// An order about to be placed (`may-buy`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Purchase {
+    pub account: AccountId,
+    pub plan: String,
+    pub channel: String,
+    pub price: Money,
+    pub client: Client,
+}
+
+/// Where a grant comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(enum)
+)]
+#[repr(u8)]
+pub enum GrantSource {
+    #[cfg_attr(feature = "runtime", component(name = "admin"))]
+    Admin,
+    #[cfg_attr(feature = "runtime", component(name = "code"))]
+    Code,
+    #[cfg_attr(feature = "runtime", component(name = "order"))]
+    Order,
+    #[cfg_attr(feature = "runtime", component(name = "store"))]
+    Store,
+    #[cfg_attr(feature = "runtime", component(name = "plugin"))]
+    Plugin,
+    #[cfg_attr(feature = "runtime", component(name = "trial"))]
+    Trial,
+}
+
+/// A grant about to be made (`adjust-grant`, `redeem`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Grant {
+    pub account: AccountId,
+    pub plan: String,
+    pub tier: String,
+    pub months: u32,
+    pub days: u32,
+    pub seats: u32,
+    pub source: GrantSource,
+    pub reference: String,
+    pub note: Option<String>,
+}
+
+/// A device of the product (`licence-claims`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    pub platform: String,
+}
+
+/// A field a plugin adds to licence tokens; `value` is JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Claim {
+    pub name: String,
+    pub value: String,
+}
+
+/// A code of the engine that was redeemed (`redeem`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct CodeInfo {
+    pub batch: i64,
+    pub plan: String,
+    pub note: String,
+}
+
+/// Who sent a request to `handle`, as the host authenticated them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum Principal {
+    #[cfg_attr(feature = "runtime", component(name = "nobody"))]
+    Nobody,
+    #[cfg_attr(feature = "runtime", component(name = "visitor"))]
+    Visitor(AccountId),
+    #[cfg_attr(feature = "runtime", component(name = "device"))]
+    Device(DevicePrincipal),
+}
+
+/// A device of the product, signed in with its app password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct DevicePrincipal {
+    pub account: AccountId,
+    pub device: i64,
+}
+
+/// Where a request to `handle` came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(enum)
+)]
+#[repr(u8)]
+pub enum Surface {
+    /// `/products/<product>/x/<path>`.
+    #[cfg_attr(feature = "runtime", component(name = "web"))]
+    Web,
+    /// `/gono/v1/products/<product>/x/<path>`.
+    #[cfg_attr(feature = "runtime", component(name = "api"))]
+    Api,
+}
+
+/// A request to `handle`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Request {
+    pub surface: Surface,
+    pub method: Method,
+    /// The path below `x/`, without a leading `/`.
+    pub path: String,
+    pub query: String,
+    pub headers: Vec<Header>,
+    #[serde(with = "crate::types::body", default)]
+    pub body: Vec<u8>,
+    pub principal: Principal,
+    pub language: String,
+    pub client: Client,
+}
+
+/// The answer of `handle`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum Response {
+    #[cfg_attr(feature = "runtime", component(name = "page"))]
+    Page(Page),
+    #[cfg_attr(feature = "runtime", component(name = "json"))]
+    Json(JsonResponse),
+    #[cfg_attr(feature = "runtime", component(name = "redirect"))]
+    Redirect(String),
+    #[cfg_attr(feature = "runtime", component(name = "not-found"))]
+    NotFound,
+}
+
+/// A JSON answer: status and body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct JsonResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// A page the host renders in its layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Page {
+    pub title: String,
+    pub status: u16,
+    pub blocks: Vec<Block>,
+}
+
+/// A part of a page: Markdown or a widget of the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum Block {
+    #[cfg_attr(feature = "runtime", component(name = "markdown"))]
+    Markdown(String),
+    #[cfg_attr(feature = "runtime", component(name = "button"))]
+    Button(Button),
+    #[cfg_attr(feature = "runtime", component(name = "form"))]
+    Form(Form),
+    #[cfg_attr(feature = "runtime", component(name = "qr"))]
+    Qr(Qr),
+    #[cfg_attr(feature = "runtime", component(name = "notice"))]
+    Notice(Notice),
+    #[cfg_attr(feature = "runtime", component(name = "table"))]
+    Table(Table),
+    #[cfg_attr(feature = "runtime", component(name = "price"))]
+    Price(Price),
+    #[cfg_attr(feature = "runtime", component(name = "poll"))]
+    Poll(Poll),
+}
+
+/// How a button looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(enum)
+)]
+#[repr(u8)]
+pub enum ButtonStyle {
+    #[cfg_attr(feature = "runtime", component(name = "primary"))]
+    Primary,
+    #[cfg_attr(feature = "runtime", component(name = "secondary"))]
+    Secondary,
+    #[cfg_attr(feature = "runtime", component(name = "danger"))]
+    Danger,
+}
+
+/// What a button does: follow a link, or post to a path of the plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum ButtonAction {
+    #[cfg_attr(feature = "runtime", component(name = "link"))]
+    Link(String),
+    #[cfg_attr(feature = "runtime", component(name = "post"))]
+    Post(String),
+}
+
+/// A button widget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Button {
+    pub label: String,
+    pub action: ButtonAction,
+    pub style: ButtonStyle,
+}
+
+/// A form widget, posted to a path of the plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Form {
+    pub action: String,
+    pub fields: Vec<Field>,
+    pub submit: String,
+}
+
+/// A field of a form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Field {
+    pub name: String,
+    pub label: String,
+    pub kind: FieldKind,
+    pub value: String,
+    pub required: bool,
+    pub error: Option<String>,
+    pub help: Option<String>,
+}
+
+/// The kind of a form field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum FieldKind {
+    #[cfg_attr(feature = "runtime", component(name = "text"))]
+    Text,
+    #[cfg_attr(feature = "runtime", component(name = "textarea"))]
+    Textarea,
+    #[cfg_attr(feature = "runtime", component(name = "number"))]
+    Number(NumberRange),
+    #[cfg_attr(feature = "runtime", component(name = "select"))]
+    Select(Vec<Choice>),
+    #[cfg_attr(feature = "runtime", component(name = "checkbox"))]
+    Checkbox,
+}
+
+/// The bounds of a number field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct NumberRange {
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+}
+
+/// An option of a select field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+/// A QR code widget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Qr {
+    pub payload: String,
+    pub caption: Option<String>,
+}
+
+/// The kind of a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(enum)
+)]
+#[repr(u8)]
+pub enum NoticeKind {
+    #[cfg_attr(feature = "runtime", component(name = "info"))]
+    Info,
+    #[cfg_attr(feature = "runtime", component(name = "success"))]
+    Success,
+    #[cfg_attr(feature = "runtime", component(name = "warning"))]
+    Warning,
+    #[cfg_attr(feature = "runtime", component(name = "error"))]
+    Error,
+}
+
+/// A notice widget, in the host's flash styles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub text: String,
+}
+
+/// A table widget of plain cells.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Table {
+    pub head: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// A price widget, with the struck list price.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Price {
+    pub amount: Money,
+    #[cfg_attr(feature = "runtime", component(name = "list-amount"))]
+    pub list_amount: Option<Money>,
+}
+
+/// A poll widget: the page reloads every `seconds` until the plugin is done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Poll {
+    pub path: String,
+    pub seconds: u32,
+}

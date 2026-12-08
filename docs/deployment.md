@@ -1247,7 +1247,7 @@ sudo systemctl restart gono-cloud
   [products.example-app.sale]
   terms_url = "https://example.com/terms"    # optional: the page links to it
   utc_offset = "+08:00"                      # times in reminders; the default is UTC
-  channels = []                              # payment channels, which come with later releases
+  channels = []                              # payment channels: ids of [payments.<id>]
 
   [products.example-app.sale.prices.CNY]
   basic-month = "28.80"
@@ -1272,8 +1272,10 @@ sudo systemctl restart gono-cloud
   price. The masthead of the purchase page shows the product's `site_name`, and its tab title is
   the page's own, "Buy Example App".
   `gono-cloud config check` shows what is sold, times in UTC. Only licence-only
-  products are sold, and only with `[licence]`. Payment channels come with later releases:
-  until one is configured, the page says that payment is not open and links to the redeem form.
+  products are sold, and only with `[licence]`. Each of `channels` must be a payment channel
+  of `[payments.<id>]` ([plugins.md](plugins.md)) that charges one of the sale's currencies.
+  Paying through them comes with a later release: until then, the page says that payment is
+  not open and links to the redeem form.
   `/account/redeem` leads to that form too. A product page part, `_purchase.md` (see
   [Product pages](#product-pages)), adds text of the operator's to the purchase page, such as
   the refund rules.

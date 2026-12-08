@@ -7,6 +7,7 @@ pub mod device;
 pub mod init;
 pub mod licence;
 pub(crate) mod output;
+pub mod plugin;
 pub mod relay;
 pub mod rescan;
 pub mod s3;

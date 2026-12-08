@@ -491,6 +491,7 @@ mod tests {
         let base_url = Url::parse(&format!("http://{address}")).unwrap();
         let state = AppState {
             db: pool.clone(),
+            plugins: Default::default(),
             auth: Arc::new(Authenticator::new(pool.clone(), limiter.clone())),
             dav,
             uploads,

@@ -1,0 +1,62 @@
+[package]
+name = "gono-server-plugins"
+description = "The plugin host of Gono Cloud: WASM components of the WIT package gono:commerce."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+gono-server-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+# The runtime: wasmtime and what the imports need.
+reqwest = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-pki-types = { workspace = true, optional = true }
+rustls-webpki = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+wasmtime = { workspace = true, optional = true }
+wasmtime-wasi = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+x509-parser = { workspace = true, optional = true }
+
+[features]
+default = ["runtime"]
+# Runs plugins; without it the crate compiles the same API but loads nothing. The server's
+# `plugins` feature turns it on (the workspace depends on this crate without default features). The build script then compiles crates/plugins/* for
+# wasm32-wasip2 (`rustup target add wasm32-wasip2`) and embeds the built-in ones.
+runtime = [
+  "dep:reqwest",
+  "dep:ring",
+  "dep:rustls",
+  "dep:rustls-pki-types",
+  "dep:rustls-webpki",
+  "dep:url",
+  "dep:wasmtime",
+  "dep:wasmtime-wasi",
+  "dep:webpki-roots",
+  "dep:x509-parser",
+]
+
+[build-dependencies]
+toml.workspace = true
+
+[dev-dependencies]
+gono-server-core = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

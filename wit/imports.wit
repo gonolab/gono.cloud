@@ -1,0 +1,340 @@
+package gono:commerce@1.0.0;
+
+/// Who the plugin is and how the operator configured it.
+interface context {
+    /// The plugin's id: the payment channel (`[payments.<id>]`) or the product's slug
+    /// (`[products.<slug>]`). It names the plugin in the server log and keeps its `store`
+    /// apart from other plugins'.
+    id: func() -> string;
+
+    /// The server's public origin, such as `https://cloud.example.com` (no trailing `/`).
+    base-url: func() -> string;
+
+    /// The plugin's `settings` table of the configuration as JSON text: `{}` without one.
+    /// Settings hold no secrets; keys are in `crypto`.
+    settings: func() -> string;
+}
+
+/// The server log.
+interface log {
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// Writes `message` to the server log, tagged with the plugin's id. Messages are cut at
+    /// 4 KiB.
+    log: func(level: level, message: string);
+}
+
+/// The time.
+interface clock {
+    use types.{timestamp};
+
+    record datetime {
+        /// UNIX seconds.
+        seconds: timestamp,
+        /// Nanoseconds within the second.
+        nanoseconds: u32,
+    }
+
+    /// The current time.
+    now: func() -> datetime;
+}
+
+/// Random bytes.
+interface random {
+    /// `len` bytes from the server's cryptographically secure generator, at most 65536.
+    get-bytes: func(len: u32) -> list<u8>;
+}
+
+/// Outgoing HTTPS requests to the hosts the operator allowed (`http_hosts`).
+interface http {
+    use types.{header, method};
+
+    record request {
+        method: method,
+        /// An `https://` URL whose host is one of the plugin's `http_hosts`.
+        url: string,
+        headers: list<header>,
+        /// At most 1 MiB.
+        body: list<u8>,
+    }
+
+    record response {
+        status: u16,
+        /// Names in lower case.
+        headers: list<header>,
+        body: list<u8>,
+    }
+
+    variant error {
+        /// The URL is not HTTPS, or its host is not in `http_hosts`.
+        forbidden(string),
+        /// No complete answer within 10 seconds.
+        timeout,
+        /// The request's or the answer's body is over 1 MiB.
+        too-large,
+        /// The name lookup, the connection, TLS or HTTP failed.
+        failed(string),
+    }
+
+    /// Sends `request` and returns the answer, whatever its status. Redirects are followed
+    /// only to the same host, at most five; a redirect elsewhere is returned as the answer.
+    /// The first request of a call lengthens its deadline from 5 to 30 seconds.
+    send: func(request: request) -> result<response, error>;
+}
+
+/// Hashes, signatures and encryption, with keys the server holds: a plugin names a key of its
+/// configuration (`[payments.<id>.keys]`) and never sees its bytes.
+interface crypto {
+    use types.{timestamp};
+
+    /// A symmetric key.
+    variant secret {
+        /// A key file of the configuration, by its name.
+        named(string),
+        /// Bytes of the plugin's own, such as a key derived from a named one.
+        bytes(list<u8>),
+    }
+
+    /// A public key to verify with.
+    variant public-key {
+        /// A key file of the configuration, by its name: a PEM public key (SPKI or PKCS#1
+        /// RSA) or a PEM certificate.
+        named(string),
+        /// PEM text of the same kinds, such as a platform certificate the channel sent.
+        pem(string),
+        /// A DER SubjectPublicKeyInfo, such as `certificate.spki`.
+        spki(list<u8>),
+    }
+
+    /// A certificate to trust or to check.
+    variant certificate-source {
+        /// A key file of the configuration, by its name: one PEM certificate.
+        named(string),
+        /// PEM text of one certificate.
+        pem(string),
+        /// DER bytes of one certificate (the `x5c` entries of a JWS, decoded).
+        der(list<u8>),
+    }
+
+    enum signature-algorithm {
+        /// RSA PKCS#1 v1.5 with SHA-256 (`RS256`; WeChat Pay, Alipay).
+        rsa-pkcs1-sha256,
+        /// RSA-PSS with SHA-256 and a 32-byte salt (`PS256`).
+        rsa-pss-sha256,
+        /// ECDSA over P-256 with SHA-256, the signature DER-encoded.
+        ecdsa-p256-sha256,
+        /// ECDSA over P-256 with SHA-256, the signature as `r || s` in 64 bytes (`ES256`).
+        ecdsa-p256-sha256-fixed,
+        /// Ed25519.
+        ed25519,
+    }
+
+    enum aead-algorithm {
+        /// AES-256-GCM: a 32-byte key, a 12-byte nonce, a 16-byte tag after the ciphertext.
+        aes-256-gcm,
+    }
+
+    variant error {
+        /// No key of that name in the plugin's configuration.
+        unknown-key(string),
+        /// The key does not fit the algorithm, or cannot be read.
+        invalid-key(string),
+        /// The input is malformed, such as a nonce of the wrong length.
+        invalid-input(string),
+        /// Decryption failed: a wrong key, or the data or its tag changed.
+        decrypt-failed,
+        /// The certificate chain does not verify.
+        untrusted(string),
+    }
+
+    /// What a verified certificate says.
+    record certificate {
+        /// The subject in RFC 4514 form, such as `CN=Example, O=Example Ltd`.
+        subject: string,
+        /// The issuer in the same form.
+        issuer: string,
+        /// The serial number in lower-case hex.
+        serial: string,
+        not-before: timestamp,
+        not-after: timestamp,
+        /// The DER SubjectPublicKeyInfo: verify signatures with `public-key::spki`.
+        spki: list<u8>,
+    }
+
+    sha256: func(data: list<u8>) -> list<u8>;
+
+    hmac-sha256: func(key: secret, data: list<u8>) -> result<list<u8>, error>;
+
+    /// Signs `data` with the private key named `key` (a PEM file: PKCS#8 for RSA, P-256 and
+    /// Ed25519, or PKCS#1 for RSA; `openssl pkcs8 -topk8 -nocrypt` converts a SEC1 EC key).
+    sign: func(key: string, algorithm: signature-algorithm, data: list<u8>) -> result<list<u8>, error>;
+
+    /// Whether `signature` is a valid signature of `data` by `key`.
+    verify: func(key: public-key, algorithm: signature-algorithm, data: list<u8>, signature: list<u8>) -> result<bool, error>;
+
+    aead-encrypt: func(key: secret, algorithm: aead-algorithm, nonce: list<u8>, aad: list<u8>, plaintext: list<u8>) -> result<list<u8>, error>;
+
+    aead-decrypt: func(key: secret, algorithm: aead-algorithm, nonce: list<u8>, aad: list<u8>, ciphertext: list<u8>) -> result<list<u8>, error>;
+
+    /// Checks that the first certificate of `chain` is issued, through the others, by one of
+    /// `roots`, and that all are valid at `at`; returns what the first one says. Signatures:
+    /// RSA (PKCS#1 v1.5 and PSS), ECDSA P-256 and P-384, Ed25519. Key usages are not checked.
+    verify-chain: func(chain: list<certificate-source>, roots: list<certificate-source>, at: timestamp) -> result<certificate, error>;
+}
+
+/// A key-value store of the plugin's own, kept in the server's database. Keys are 1 to 255
+/// bytes, values at most 64 KiB, and a plugin holds at most 10 000 keys.
+interface store {
+    use types.{timestamp};
+
+    variant error {
+        /// The key is empty or longer than 255 bytes.
+        invalid-key,
+        /// The value is over 64 KiB.
+        too-large,
+        /// The plugin holds 10 000 keys already.
+        full,
+    }
+
+    /// The value of `key`, unless it is missing or expired.
+    get: func(key: string) -> result<option<list<u8>>, error>;
+
+    /// Sets `key` to `value`; with `expires`, the key is gone from that time on.
+    put: func(key: string, value: list<u8>, expires: option<timestamp>) -> result<_, error>;
+
+    /// Sets `key` only if it is missing (or expired): `false` if it was there. For marks of
+    /// work done once, such as an event handled.
+    add: func(key: string, value: list<u8>, expires: option<timestamp>) -> result<bool, error>;
+
+    /// Removes `key`: `false` if it was missing.
+    delete: func(key: string) -> result<bool, error>;
+
+    /// The keys that start with `prefix`, in byte order, after `after` if given, at most
+    /// `limit` of them (at most 1000).
+    list-keys: func(prefix: string, after: option<string>, limit: u32) -> result<list<string>, error>;
+}
+
+/// The accounts of the server, read-only.
+interface accounts {
+    use types.{account-id, timestamp};
+
+    record account {
+        id: account-id,
+        username: string,
+        display-name: string,
+        created: timestamp,
+        /// Whether the account has a verified email address (never the address itself).
+        has-email: bool,
+        /// The language of its pages: `en` or `zh`.
+        language: string,
+    }
+
+    /// The account, unless there is none of that id (any longer).
+    get: func(account: account-id) -> option<account>;
+}
+
+/// The commerce engine, seen by a product plugin: its own product only. `grant`, `set-seats`
+/// and `revoke` need `allow_grant = true` in the product's configuration, and the audit log
+/// records them as the plugin's.
+interface commerce {
+    use types.{account-id, money, timestamp};
+
+    record entitlement {
+        plan: string,
+        tier: string,
+        /// The end of the time paid (or granted), which may be past.
+        paid-until: timestamp,
+        seats: u32,
+    }
+
+    enum order-status {
+        pending,
+        paid,
+        refunded,
+        closed,
+    }
+
+    record order {
+        id: s64,
+        /// The number the buyer and the payment channel see.
+        number: string,
+        plan: string,
+        /// The payment channel (`[payments.<id>]`).
+        channel: string,
+        /// The channel's id of the payment, once paid.
+        channel-ref: option<string>,
+        price: money,
+        status: order-status,
+        created: timestamp,
+        updated: timestamp,
+    }
+
+    variant error {
+        /// The product does not allow its plugin to grant (`allow_grant`).
+        not-allowed,
+        /// No account of that id.
+        unknown-account,
+        /// The product has no plan of that id.
+        unknown-plan(string),
+        /// No order of the product with that id.
+        unknown-order,
+        /// The request breaks a rule of the engine, such as fewer seats than devices.
+        invalid(string),
+    }
+
+    /// The account's entitlement to the product, if it ever had one.
+    get-entitlement: func(account: account-id) -> option<entitlement>;
+
+    /// The account's orders of the product, newest first (for invoices and the like).
+    orders: func(account: account-id) -> list<order>;
+
+    /// Grants `plan` to the account as an admin would; `reference` (at most 64 bytes) is kept
+    /// with the grant, such as the plugin's own id of what it is for.
+    grant: func(account: account-id, plan: string, reference: string) -> result<entitlement, error>;
+
+    /// Sets the seats of the account's entitlement.
+    set-seats: func(account: account-id, seats: u32) -> result<entitlement, error>;
+
+    /// Takes back what a paid order of the product granted, as a refund does.
+    revoke: func(order: s64) -> result<_, error>;
+}
+
+/// What the WeChat mini program's virtual payment (虚拟支付) needs from the server, without
+/// handing over the mini program's AppSecret or the session keys of its users. Only when
+/// `[wechat]` is configured and the channel is allowed to use it.
+interface wechat {
+    use types.{account-id};
+
+    variant error {
+        /// `[wechat]` is not configured, or the channel may not use it.
+        not-allowed,
+        /// The account has no session of the mini program.
+        no-session,
+        /// WeChat's API failed.
+        failed(string),
+    }
+
+    /// An access token of the mini program, valid for a few minutes at least.
+    access-token: func() -> result<string, error>;
+
+    /// HMAC-SHA256 of `data` with the session key of the account's latest mini program session
+    /// (virtual payment's `signature`).
+    sign-with-session-key: func(account: account-id, data: list<u8>) -> result<list<u8>, error>;
+}
+
+/// What every plugin imports.
+world base {
+    import types;
+    import context;
+    import log;
+    import clock;
+    import random;
+    import http;
+    import crypto;
+    import store;
+}

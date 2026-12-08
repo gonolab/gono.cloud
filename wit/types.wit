@@ -1,0 +1,53 @@
+package gono:commerce@1.0.0;
+
+/// Types shared by the imports and both worlds.
+interface types {
+    /// An account: the server's id of it. Ids are never reused.
+    type account-id = s64;
+
+    /// A point in time: UNIX seconds.
+    type timestamp = s64;
+
+    /// An HTTP header: its name (lower case on the way in) and its value.
+    type header = tuple<string, string>;
+
+    /// An amount of money.
+    record money {
+        /// In the currency's minor unit: 2880 is 28.80 CNY.
+        amount: s64,
+        /// ISO 4217 code: `CNY`, `USD`, ...
+        currency: string,
+    }
+
+    /// Why a plugin refuses what a user asked for.
+    record refusal {
+        /// For programs: lower-case letters, digits and `-`, such as `minor-limit`.
+        code: string,
+        /// For people: shown to the user as it is, in the language of the request.
+        message: string,
+    }
+
+    /// The client a user is on, as far as the server can tell.
+    enum client {
+        /// A browser on a computer.
+        browser,
+        /// A browser on a phone or tablet, outside WeChat.
+        mobile-browser,
+        /// WeChat's built-in browser.
+        wechat-browser,
+        /// The WeChat mini program.
+        mini-program,
+        /// An app of the product (a device signed in to the account API).
+        app,
+    }
+
+    /// An HTTP method.
+    enum method {
+        get,
+        head,
+        post,
+        put,
+        patch,
+        delete,
+    }
+}

@@ -1,0 +1,133 @@
+{
+  "world": "payment",
+  "id": "test-pay",
+  "now": 1800000000,
+  "settings": {
+    "api": "https://api.example.com"
+  },
+  "keys": {
+    "notify": "notify.key"
+  },
+  "http-hosts": [
+    "api.example.com"
+  ],
+  "http": [
+    {
+      "request": {
+        "method": "get",
+        "url": "https://api.example.com/orders/A1"
+      },
+      "response": {
+        "status": 200,
+        "body": "{\"state\":\"paid\",\"transaction\":\"T9\",\"at\":1800000100}"
+      }
+    }
+  ],
+  "calls": [
+    {
+      "call": "supports",
+      "expect": {
+        "receipts": true,
+        "mandates": false
+      }
+    },
+    {
+      "call": "methods",
+      "client": "browser",
+      "language": "en",
+      "expect": [
+        {
+          "id": "test",
+          "kind": "qr"
+        }
+      ]
+    },
+    {
+      "call": "notification",
+      "request": {
+        "headers": [
+          [
+            "x-signature",
+            "Yif6Gk3ClLMrbrAX3yWKtHNyFUJ1qZZeAo2AQbkqTiE="
+          ]
+        ],
+        "body": "{\"order\":\"A1\",\"transaction\":\"T9\",\"amount\":2880,\"currency\":\"CNY\",\"at\":1800000100}"
+      },
+      "expect": {
+        "reports": [
+          {
+            "order": "A1",
+            "kind": "paid",
+            "channel-ref": "T9"
+          }
+        ],
+        "answer": {
+          "status": 200
+        }
+      }
+    },
+    {
+      "call": "notification",
+      "request": {
+        "headers": [
+          [
+            "x-signature",
+            "AAAA"
+          ]
+        ],
+        "body": "{\"order\":\"A1\",\"transaction\":\"T9\",\"amount\":2880,\"currency\":\"CNY\",\"at\":1800000100}"
+      },
+      "expect": {
+        "reports": [],
+        "answer": {
+          "status": 401
+        }
+      }
+    },
+    {
+      "call": "query",
+      "order": {
+        "id": 1,
+        "number": "A1",
+        "account": 42,
+        "product": "input-show",
+        "plan": "month",
+        "description": "Input Show, 1 month",
+        "price": {
+          "amount": 2880,
+          "currency": "CNY"
+        },
+        "created": 1800000000,
+        "expires": 1800007200,
+        "channel-ref": null
+      },
+      "expect": {
+        "ok": {
+          "kind": "paid",
+          "channel-ref": "T9"
+        }
+      }
+    },
+    {
+      "call": "close",
+      "order": {
+        "id": 1,
+        "number": "A1",
+        "account": 42,
+        "product": "input-show",
+        "plan": "month",
+        "description": "Input Show, 1 month",
+        "price": {
+          "amount": 2880,
+          "currency": "CNY"
+        },
+        "created": 1800000000,
+        "expires": 1800007200,
+        "channel-ref": null
+      },
+      "expect": {
+        "ok": null
+      }
+    }
+  ]
+}

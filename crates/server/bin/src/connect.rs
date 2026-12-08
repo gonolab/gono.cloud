@@ -482,6 +482,7 @@ mod tests {
         let limiter = Arc::new(RateLimiter::new());
         let state = AppState {
             db: pool.clone(),
+            plugins: Default::default(),
             auth: Arc::new(Authenticator::new(pool.clone(), limiter.clone())),
             dav,
             uploads,

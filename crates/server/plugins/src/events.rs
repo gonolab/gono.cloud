@@ -1,0 +1,159 @@
+//! The events of product plugins (`interface events` of `wit/product.wit`), delivered to
+//! `on-event` from the engine's outbox.
+
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "runtime")]
+use wasmtime::component::{ComponentType, Lift, Lower};
+
+#[cfg(feature = "runtime")]
+types_only_interface!("gono:commerce/events@1.0.0");
+
+pub use crate::product_types::GrantSource;
+pub use crate::types::{AccountId, Money, Timestamp};
+
+/// An event of the product. Plugins must be idempotent on `id`: delivery is at least once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Event {
+    pub id: i64,
+    pub account: AccountId,
+    pub at: Timestamp,
+    pub kind: EventKind,
+}
+
+/// What happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum EventKind {
+    #[cfg_attr(feature = "runtime", component(name = "order-paid"))]
+    OrderPaid(OrderPaid),
+    #[cfg_attr(feature = "runtime", component(name = "order-refunded"))]
+    OrderRefunded(OrderRefunded),
+    #[cfg_attr(feature = "runtime", component(name = "entitlement-granted"))]
+    EntitlementGranted(EntitlementGranted),
+    #[cfg_attr(feature = "runtime", component(name = "entitlement-ending"))]
+    EntitlementEnding(EntitlementEnd),
+    #[cfg_attr(feature = "runtime", component(name = "entitlement-lapsed"))]
+    EntitlementLapsed(EntitlementEnd),
+    #[cfg_attr(feature = "runtime", component(name = "mandate-created"))]
+    MandateCreated(MandateEvent),
+    #[cfg_attr(feature = "runtime", component(name = "mandate-cancelled"))]
+    MandateCancelled(MandateEvent),
+    #[cfg_attr(feature = "runtime", component(name = "mandate-charge-failed"))]
+    MandateChargeFailed(MandateChargeFailed),
+    #[cfg_attr(feature = "runtime", component(name = "device-registered"))]
+    DeviceRegistered(DeviceEvent),
+    #[cfg_attr(feature = "runtime", component(name = "device-removed"))]
+    DeviceRemoved(DeviceEvent),
+    #[cfg_attr(feature = "runtime", component(name = "account-deleting"))]
+    AccountDeleting,
+    #[cfg_attr(feature = "runtime", component(name = "account-deleted"))]
+    AccountDeleted,
+}
+
+/// `order.paid`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct OrderPaid {
+    pub order: i64,
+    pub number: String,
+    pub plan: String,
+    pub price: Money,
+    pub channel: String,
+}
+
+/// `order.refunded`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct OrderRefunded {
+    pub order: i64,
+    pub number: String,
+    pub refund: Money,
+    pub full: bool,
+}
+
+/// `entitlement.granted`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct EntitlementGranted {
+    pub plan: String,
+    pub tier: String,
+    pub source: GrantSource,
+    pub reference: String,
+    #[cfg_attr(feature = "runtime", component(name = "paid-until"))]
+    pub paid_until: Timestamp,
+    pub seats: u32,
+}
+
+/// `entitlement.ending` and `entitlement.lapsed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct EntitlementEnd {
+    #[cfg_attr(feature = "runtime", component(name = "paid-until"))]
+    pub paid_until: Timestamp,
+}
+
+/// `mandate.created` and `mandate.cancelled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct MandateEvent {
+    pub mandate: i64,
+    pub channel: String,
+    pub plan: String,
+}
+
+/// `mandate.charge_failed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct MandateChargeFailed {
+    pub mandate: i64,
+    pub channel: String,
+    pub plan: String,
+    pub reason: String,
+}
+
+/// `device.registered` and `device.removed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct DeviceEvent {
+    pub device: i64,
+}

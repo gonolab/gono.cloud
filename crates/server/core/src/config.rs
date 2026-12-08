@@ -106,6 +106,10 @@ pub struct Config {
     /// `[pages]`: the product pages, Markdown files of the operator. None by default.
     #[serde(default)]
     pub pages: PagesConfig,
+    /// `[payments.<id>]`: the payment channels, each a plugin ([`crate::payments`]). None by
+    /// default: nothing can be paid.
+    #[serde(default)]
+    pub payments: std::collections::BTreeMap<String, crate::payments::PaymentConfig>,
 }
 
 /// `[pages]`: the public pages of the products, `/products/<product>` and
@@ -1336,6 +1340,9 @@ impl Config {
             resolve(&mut app.secret_file);
         }
         self.products.resolve_relative_paths(base_dir);
+        for payment in self.payments.values_mut() {
+            payment.resolve_relative_paths(base_dir);
+        }
     }
 
     /// Checks every value that parsing alone cannot guarantee.
@@ -1510,6 +1517,42 @@ impl Config {
 
         // [products.<slug>]
         self.products.validate(self.licence.is_some(), &mut reject);
+
+        // [payments.<id>]
+        for (id, payment) in &self.payments {
+            crate::payments::validate(id, payment, self.wechat.enabled, &mut reject);
+        }
+
+        // A sale's channels are payment channels that charge one of its currencies.
+        for product in self.products.iter() {
+            let Some(sale) = &product.sale else { continue };
+            for channel in &sale.channels {
+                let slug = &product.slug;
+                match self.payments.get(channel) {
+                    None => reject(
+                        "products",
+                        format!(
+                            "[products.{slug}.sale]: channels: {channel:?} is not a payment \
+                             channel ([payments.{channel}])"
+                        ),
+                    ),
+                    Some(payment)
+                        if !sale
+                            .currencies()
+                            .any(|currency| payment.currencies.iter().any(|c| c == currency)) =>
+                    {
+                        reject(
+                            "products",
+                            format!(
+                                "[products.{slug}.sale]: channels: [payments.{channel}] charges \
+                                 none of the sale's currencies"
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
 
         // [pages]
         if self
@@ -4002,5 +4045,32 @@ mod tests {
         config.licence = None;
         assert_eq!(issue_keys(&config), ["products"]);
         assert!(parse(MINIMAL).products.is_empty());
+    }
+
+    #[test]
+    fn sale_channels_are_payment_channels() {
+        let config = |channels: &str, currencies: &str| {
+            parse(&format!(
+                "{MINIMAL}\n[licence]\nkey_id = \"cloud-2026-12\"\n{}\n\
+                 [products.example-app.sale]\nchannels = [{channels}]\n\
+                 [products.example-app.sale.prices.CNY]\nyear = \"198.80\"\n\
+                 [payments.pay]\nplugin = \"builtin:test\"\ncurrencies = [{currencies}]\n",
+                crate::products::TESTING
+            ))
+        };
+        config("\"pay\"", "\"CNY\"")
+            .validate()
+            .expect("a channel that charges the sale's currency");
+        let issues = |config: Config| format!("{:?}", config.validate().unwrap_err());
+        let unknown = issues(config("\"card\"", "\"CNY\""));
+        assert!(
+            unknown.contains("is not a payment channel ([payments.card])"),
+            "{unknown}"
+        );
+        let foreign = issues(config("\"pay\"", "\"USD\""));
+        assert!(
+            foreign.contains("charges none of the sale's currencies"),
+            "{foreign}"
+        );
     }
 }

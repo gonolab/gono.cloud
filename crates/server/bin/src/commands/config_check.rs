@@ -8,10 +8,13 @@ use gono_server_core::{
     db::Backend,
 };
 
+use gono_server_plugins::World;
+
 use super::load_config;
 
 /// Validates the config file and prints the effective settings, with relative paths resolved.
-pub fn run(config_path: &Path) -> anyhow::Result<()> {
+/// Loads every plugin, as `serve` would.
+pub async fn run(config_path: &Path) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
 
     let proxies = if config.server.trusted_proxies.is_empty() {
@@ -145,7 +148,34 @@ pub fn run(config_path: &Path) -> anyhow::Result<()> {
         }
     }
 
-    let warnings = config.warnings();
+    let mut warnings = config.warnings();
+    if !config.payments.is_empty() {
+        let set = crate::plugins::load(&super::plugin::bare_host()?, &config).await?;
+        for (id, payment) in &config.payments {
+            let Some(inspection) = set.inspections.get(&(World::Payment, id.clone())) else {
+                continue;
+            };
+            println!(
+                "  {:<31} {} (gono:commerce@{}, sha256 {}); {}; hosts: {}",
+                format!("payments.{id}"),
+                payment.plugin,
+                inspection.version,
+                inspection.sha256,
+                payment.currencies.join(", "),
+                if payment.http_hosts.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    payment.http_hosts.join(", ")
+                },
+            );
+            warnings.extend(
+                payment
+                    .keys
+                    .values()
+                    .filter_map(|path| crate::plugins::readable_by_others(path)),
+            );
+        }
+    }
     if !warnings.is_empty() {
         println!();
         for warning in warnings {

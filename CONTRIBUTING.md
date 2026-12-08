@@ -17,9 +17,11 @@ protocol changes.
 ## Building
 
 You need Rust 1.100 or newer (the `rust-version` of the workspace); CI uses the latest stable
-release. SQLite is compiled in, so no system libraries are needed.
+release. SQLite is compiled in, so no system libraries are needed. The server embeds the plugins
+of `crates/plugins/`, which its build compiles for WebAssembly, so add that target once:
 
 ```sh
+rustup target add wasm32-wasip2
 cargo build
 cargo run -- --config config.toml serve   # copy config.example.toml to config.toml first
 ```

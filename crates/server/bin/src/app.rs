@@ -92,6 +92,12 @@ use crate::{
 pub struct AppState {
     /// Database connection pool.
     pub db: db::Pool,
+    /// The plugins of payment channels and products (`crate::plugins`), current after reloads.
+    #[allow(
+        dead_code,
+        reason = "the engine's payment routes and product hooks will call them"
+    )]
+    pub plugins: Arc<gono_server_plugins::Plugins>,
     /// Device authentication (app passwords) with the shared rate limiter.
     pub auth: Arc<Authenticator>,
     /// The WebDAV endpoint with the single `DavHandler`.
@@ -692,6 +698,7 @@ mod tests {
         let base_url = Url::parse("http://localhost:8080").unwrap();
         let state = AppState {
             db: pool.clone(),
+            plugins: Default::default(),
             auth: Arc::new(Authenticator::new(
                 pool.clone(),
                 Arc::new(RateLimiter::new()),

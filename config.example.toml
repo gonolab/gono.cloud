@@ -417,3 +417,21 @@ key_file = "two-factor.key"
 # Let an address that no account has create one with such a code (needs email_code).
 # Default: false.
 # email_signup = true
+
+# [payments.<id>]
+# A payment channel: a plugin of the world `payment` (docs/plugins.md). The id names it in
+# orders and URLs. `serve` loads the plugins at start; `gono-cloud plugin reload` (or SIGHUP)
+# loads them again. The engine does not call them yet. Default: none.
+# [payments.wechat-pay]
+# The plugin: `builtin:<name>`, or the path of a component file, which needs its SHA-256
+# (`gono-cloud plugin check <file>` prints it) in plugin_sha256.
+# plugin = "builtin:wechat-pay"
+# The currencies the channel charges.
+# currencies = ["CNY"]
+# The only hosts the plugin may send HTTPS requests to.
+# http_hosts = ["api.mch.weixin.qq.com"]
+# Handed to the plugin as JSON. No secrets: those are key files.
+# settings = { mchid = "1900000000" }
+# Key files by name (relative paths start in this file's directory); the plugin names them and
+# never sees their bytes. Keep them 0600 or 0640.
+# keys = { merchant = "keys/wechatpay/apiclient_key.pem" }

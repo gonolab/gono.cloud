@@ -26,6 +26,7 @@ gono-server-connect.workspace = true
 gono-server-core.workspace = true
 gono-server-dav.workspace = true
 gono-server-nextcloud.workspace = true
+gono-server-plugins.workspace = true
 gono-server-relay.workspace = true
 gono-server-s3.workspace = true
 tower-service.workspace = true
@@ -69,6 +70,12 @@ sqlx.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+
+[features]
+default = ["plugins"]
+# Runs plugins (crates/server/plugins with wasmtime). Without it the server builds faster and
+# smaller, and refuses a configuration with plugins (`[payments.*]`).
+plugins = ["gono-server-plugins/runtime"]
 
 [lints]
 workspace = true

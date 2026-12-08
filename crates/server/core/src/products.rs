@@ -23,12 +23,13 @@
 //! - **A sale** (`[products.<slug>.sale]`, [`crate::sales::Sale`]) prices the plans of a
 //!   licence-only product, one price list per currency.
 
-use std::{collections::BTreeMap, fmt, path::PathBuf};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
     entitlements::{self, DEFAULT_SEATS, MAX_SEATS},
+    plugin_config::{self, PluginRef},
     sales::Sale,
     services::Service,
 };
@@ -68,35 +69,6 @@ impl Class {
         match self {
             Self::Remote => "remote",
             Self::LicenceOnly => "licence-only",
-        }
-    }
-}
-
-/// Where a product's plugin comes from (`plugin` of `[products.<slug>]`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginSource {
-    /// `builtin:<name>`: a component embedded in the server binary.
-    Builtin(String),
-    /// A component file of the operator's, pinned by `plugin_sha256`; relative to the
-    /// configuration file's directory.
-    File(PathBuf),
-}
-
-impl<'de> Deserialize<'de> for PluginSource {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Ok(match text.strip_prefix("builtin:") {
-            Some(name) => Self::Builtin(name.to_owned()),
-            None => Self::File(PathBuf::from(text)),
-        })
-    }
-}
-
-impl fmt::Display for PluginSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Builtin(name) => write!(f, "builtin:{name}"),
-            Self::File(path) => write!(f, "{}", path.display()),
         }
     }
 }
@@ -253,11 +225,12 @@ pub struct Product {
     /// once. [`DEFAULT_SEATS`] by default.
     #[serde(default = "default_seats")]
     pub seats: i64,
-    /// Its plugin, optional: `builtin:<name>` or a component file.
+    /// Its plugin, optional: `builtin:<name>` or a component file, relative to the
+    /// configuration file's directory.
     #[serde(default)]
-    pub plugin: Option<PluginSource>,
+    pub plugin: Option<PluginRef>,
     /// The SHA-256 of the plugin file, 64 lower-case hex digits: required for a file, which
-    /// must match it.
+    /// must match it, and refused for a built-in plugin, which is the binary's (D27).
     #[serde(default)]
     pub plugin_sha256: Option<String>,
     /// Whether the plugin may grant its own product directly. Off by default.
@@ -478,11 +451,8 @@ impl Products {
     /// Resolves relative plugin files against `base_dir`, the configuration file's directory.
     pub(crate) fn resolve_relative_paths(&mut self, base_dir: &std::path::Path) {
         for product in &mut self.0 {
-            if let Some(PluginSource::File(path)) = product.plugin.as_mut()
-                && !path.as_os_str().is_empty()
-                && path.is_relative()
-            {
-                *path = base_dir.join(&*path);
+            if let Some(plugin) = product.plugin.as_mut() {
+                plugin.resolve(base_dir);
             }
         }
     }
@@ -573,23 +543,20 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
     }
     match (&product.plugin, &product.plugin_sha256) {
         (None, Some(_)) => fail(format!("{table}: plugin_sha256 without a plugin")),
-        (Some(PluginSource::Builtin(name)), _) if !is_id(name) => fail(format!(
+        (Some(PluginRef::Builtin(name)), _) if !plugin_config::is_id(name) => fail(format!(
             "{table}: plugin builtin:{name} must name a built-in plugin, [a-z0-9-]{{1,32}}"
         )),
-        (Some(PluginSource::File(path)), _) if path.as_os_str().is_empty() => {
-            fail(format!("{table}: plugin must not be empty"));
-        }
-        (Some(PluginSource::File(_)), None) => fail(format!(
+        (Some(PluginRef::Builtin(_)), Some(_)) => fail(format!(
+            "{table}: plugin_sha256 is for plugin files; a built-in plugin is the binary's"
+        )),
+        (Some(PluginRef::File(_)), None) => fail(format!(
             "{table}: plugin_sha256 is required for a plugin file (`gono-cloud config check` \
              prints it)"
         )),
         _ => {}
     }
     if let Some(sha256) = &product.plugin_sha256
-        && (sha256.len() != 64
-            || !sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        && !plugin_config::is_sha256(sha256)
     {
         fail(format!(
             "{table}: plugin_sha256 must be 64 lower-case hex digits"
@@ -884,7 +851,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             products.find("a").unwrap().plugin,
-            Some(PluginSource::Builtin("example".to_owned()))
+            Some(PluginRef::Builtin("example".to_owned()))
         );
         assert_eq!(
             products
@@ -915,6 +882,11 @@ mod tests {
         refused(
             "[products.b]\nname = \"B\"\nplugin = \"builtin:Wechat\"\n",
             "must name a built-in plugin",
+        );
+        refused(
+            "[products.b]\nname = \"B\"\nplugin = \"builtin:example\"\n\
+             plugin_sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n",
+            "a built-in plugin is the binary's",
         );
     }
 

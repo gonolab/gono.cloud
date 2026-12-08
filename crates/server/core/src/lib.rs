@@ -20,6 +20,10 @@
 //! - [`licence`]: the server's licence key and the tokens it signs.
 //! - [`codes`]: activation codes, in batches, each granting a plan of a product once.
 //! - [`orders`]: what accounts bought, kept three years after the account is deleted.
+//! - [`payments`]: the payment channels (`[payments.<id>]`), each a plugin.
+//! - [`plugin_config`]: what the configuration says about a plugin: its component, hash, hosts,
+//!   keys and settings.
+//! - [`plugin_store`]: the key-value store of plugins.
 //! - [`two_factor`]: two-step verification of accounts.
 //! - [`locks`]: persistent WebDAV locks.
 //! - [`uploads`]: chunked upload sessions.
@@ -58,6 +62,9 @@ pub mod meta;
 pub mod orders;
 pub mod password;
 pub mod path;
+pub mod payments;
+pub mod plugin_config;
+pub mod plugin_store;
 pub mod products;
 pub mod rescan;
 pub mod s3;

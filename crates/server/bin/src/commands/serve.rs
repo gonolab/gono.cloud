@@ -96,6 +96,10 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
             None
         }
     };
+    // The plugins of [payments.*], before anything listens: one that does not load stops the
+    // start. `plugin reload` and SIGHUP load them again.
+    let (plugins, plugins_task) =
+        crate::plugins::start(&config, config_path.clone(), &pool).await?;
     let purged = LockStore::new(pool.clone())
         .purge_expired(db::unix_now())
         .await?;
@@ -434,6 +438,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     };
     let state = AppState {
         db: pool.clone(),
+        plugins,
         auth,
         dav,
         uploads,
@@ -520,6 +525,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         task.abort();
     }
     janitor.abort();
+    plugins_task.abort();
     pool.close().await;
     tracing::info!("stopped");
     result
