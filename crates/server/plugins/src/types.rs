@@ -66,6 +66,18 @@ pub struct Money {
     pub currency: String,
 }
 
+/// An organization (template T6): its ID and name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Organization {
+    pub id: i64,
+    pub name: String,
+}
+
 /// Why a plugin said no: a stable code and a message for people.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(

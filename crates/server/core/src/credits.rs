@@ -338,7 +338,7 @@ pub struct Entry {
     pub order_id: Option<i64>,
     /// The hours a usage entry charges, from the start of the first to the end of the last.
     pub hours: Option<(i64, i64)>,
-    /// An admin's note.
+    /// An admin's note, or the note of a plugin's bonus on a top-up.
     pub note: Option<String>,
     pub at: i64,
 }
@@ -477,9 +477,10 @@ pub enum TopUp {
     OtherCurrency(String),
 }
 
-/// Adds the credits of paid order `order_id` of `product` (`amount` in `currency`) to
-/// `user_id`'s balance of the product inside `tx`, creating its billing account in `currency`
-/// if it has none.
+/// Adds the credits of paid order `order_id` of `product` (`amount` in `currency`, a plugin's
+/// bonus included, with its `note`) to `user_id`'s balance of the product inside `tx`, creating
+/// its billing account in `currency` if it has none.
+#[allow(clippy::too_many_arguments)]
 pub async fn top_up_in(
     tx: &mut Tx,
     user_id: i64,
@@ -487,6 +488,7 @@ pub async fn top_up_in(
     currency: &str,
     amount: i64,
     order_id: i64,
+    note: Option<&str>,
     now: i64,
 ) -> Result<TopUp> {
     let account = ensure_in(tx, user_id, product, currency, now).await?;
@@ -501,7 +503,7 @@ pub async fn top_up_in(
             amount,
             order_id: Some(order_id),
             hours: None,
-            note: None,
+            note,
         },
         now,
     )
@@ -891,6 +893,20 @@ pub async fn set_postpaid(
     let account = get_in(&mut tx, user_id, product).await?.unwrap_or(account);
     tx.commit().await?;
     Ok(Ok(account))
+}
+
+/// The credits top-up order `order_id` of `user_id` added, inside `tx`: its list price and a
+/// plugin's bonus; 0 when it added none (a top-up in another currency than the account's).
+pub async fn credited_in(tx: &mut Tx, user_id: i64, order_id: i64) -> Result<i64> {
+    let credited: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(amount), 0) AS SIGNED) FROM credit_entries \
+         WHERE user_id = ? AND order_id = ? AND kind = 'top_up'",
+    )
+    .bind(user_id)
+    .bind(order_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(credited.unwrap_or(0))
 }
 
 /// Takes back the credits of top-up order `order_id` of `product` that its refunds give back,

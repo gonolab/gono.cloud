@@ -81,6 +81,11 @@ pub fn entitlement(plan: &str, tier: &str, paid_until: i64) -> Entitlement {
         tier: tier.into(),
         paid_until,
         seats: 3,
+        tier_until: None,
+        next_tier: None,
+        trial: false,
+        perpetual: false,
+        updates_until: None,
     }
 }
 
@@ -106,6 +111,7 @@ impl Accounts for FakeAccounts {
                 created: NOW - 400 * DAY,
                 has_email: true,
                 language: "en".into(),
+                organization: None,
             },
         )))
     }
@@ -120,6 +126,7 @@ pub fn account(id: i64, username: &str, display_name: &str, has_email: bool, zh:
         created: NOW - 400 * DAY,
         has_email,
         language: if zh { "zh" } else { "en" }.into(),
+        organization: None,
     }
 }
 
@@ -303,16 +310,19 @@ fn is_key_value(line: &str) -> bool {
 }
 
 /// A purchase of `plan` by `account` through WeChat Pay at ¥98.00; `channel` empty for a trial.
+/// Its tier is the plan's id up to its last `-`, as the templates name plans (`s50-month`).
 pub fn purchase(account: i64, plan: &str, channel: &str) -> Purchase {
     Purchase {
         account,
         plan: plan.into(),
+        tier: plan.rsplit_once('-').map_or(plan, |(tier, _)| tier).into(),
         channel: channel.into(),
         price: Money {
             amount: 9800,
             currency: "CNY".into(),
         },
         client: Client::Browser,
+        organization: None,
     }
 }
 

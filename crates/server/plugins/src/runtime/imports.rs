@@ -477,6 +477,32 @@ impl store::Host for State {
     }
 }
 
+fn storage(storage: services::Storage) -> accounts::Storage {
+    accounts::Storage {
+        files: storage.files,
+        uploads: storage.uploads,
+        quota: storage.quota,
+        source: match storage.source {
+            services::QuotaSource::Admin => accounts::QuotaSource::Admin,
+            services::QuotaSource::Tier { product, tier } => {
+                accounts::QuotaSource::Tier(accounts::QuotaTier { product, tier })
+            }
+            services::QuotaSource::Default => accounts::QuotaSource::Default,
+            services::QuotaSource::Unlimited => accounts::QuotaSource::Unlimited,
+        },
+        read_only: storage.read_only,
+        grace: storage.grace.map(|grace| accounts::Grace {
+            reason: match grace.reason {
+                services::GraceReason::Quota => accounts::GraceReason::Quota,
+                services::GraceReason::Service => accounts::GraceReason::Service,
+                services::GraceReason::Unfunded => accounts::GraceReason::Unfunded,
+            },
+            since: grace.since,
+            ends_at: grace.ends_at,
+        }),
+    }
+}
+
 impl accounts::Host for State {
     async fn get(&mut self, account: AccountId) -> wasmtime::Result<Option<accounts::Account>> {
         let accounts = self.services.accounts.clone();
@@ -488,8 +514,20 @@ impl accounts::Host for State {
                 created: account.created,
                 has_email: account.has_email,
                 language: account.language,
+                organization: account.organization,
             })),
             Err(error) => Err(self.host_failed("accounts.get", error)),
+        }
+    }
+
+    async fn get_storage(
+        &mut self,
+        account: AccountId,
+    ) -> wasmtime::Result<Option<accounts::Storage>> {
+        let accounts = self.services.accounts.clone();
+        match accounts.storage(account).await {
+            Ok(found) => Ok(found.map(storage)),
+            Err(error) => Err(self.host_failed("accounts.get-storage", error)),
         }
     }
 }
@@ -499,7 +537,12 @@ fn entitlement(entitlement: services::Entitlement) -> commerce::Entitlement {
         plan: entitlement.plan,
         tier: entitlement.tier,
         paid_until: entitlement.paid_until,
+        tier_until: entitlement.tier_until,
+        next_tier: entitlement.next_tier,
+        trial: entitlement.trial,
         seats: entitlement.seats,
+        perpetual: entitlement.perpetual,
+        updates_until: entitlement.updates_until,
     }
 }
 

@@ -7,8 +7,8 @@
 //! plugin_sha256 = "..."          # gono-cloud plugin check prints it
 //! ```
 //!
-//! with settings such as `{"features": {"pro": ["sync", "files"]}}` and a key named `partner`
-//! (a secret) for partner codes. What it shows:
+//! with settings such as `{"features": {"pro": ["sync", "files"]}, "bonus_percent": 10}` and a
+//! key named `partner` (a secret) for partner codes. What it shows:
 //!
 //! - `may-buy`: a lifetime plan once per account (`commerce.get-entitlement`).
 //! - `adjust-grant`: a note on grants from codes.
@@ -16,15 +16,18 @@
 //! - `redeem-foreign`: partner codes `P-<plan>-<serial>-<mac>`, checked with HMAC-SHA256 under
 //!   the named key `partner` and used once (`store.add`).
 //! - `on-event`: counts each account's paid orders in the store, idempotent on the event ID.
-//! - `handle`: a page with widgets and a feedback form on the web, a JSON status for devices.
+//! - `top-up-bonus`: `bonus_percent` of the credits of each top-up for free.
+//! - `handle`: a page with widgets and a feedback form on the web, a JSON status for devices
+//!   with the tier, the organization holding the account (`accounts.get`) and its storage
+//!   (`accounts.get-storage`).
 
 use std::collections::BTreeMap;
 
 use gono_plugin_sdk::encoding::hex_encode;
 use gono_plugin_sdk::product::{
-    Block, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Device, Event, EventKind, Field,
-    FieldKind, Form, Grant, GrantSource, NoticeKind, Principal, Product, Purchase, Request,
-    Response, Surface, Table, accounts, commerce, json, markdown, notice, page,
+    Block, Bonus, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Device, Event, EventKind,
+    Field, FieldKind, Form, Grant, GrantSource, NoticeKind, Principal, Product, Purchase, Request,
+    Response, Surface, Table, TopUp, accounts, commerce, json, markdown, notice, page,
 };
 use gono_plugin_sdk::types::{AccountId, Method, Refusal};
 use gono_plugin_sdk::{crypto, form, money, settings, store};
@@ -35,6 +38,9 @@ struct Settings {
     /// Features by tier, for licence tokens.
     #[serde(default)]
     features: BTreeMap<String, Vec<String>>,
+    /// The share of a top-up's credits added for free, in percent (0 to 100).
+    #[serde(default)]
+    bonus_percent: u8,
 }
 
 fn refusal(code: &str, message: &str) -> Refusal {
@@ -157,6 +163,21 @@ impl Product for Example {
             .map_err(|error| format!("{error:?}"))
     }
 
+    fn top_up_bonus(top_up: TopUp) -> Bonus {
+        let settings: Settings = settings().unwrap_or_default();
+        let percent = settings.bonus_percent.min(100);
+        if percent == 0 {
+            return Bonus {
+                amount: 0,
+                note: None,
+            };
+        }
+        Bonus {
+            amount: top_up.credits.amount * i64::from(percent) / 100,
+            note: Some(format!("{percent}% bonus")),
+        }
+    }
+
     fn handle(request: Request) -> Response {
         match (
             request.surface,
@@ -187,11 +208,25 @@ impl Product for Example {
             ),
             (Surface::Api, Method::Get, "status", Principal::Device(device)) => {
                 let entitlement = commerce::get_entitlement(device.account);
+                let organization = accounts::get(device.account)
+                    .and_then(|account| account.organization)
+                    .map(|organization| organization.name);
+                let storage = accounts::get_storage(device.account).map(|storage| {
+                    serde_json::json!({
+                        "used": storage.files + storage.uploads,
+                        "quota": storage.quota,
+                        "read_only": storage.read_only,
+                    })
+                });
                 json(
                     200,
                     &serde_json::json!({
                         "plan": entitlement.as_ref().map(|e| e.plan.clone()),
+                        "tier": entitlement.as_ref().map(|e| e.tier.clone()),
                         "paid_until": entitlement.as_ref().map(|e| e.paid_until),
+                        "updates_until": entitlement.as_ref().and_then(|e| e.updates_until),
+                        "organization": organization,
+                        "storage": storage,
                     }),
                 )
             }

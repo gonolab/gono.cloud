@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use gono_server_core::{db::Pool, plugin_store};
 use serde::{Deserialize, Serialize};
 
+pub use crate::types::Organization;
 use crate::types::{AccountId, Header, Method, Money, Timestamp};
 
 pub use gono_server_core::plugin_store::Refused;
@@ -344,12 +345,60 @@ pub struct Account {
     pub created: Timestamp,
     pub has_email: bool,
     pub language: String,
+    /// The organization it is the holder of; `None` for a person's account.
+    pub organization: Option<Organization>,
+}
+
+/// Where an account's quota comes from (`quota-source`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuotaSource {
+    Admin,
+    Tier { product: String, tier: String },
+    Default,
+    Unlimited,
+}
+
+/// Why an account's grace period runs (`grace-reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GraceReason {
+    Quota,
+    Service,
+    Unfunded,
+}
+
+/// An account's grace period (`grace`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grace {
+    pub reason: GraceReason,
+    pub since: Timestamp,
+    pub ends_at: Timestamp,
+}
+
+/// What an account stores and its quota, as `accounts.storage` tells plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Storage {
+    pub files: u64,
+    pub uploads: u64,
+    /// `None`: unlimited.
+    pub quota: Option<u64>,
+    pub source: QuotaSource,
+    pub read_only: bool,
+    pub grace: Option<Grace>,
 }
 
 /// The `accounts` import of product plugins.
 #[async_trait]
 pub trait Accounts: Send + Sync {
     async fn get(&self, account: AccountId) -> anyhow::Result<Option<Account>>;
+
+    /// What the account stores and its quota; `None` without such an account (the default:
+    /// an implementation that knows no storage).
+    async fn storage(&self, account: AccountId) -> anyhow::Result<Option<Storage>> {
+        let _ = account;
+        Ok(None)
+    }
 }
 
 /// An entitlement to the plugin's product.
@@ -358,7 +407,13 @@ pub struct Entitlement {
     pub plan: String,
     pub tier: String,
     pub paid_until: Timestamp,
+    /// When `tier` gives way to `next_tier`; `None` when it runs until `paid_until`.
+    pub tier_until: Option<Timestamp>,
+    pub next_tier: Option<String>,
+    pub trial: bool,
     pub seats: u32,
+    pub perpetual: bool,
+    pub updates_until: Option<Timestamp>,
 }
 
 /// The state of an order.

@@ -394,10 +394,15 @@ impl Engine {
             let purchase = hooks::Purchase {
                 user_id: sign.user_id,
                 plan: trial.to_owned(),
+                tier: product
+                    .plan(trial)
+                    .map(|plan| plan.tier.clone())
+                    .unwrap_or_default(),
                 channel: sign.channel.to_owned(),
                 amount: 0,
                 currency: String::new(),
                 client: payments::hook_client(sign.client),
+                organization: hooks::holder_of(&self.db, sign.user_id).await?,
             };
             if let Err(refusal) = hooks::may_buy(&self.products, sign.product, &purchase).await? {
                 return Ok(Err(SignError::Checkout(CheckoutError::Plugin(refusal))));

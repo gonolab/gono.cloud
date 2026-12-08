@@ -82,6 +82,16 @@ pub trait Product {
         let _ = request;
         Response::NotFound
     }
+
+    /// Before a paid top-up of prepaid credits is credited: credits to add for free, from 0 to
+    /// the credits bought. None by default.
+    fn top_up_bonus(top_up: TopUp) -> Bonus {
+        let _ = top_up;
+        Bonus {
+            amount: 0,
+            note: None,
+        }
+    }
 }
 
 /// Exports a type that implements [`Product`] as the plugin.
@@ -122,12 +132,15 @@ macro_rules! export_product {
     (@hook handle) => {
         $crate::product::bindings::exports::gono::commerce::hooks::HookSet::HANDLE
     };
+    (@hook top_up_bonus) => {
+        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::TOP_UP_BONUS
+    };
     (@hook $other:ident) => {
         ::core::compile_error!(::core::concat!(
             "`",
             ::core::stringify!($other),
             "` is no hook of a product plugin; the hooks are may_buy, adjust_grant, \
-             licence_claims, redeem, redeem_foreign, on_event and handle"
+             licence_claims, redeem, redeem_foreign, on_event, handle and top_up_bonus"
         ))
     };
     ($ty:ty $(,)?) => {
@@ -140,7 +153,8 @@ macro_rules! export_product {
                 redeem,
                 redeem_foreign,
                 on_event,
-                handle
+                handle,
+                top_up_bonus
             ]
         );
     };
@@ -212,6 +226,12 @@ macro_rules! export_product {
             impl exports::handle::Guest for __GonoProduct {
                 fn handle(request: $crate::product::Request) -> $crate::product::Response {
                     <$ty as $crate::product::Product>::handle(request)
+                }
+            }
+
+            impl exports::top_up_bonus::Guest for __GonoProduct {
+                fn top_up_bonus(top_up: $crate::product::TopUp) -> $crate::product::Bonus {
+                    <$ty as $crate::product::Product>::top_up_bonus(top_up)
                 }
             }
 

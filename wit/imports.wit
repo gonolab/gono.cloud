@@ -234,7 +234,7 @@ interface store {
 
 /// The accounts of the server, read-only.
 interface accounts {
-    use types.{account-id, timestamp};
+    use types.{account-id, organization, timestamp};
 
     record account {
         id: account-id,
@@ -245,10 +245,75 @@ interface accounts {
         has-email: bool,
         /// The language of its pages: `en` or `zh`.
         language: string,
+        /// The organization the account is the holder of (template T6): what the organization
+        /// buys belongs to it, nobody signs in as it, and the organization's payer acts for it.
+        /// None for a person's account.
+        organization: option<organization>,
+    }
+
+    /// What an account stores and the quota it has (template T4): one quota over its files,
+    /// WebDAV and S3.
+    record storage {
+        /// Bytes of its files.
+        files: u64,
+        /// Bytes of its unfinished uploads (S3 multipart uploads, chunked uploads).
+        uploads: u64,
+        /// The quota in bytes; none: unlimited.
+        quota: option<u64>,
+        /// Where the quota comes from.
+        source: quota-source,
+        /// It stores more than its quota: it may read, move and delete, but writes nothing new
+        /// until it fits again.
+        read-only: bool,
+        /// The grace period that runs, if any.
+        grace: option<grace>,
+    }
+
+    variant quota-source {
+        /// An admin set it for the account.
+        admin,
+        /// A tier the account has now: the largest quota of those tiers.
+        tier(quota-tier),
+        /// The server's default (`[quota] default`).
+        default,
+        /// Nothing limits the account.
+        unlimited,
+    }
+
+    record quota-tier {
+        /// The product, which may be another plugin's.
+        product: string,
+        /// The tier.
+        tier: string,
+    }
+
+    /// A grace period: after it, an admin may clean the account up (`gono-cloud quota
+    /// cleanup`). The server tells the account by mail as it runs. It ends when the account
+    /// fits its quota again or its file services open again (it renews, tops up or pays).
+    record grace {
+        reason: grace-reason,
+        /// Since when.
+        since: timestamp,
+        /// When it ends.
+        ends-at: timestamp,
+    }
+
+    enum grace-reason {
+        /// It stores more than its quota, such as after a larger plan lapsed.
+        quota,
+        /// It stores files while the file services a tier gave it lapsed: they are closed until
+        /// it renews.
+        service,
+        /// It stores files while the file services its metered usage gave it are closed: its
+        /// credits ran out, its cap is reached or a bill is overdue.
+        unfunded,
     }
 
     /// The account, unless there is none of that id (any longer).
     get: func(account: account-id) -> option<account>;
+
+    /// What the account stores and its quota now, unless there is no account of that id.
+    get-storage: func(account: account-id) -> option<storage>;
 }
 
 /// The commerce engine, seen by a product plugin: its own product only. `grant`, `set-seats`
@@ -258,11 +323,30 @@ interface commerce {
     use types.{account-id, money, timestamp};
 
     record entitlement {
+        /// The plan of the period that runs now; of the last one that ran once it lapsed. Of a
+        /// perpetual licence, while no time of its tier or a higher one runs: the licence's.
         plan: string,
+        /// That period's tier.
         tier: string,
         /// The end of the time paid (or granted), which may be past.
         paid-until: timestamp,
+        /// When `tier` gives way to `next-tier`, such as a higher tier's time ending before a
+        /// lower tier's that waits behind it. None when `tier` runs until `paid-until` (or, of
+        /// a perpetual licence, for good).
+        tier-until: option<timestamp>,
+        /// The tier that follows at `tier-until`.
+        next-tier: option<string>,
+        /// The period that runs now is a free trial's.
+        trial: bool,
+        /// Devices that may hold a licence at once, add-on seats included.
         seats: u32,
+        /// It holds a perpetual licence (template T2): it never lapses, and while no time of a
+        /// higher tier runs, its tier and plan are the licence's.
+        perpetual: bool,
+        /// Of a perpetual licence: the end of its update period. Time of its tier or a higher
+        /// one counts (a renewal of the updates, a subscription of such a tier); time of a
+        /// lower tier does not. None without a licence.
+        updates-until: option<timestamp>,
     }
 
     enum order-status {

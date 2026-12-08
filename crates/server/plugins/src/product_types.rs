@@ -8,7 +8,7 @@ use wasmtime::component::{ComponentType, Lift, Lower};
 #[cfg(feature = "runtime")]
 types_only_interface!("gono:commerce/product-types@1.0.0");
 
-pub use crate::types::{AccountId, Client, Header, Method, Money, Timestamp};
+pub use crate::types::{AccountId, Client, Header, Method, Money, Organization, Timestamp};
 
 /// An order about to be placed (`may-buy`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,9 +20,44 @@ pub use crate::types::{AccountId, Client, Header, Method, Money, Timestamp};
 pub struct Purchase {
     pub account: AccountId,
     pub plan: String,
+    /// The plan's tier.
+    pub tier: String,
     pub channel: String,
     pub price: Money,
     pub client: Client,
+    /// The organization `account` is the holder of, when an organization buys.
+    #[serde(default)]
+    pub organization: Option<Organization>,
+}
+
+/// A paid top-up of prepaid credits about to be credited (`top-up-bonus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct TopUp {
+    pub account: AccountId,
+    pub plan: String,
+    pub order: i64,
+    /// The credits it buys: the plan's list price.
+    pub credits: Money,
+    /// What the buyer paid.
+    pub paid: Money,
+}
+
+/// Credits a plugin adds to a top-up (`top-up-bonus`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Bonus {
+    /// Minor units of the top-up's currency.
+    pub amount: i64,
+    pub note: Option<String>,
 }
 
 /// Where a grant comes from.

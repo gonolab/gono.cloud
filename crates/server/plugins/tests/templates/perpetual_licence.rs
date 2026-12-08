@@ -44,6 +44,7 @@ async fn without_settings_the_template_changes_nothing() {
             redeem_foreign: false,
             on_event: false,
             handle: false,
+            top_up_bonus: false,
         }
     );
     let renewal = grant(1, "standard", "standard", 12, GrantSource::Order);

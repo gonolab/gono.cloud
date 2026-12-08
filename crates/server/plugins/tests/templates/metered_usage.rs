@@ -84,6 +84,7 @@ async fn without_settings_the_template_changes_nothing() {
             redeem_foreign: false,
             on_event: true,
             handle: false,
+            top_up_bonus: false,
         }
     );
     assert_eq!(plugin.on_event(&credits_low(1, 2)).await.unwrap(), Ok(()));

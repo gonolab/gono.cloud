@@ -16,6 +16,7 @@ use gono_server_core::{
     entitlements::{self, NewGrant, Source},
     events as outbox, hooks, orders,
     products::Products,
+    quota::{self, Quotas},
     refunds::{self, Effect, NewRefund},
     users::{self, CreatedVia},
 };
@@ -23,9 +24,12 @@ use gono_server_core::{
 use crate::{
     Plugins,
     events::{self, EntitlementEnd, EventKind},
-    product_types::{Claim, CodeInfo, Device, Grant, GrantSource, Purchase},
-    services::{Account, Accounts, Commerce, CommerceError, Entitlement, Order, OrderStatus},
-    types::{AccountId, Client, Money, Refusal},
+    product_types::{Bonus, Claim, CodeInfo, Device, Grant, GrantSource, Purchase, TopUp},
+    services::{
+        Account, Accounts, Commerce, CommerceError, Entitlement, Grace, GraceReason, Order,
+        OrderStatus, QuotaSource, Storage,
+    },
+    types::{AccountId, Client, Money, Organization, Refusal},
 };
 
 /// The longest reference a plugin keeps with its grant (`commerce.grant`), in bytes.
@@ -50,6 +54,7 @@ fn exports_of(hooks: crate::Hooks) -> hooks::Exports {
         redeem_foreign: hooks.redeem_foreign,
         on_event: hooks.on_event,
         handle: hooks.handle,
+        top_up_bonus: hooks.top_up_bonus,
     }
 }
 
@@ -116,6 +121,13 @@ fn draft_of(draft: &hooks::Draft, grant: Grant) -> hooks::Draft {
     }
 }
 
+fn organization(organization: &hooks::Organization) -> Organization {
+    Organization {
+        id: organization.id,
+        name: organization.name.clone(),
+    }
+}
+
 fn refusal(refusal: Refusal) -> hooks::Refusal {
     hooks::Refusal {
         code: refusal.code,
@@ -141,12 +153,14 @@ impl hooks::Hooks for PluginHooks {
         let asked = Purchase {
             account: purchase.user_id,
             plan: purchase.plan.clone(),
+            tier: purchase.tier.clone(),
             channel: purchase.channel.clone(),
             price: Money {
                 amount: purchase.amount,
                 currency: purchase.currency.clone(),
             },
             client: client(purchase.client),
+            organization: purchase.organization.as_ref().map(organization),
         };
         match plugin.may_buy(&asked).await {
             Ok(answer) => Ok(answer.map_err(refusal)),
@@ -211,6 +225,31 @@ impl hooks::Hooks for PluginHooks {
             }))),
             Ok(Ok(None)) => Ok(Ok(None)),
             Ok(Err(answer)) => Ok(Err(refusal(answer))),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn top_up_bonus(
+        &self,
+        product: &str,
+        top_up: &hooks::TopUp,
+    ) -> Result<hooks::Bonus, String> {
+        let Some(plugin) = self.plugin(product) else {
+            return Ok(hooks::Bonus::default());
+        };
+        let money = |amount| Money {
+            amount,
+            currency: top_up.currency.clone(),
+        };
+        let asked = TopUp {
+            account: top_up.user_id,
+            plan: top_up.plan.clone(),
+            order: top_up.order_id,
+            credits: money(top_up.credits),
+            paid: money(top_up.paid),
+        };
+        match plugin.top_up_bonus(&asked).await {
+            Ok(Bonus { amount, note }) => Ok(hooks::Bonus { amount, note }),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -436,9 +475,11 @@ fn seat_reason(reason: &str) -> Option<events::SeatReason> {
     })
 }
 
-/// The `accounts` import: the account's public facts, never its email address or identities.
+/// The `accounts` import: the account's public facts, never its email address or identities,
+/// and its storage and quota.
 pub struct EngineAccounts {
     pub pool: Pool,
+    pub quotas: Quotas,
 }
 
 #[async_trait]
@@ -448,6 +489,10 @@ impl Accounts for EngineAccounts {
             return Ok(None);
         };
         let has_email = users::has_email(&self.pool, account).await?;
+        let organization = hooks::holder_of(&self.pool, account)
+            .await?
+            .as_ref()
+            .map(organization);
         Ok(Some(Account {
             id: user.id,
             username: user.username.as_str().to_owned(),
@@ -462,6 +507,35 @@ impl Accounts for EngineAccounts {
                 "en"
             }
             .to_owned(),
+            organization,
+        }))
+    }
+
+    async fn storage(&self, account: AccountId) -> anyhow::Result<Option<Storage>> {
+        if users::by_id(&self.pool, account).await?.is_none() {
+            return Ok(None);
+        }
+        let status = self.quotas.status(account, db::unix_now()).await?;
+        Ok(Some(Storage {
+            files: status.usage.files,
+            uploads: status.usage.uploads,
+            quota: status.limit.bytes,
+            read_only: status.read_only(),
+            source: match status.limit.source {
+                quota::Source::Own => QuotaSource::Admin,
+                quota::Source::Tier { product, tier } => QuotaSource::Tier { product, tier },
+                quota::Source::Default => QuotaSource::Default,
+                quota::Source::Unlimited => QuotaSource::Unlimited,
+            },
+            grace: status.grace.map(|grace| Grace {
+                reason: match grace.reason {
+                    quota::Reason::Quota => GraceReason::Quota,
+                    quota::Reason::Service => GraceReason::Service,
+                    quota::Reason::Unfunded => GraceReason::Unfunded,
+                },
+                since: grace.since,
+                ends_at: grace.ends_at,
+            }),
         }))
     }
 }
@@ -475,11 +549,18 @@ pub struct EngineCommerce {
 }
 
 fn entitlement(entitlement: &entitlements::Entitlement) -> Entitlement {
+    // The tier gives way only when another one follows it.
+    let next_tier = entitlement.next_tier.clone();
     Entitlement {
         plan: entitlement.plan.clone(),
         tier: entitlement.tier.clone(),
         paid_until: entitlement.paid_until,
+        tier_until: next_tier.as_ref().map(|_| entitlement.tier_until),
+        next_tier,
+        trial: entitlement.trial,
         seats: seats_u32(entitlement.seats),
+        perpetual: entitlement.perpetual,
+        updates_until: entitlement.updates_until,
     }
 }
 

@@ -9,7 +9,7 @@ use super::Wasm;
 use super::bindings::exports::gono::commerce::hooks::HookSet;
 use super::bindings::exports::gono::commerce::{
     adjust_grant, channel, handle, hooks, licence_claims, mandates, may_buy, on_event, receipts,
-    redeem, redeem_foreign,
+    redeem, redeem_foreign, top_up_bonus,
 };
 use super::imports::State;
 use crate::events::Event;
@@ -17,7 +17,9 @@ use crate::payment_types::{
     Action, Error as PaymentError, Mandate, MandateReport, Method, NotificationRequest, Notified,
     Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
 };
-use crate::product_types::{Claim, CodeInfo, Device, Grant, Purchase, Request, Response};
+use crate::product_types::{
+    Bonus, Claim, CodeInfo, Device, Grant, Purchase, Request, Response, TopUp,
+};
 use crate::types::{AccountId, Client, Refusal, Timestamp};
 use crate::{CallError, Hooks, Inspection, LoadError, Payment, Plugin, Product, World};
 
@@ -113,6 +115,9 @@ pub(crate) async fn plugin(wasm: Arc<Wasm>, inspection: &Inspection) -> Result<P
                 })?,
                 on_event: export(inspection, "on-event", || on_event::GuestIndices::new(pre))?,
                 handle: export(inspection, "handle", || handle::GuestIndices::new(pre))?,
+                top_up_bonus: export(inspection, "top-up-bonus", || {
+                    top_up_bonus::GuestIndices::new(pre)
+                })?,
                 wasm: wasm.clone(),
             };
             let product = &plugin;
@@ -139,6 +144,9 @@ pub(crate) async fn plugin(wasm: Arc<Wasm>, inspection: &Inspection) -> Result<P
                                 i.load(&mut store, &instance)?;
                             }
                             if let Some(i) = &product.handle {
+                                i.load(&mut store, &instance)?;
+                            }
+                            if let Some(i) = &product.top_up_bonus {
                                 i.load(&mut store, &instance)?;
                             }
                             let Some(listing) = &listing else {
@@ -308,6 +316,7 @@ struct WasmProduct {
     redeem_foreign: Option<redeem_foreign::GuestIndices>,
     on_event: Option<on_event::GuestIndices>,
     handle: Option<handle::GuestIndices>,
+    top_up_bonus: Option<top_up_bonus::GuestIndices>,
 }
 
 impl WasmProduct {
@@ -343,7 +352,12 @@ impl WasmProduct {
             "redeem-foreign",
         )?;
         keep(&mut self.on_event, listed(HookSet::ON_EVENT), "on-event")?;
-        keep(&mut self.handle, listed(HookSet::HANDLE), "handle")
+        keep(&mut self.handle, listed(HookSet::HANDLE), "handle")?;
+        keep(
+            &mut self.top_up_bonus,
+            listed(HookSet::TOP_UP_BONUS),
+            "top-up-bonus",
+        )
     }
 }
 
@@ -362,6 +376,7 @@ impl Product for WasmProduct {
             redeem_foreign: self.redeem_foreign.is_some(),
             on_event: self.on_event.is_some(),
             handle: self.handle.is_some(),
+            top_up_bonus: self.top_up_bonus.is_some(),
         }
     }
 
@@ -431,5 +446,13 @@ impl Product for WasmProduct {
         };
         invoke!(self.wasm, "handle", indices, |guest, store| guest
             .call_handle(store, request))
+    }
+
+    async fn top_up_bonus(&self, top_up: &TopUp) -> Result<Bonus, CallError> {
+        let Some(indices) = &self.top_up_bonus else {
+            return Ok(Bonus::default());
+        };
+        invoke!(self.wasm, "top-up-bonus", indices, |guest, store| guest
+            .call_top_up_bonus(store, top_up))
     }
 }

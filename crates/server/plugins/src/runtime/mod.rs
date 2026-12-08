@@ -35,7 +35,7 @@ const TICK: Duration = Duration::from_millis(50);
 const GRACE: Duration = Duration::from_secs(1);
 
 /// The interfaces of `gono:commerce` each world exports, and those it may import.
-const PRODUCT_EXPORTS: [&str; 8] = [
+const PRODUCT_EXPORTS: [&str; 9] = [
     "hooks",
     "may-buy",
     "adjust-grant",
@@ -44,6 +44,7 @@ const PRODUCT_EXPORTS: [&str; 8] = [
     "redeem-foreign",
     "on-event",
     "handle",
+    "top-up-bonus",
 ];
 const PAYMENT_EXPORTS: [&str; 3] = ["channel", "receipts", "mandates"];
 const BASE_IMPORTS: [&str; 8] = [

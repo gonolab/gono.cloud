@@ -381,8 +381,9 @@ pub(crate) async fn refund_in(
     Ok(Ok(refund))
 }
 
-/// Takes back the credits a top-up `order` bought, or reopens the bill it paid, for refunds
-/// of `refunded` in all, the last with `effect`.
+/// Takes back the credits a top-up `order` added (a plugin's bonus included), or reopens the
+/// bill it paid, for refunds of `refunded` in all, the last with `effect`: all of them for a
+/// full refund, their share of the price refunded for a shrinking one.
 async fn metered_in(
     tx: &mut Tx,
     products: &Products,
@@ -401,15 +402,17 @@ async fn metered_in(
         && products
             .plan(&order.product, &order.plan)
             .is_some_and(|(_, plan)| plan.credits);
+    if !credits || effect == Effect::Keep {
+        return Ok(());
+    }
+    let credited = credits::credited_in(tx, order.user_id, order.id).await?;
     let bought = match effect {
-        _ if !credits => return Ok(()),
-        Effect::Keep => return Ok(()),
-        Effect::Full => order.list_amount,
         Effect::Shrink => {
-            let share = i128::from(order.list_amount) * i128::from(refunded)
-                / i128::from(order.amount.max(1));
-            i64::try_from(share.min(i128::from(order.list_amount))).unwrap_or(0)
+            let share =
+                i128::from(credited) * i128::from(refunded) / i128::from(order.amount.max(1));
+            i64::try_from(share.min(i128::from(credited))).unwrap_or(0)
         }
+        _ => credited,
     };
     credits::take_back_in(tx, order.user_id, &order.product, order.id, bought, now).await?;
     Ok(())

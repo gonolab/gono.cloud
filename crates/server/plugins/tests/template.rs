@@ -48,12 +48,22 @@ impl Commerce for FakeCommerce {
                 tier: "basic".into(),
                 paid_until: NOW + 500 * DAY,
                 seats: 3,
+                tier_until: None,
+                next_tier: None,
+                trial: false,
+                perpetual: false,
+                updates_until: None,
             }),
             2 => Some(Entitlement {
                 plan: "pro-year".into(),
                 tier: "pro".into(),
                 paid_until: NOW - DAY,
                 seats: 5,
+                tier_until: None,
+                next_tier: None,
+                trial: false,
+                perpetual: false,
+                updates_until: None,
             }),
             _ => None,
         })
@@ -121,6 +131,7 @@ impl Accounts for FakeAccounts {
             created: NOW - 400 * DAY,
             has_email: false,
             language: if account == 1 { "zh" } else { "en" }.into(),
+            organization: None,
         }))
     }
 }
@@ -191,12 +202,14 @@ fn purchase(account: i64, plan: &str) -> Purchase {
     Purchase {
         account,
         plan: plan.into(),
+        tier: plan.split('-').next().unwrap_or(plan).into(),
         channel: "wechat-pay".into(),
         price: Money {
             amount: 9800,
             currency: "CNY".into(),
         },
         client: Client::Browser,
+        organization: None,
     }
 }
 
@@ -267,6 +280,7 @@ async fn without_settings_the_template_changes_nothing() {
             redeem_foreign: false,
             on_event: true,
             handle: true,
+            top_up_bonus: false,
         }
     );
 

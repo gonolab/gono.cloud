@@ -57,7 +57,7 @@ use payment_types::{
     Action, Error as PaymentError, Mandate, MandateReport, Method, NotificationRequest, Notified,
     Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
 };
-use product_types::{Claim, CodeInfo, Device, Grant, Purchase, Request, Response};
+use product_types::{Bonus, Claim, CodeInfo, Device, Grant, Purchase, Request, Response, TopUp};
 use types::Timestamp;
 use types::{AccountId, Client, Refusal};
 
@@ -405,6 +405,7 @@ pub struct Hooks {
     pub redeem_foreign: bool,
     pub on_event: bool,
     pub handle: bool,
+    pub top_up_bonus: bool,
 }
 
 /// A product plugin (`world product`). Every hook is optional: without it (see [`Hooks`]), the
@@ -433,6 +434,11 @@ pub trait Product: Send + Sync {
     ) -> Result<Result<Option<Grant>, Refusal>, CallError>;
     async fn on_event(&self, event: &Event) -> Result<Result<(), String>, CallError>;
     async fn handle(&self, request: &Request) -> Result<Response, CallError>;
+    /// Credits added to a top-up for free; none by default (a plugin without the hook).
+    async fn top_up_bonus(&self, top_up: &TopUp) -> Result<Bonus, CallError> {
+        let _ = top_up;
+        Ok(Bonus::default())
+    }
 }
 
 /// The plugins a server runs, by channel ID and product slug.

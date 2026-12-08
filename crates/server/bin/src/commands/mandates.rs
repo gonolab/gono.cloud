@@ -249,7 +249,7 @@ async fn engine(config: &Config, pool: &db::Pool) -> anyhow::Result<Engine> {
     let set = if config.payments.is_empty() {
         gono_server_plugins::Set::default()
     } else {
-        let host = crate::plugins::host(pool, &products)?;
+        let host = crate::plugins::host(pool, &products, &config.quota)?;
         crate::plugins::load(&host, config).await?
     };
     let mailer: Option<Arc<dyn Mailer>> = if config.smtp.enabled {

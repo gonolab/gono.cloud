@@ -18,12 +18,12 @@ use gono_server_plugins::payment_types::{
     RefundRequest, ReportKind,
 };
 use gono_server_plugins::product_types::{
-    Block, CodeInfo, Device, DevicePrincipal, Grant, GrantSource, Principal, Purchase, Request,
-    Response, Surface,
+    Block, Bonus, CodeInfo, Device, DevicePrincipal, Grant, GrantSource, Principal, Purchase,
+    Request, Response, Surface, TopUp,
 };
 use gono_server_plugins::services::{
     Account, Accounts, Commerce, CommerceError, Entitlement, FixedClock, MemoryStore, NoNetwork,
-    Services, Transport, Unavailable, WeChat, WeChatError,
+    Organization, QuotaSource, Services, Storage, Transport, Unavailable, WeChat, WeChatError,
 };
 use gono_server_plugins::types::{Client, Method, Money};
 use gono_server_plugins::{
@@ -624,6 +624,11 @@ impl Commerce for FakeCommerce {
             tier: "pro".into(),
             paid_until: NOW + 86400,
             seats: 5,
+            tier_until: None,
+            next_tier: None,
+            trial: false,
+            perpetual: false,
+            updates_until: None,
         }))
     }
 
@@ -663,6 +668,7 @@ impl Commerce for FakeCommerce {
     }
 }
 
+/// Account 7 is the holder of the organization Acme and stores 2 GB of its 5 GB.
 struct FakeAccounts;
 
 #[async_trait]
@@ -675,6 +681,24 @@ impl Accounts for FakeAccounts {
             created: NOW - 86400,
             has_email: true,
             language: "en".into(),
+            organization: (account == 7).then(|| Organization {
+                id: 1,
+                name: "Acme".into(),
+            }),
+        }))
+    }
+
+    async fn storage(&self, account: i64) -> anyhow::Result<Option<Storage>> {
+        Ok((account == 7).then(|| Storage {
+            files: 1_500_000_000,
+            uploads: 500_000_000,
+            quota: Some(5_000_000_000),
+            source: QuotaSource::Tier {
+                product: "example-app".into(),
+                tier: "pro".into(),
+            },
+            read_only: false,
+            grace: None,
         }))
     }
 }
@@ -688,7 +712,7 @@ async fn example(store: Arc<MemoryStore>) -> Arc<dyn Product> {
     let host = Host::new(services).unwrap();
     let mut spec = Spec::bare("example-app", World::Product, PluginRef::File(path.clone()));
     spec.sha256 = Some(sha256_hex(&std::fs::read(&path).unwrap()));
-    spec.settings = json!({"features": {"pro": ["sync", "files"]}});
+    spec.settings = json!({"features": {"pro": ["sync", "files"]}, "bonus_percent": 10});
     spec.keys = keys();
     let loaded = host.load(&spec).await.unwrap();
     assert_eq!(loaded.inspection.world, World::Product);
@@ -727,18 +751,21 @@ async fn the_example_product_answers_every_hook() {
             redeem_foreign: true,
             on_event: true,
             handle: true,
+            top_up_bonus: true,
         }
     );
 
     let purchase = |account| Purchase {
         account,
         plan: "lifetime".into(),
+        tier: "pro".into(),
         channel: "wechat-pay".into(),
         price: Money {
             amount: 9900,
             currency: "CNY".into(),
         },
         client: Client::Browser,
+        organization: None,
     };
     assert!(plugin.may_buy(&purchase(7)).await.unwrap().is_err());
     assert_eq!(plugin.may_buy(&purchase(8)).await.unwrap(), Ok(()));
@@ -899,8 +926,36 @@ async fn the_example_product_answers_every_hook() {
         panic!("not JSON");
     };
     assert_eq!(
-        serde_json::from_str::<Value>(&status.body).unwrap()["plan"],
-        "lifetime"
+        serde_json::from_str::<Value>(&status.body).unwrap(),
+        json!({
+            "plan": "lifetime",
+            "tier": "pro",
+            "paid_until": NOW + 86400,
+            "updates_until": null,
+            "organization": "Acme",
+            "storage": {"used": 2_000_000_000_u64, "quota": 5_000_000_000_u64, "read_only": false},
+        })
+    );
+
+    let top_up = TopUp {
+        account: 9,
+        plan: "credits-50".into(),
+        order: 5,
+        credits: Money {
+            amount: 5000,
+            currency: "CNY".into(),
+        },
+        paid: Money {
+            amount: 4500,
+            currency: "CNY".into(),
+        },
+    };
+    assert_eq!(
+        plugin.top_up_bonus(&top_up).await.unwrap(),
+        Bonus {
+            amount: 500,
+            note: Some("10% bonus".into()),
+        }
     );
     assert_eq!(
         plugin
@@ -947,12 +1002,14 @@ async fn a_plugin_that_lists_its_hooks_is_called_for_those_only() {
     let purchase = Purchase {
         account: 7,
         plan: "month".into(),
+        tier: "default".into(),
         channel: "alipay".into(),
         price: Money {
             amount: 1,
             currency: "CNY".into(),
         },
         client: Client::App,
+        organization: None,
     };
     assert_eq!(
         plugin.may_buy(&purchase).await.unwrap().unwrap_err().code,
@@ -1004,12 +1061,14 @@ async fn stubs_answer_until_the_engine_serves_its_imports() {
     let purchase = Purchase {
         account: 7,
         plan: "lifetime".into(),
+        tier: "pro".into(),
         channel: "alipay".into(),
         price: Money {
             amount: 1,
             currency: "CNY".into(),
         },
         client: Client::App,
+        organization: None,
     };
     assert_eq!(plugin.may_buy(&purchase).await.unwrap(), Ok(()));
 }

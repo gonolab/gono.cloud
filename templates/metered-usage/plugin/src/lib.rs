@@ -272,6 +272,7 @@ mod tests {
             created: 0,
             has_email: false,
             language: "en".into(),
+            organization: None,
         };
         assert_eq!(who(9, Some(&account("Acme"))), "Acme (org-7-abcdefgh)");
         assert_eq!(who(9, Some(&account(""))), "org-7-abcdefgh");

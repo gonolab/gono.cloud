@@ -74,6 +74,25 @@ pub struct Refusal {
     pub message: String,
 }
 
+/// An organization, as plugins see it (`organization` of `wit/types.wit`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Organization {
+    /// Its ID.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+}
+
+/// The organization account `user_id` is the holder of ([`crate::organizations`]), if it is one.
+pub async fn holder_of(pool: &Pool, user_id: i64) -> Result<Option<Organization>> {
+    Ok(crate::organizations::of_holder(pool, user_id)
+        .await?
+        .map(|organization| Organization {
+            id: organization.id,
+            name: organization.name,
+        }))
+}
+
 /// What an account is about to buy (`may-buy`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Purchase {
@@ -81,6 +100,8 @@ pub struct Purchase {
     pub user_id: i64,
     /// The plan.
     pub plan: String,
+    /// The plan's tier.
+    pub tier: String,
     /// The payment channel the buyer chose (`[payments.<id>]`); empty for a free trial.
     pub channel: String,
     /// What the order will cost, in minor units of `currency`; 0 for a free trial.
@@ -89,6 +110,34 @@ pub struct Purchase {
     pub currency: String,
     /// Where the buyer is.
     pub client: Client,
+    /// The organization the account is the holder of, when an organization buys.
+    pub organization: Option<Organization>,
+}
+
+/// A paid top-up of prepaid credits about to be credited (`top-up-bonus`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopUp {
+    /// The account.
+    pub user_id: i64,
+    /// The credits plan.
+    pub plan: String,
+    /// The paid order.
+    pub order_id: i64,
+    /// The credits it buys (the plan's list price), in minor units of `currency`.
+    pub credits: i64,
+    /// What the buyer paid, in minor units of `currency`.
+    pub paid: i64,
+    /// The order's currency.
+    pub currency: String,
+}
+
+/// Credits a plugin adds to a top-up for free (`top-up-bonus`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bonus {
+    /// In minor units of the top-up's currency.
+    pub amount: i64,
+    /// Kept with the top-up in the ledger.
+    pub note: Option<String>,
 }
 
 /// A grant the engine is about to make, as a plugin sees it (`grant` of `wit/product.wit`).
@@ -162,6 +211,8 @@ pub struct Exports {
     pub on_event: bool,
     /// `handle`.
     pub handle: bool,
+    /// `top-up-bonus`.
+    pub top_up_bonus: bool,
 }
 
 /// The product plugins' hooks, by product slug. An `Err` is a failed call (the message names
@@ -209,6 +260,16 @@ pub trait Hooks: Send + Sync {
         user_id: i64,
         device: &Device,
     ) -> std::result::Result<Vec<Claim>, String>;
+
+    /// `top-up-bonus`: credits to add to a top-up for free. None by default.
+    async fn top_up_bonus(
+        &self,
+        product: &str,
+        top_up: &TopUp,
+    ) -> std::result::Result<Bonus, String> {
+        let _ = (product, top_up);
+        Ok(Bonus::default())
+    }
 }
 
 /// No plugins: every hook answers its default without being asked.
@@ -349,6 +410,18 @@ pub async fn draft(
     })
 }
 
+/// A plugin's note as the engine keeps it: at most [`MAX_NOTE_CHARS`] characters without
+/// control characters, `None` when blank.
+fn clean_note(note: Option<&str>) -> Option<String> {
+    note.map(|note| {
+        note.chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_NOTE_CHARS)
+            .collect::<String>()
+    })
+    .filter(|note| !note.trim().is_empty())
+}
+
 /// What the engine takes of `adjusted`, which a plugin made of `proposed`: months and days
 /// unless both are 0 (then the plan's) or either is longer than a plan may be (then capped),
 /// seats if they changed and are 1 to [`entitlements::MAX_SEATS`], and a note of at most
@@ -366,16 +439,7 @@ pub fn accept(proposed: &Draft, adjusted: &Draft) -> Adjust {
     let seats = (adjusted.seats != proposed.seats
         && (1..=entitlements::MAX_SEATS).contains(&adjusted.seats))
     .then_some(adjusted.seats);
-    let note = adjusted
-        .note
-        .as_deref()
-        .map(|note| {
-            note.chars()
-                .filter(|c| !c.is_control())
-                .take(MAX_NOTE_CHARS)
-                .collect::<String>()
-        })
-        .filter(|note| !note.trim().is_empty());
+    let note = clean_note(adjusted.note.as_deref());
     Adjust {
         months,
         days,
@@ -396,6 +460,35 @@ pub async fn adjust(products: &Products, product: &str, draft: &Draft) -> Result
         .await
         .map_err(|message| plugin_error(product, "adjust-grant", message))?;
     Ok(Some(accept(draft, &adjusted)))
+}
+
+/// What the engine takes of a plugin's `bonus` for `top_up`: at least 0, at most the credits
+/// bought, and a note of at most [`MAX_NOTE_CHARS`] characters without control characters.
+pub fn accept_bonus(top_up: &TopUp, bonus: &Bonus) -> Bonus {
+    let note = clean_note(bonus.note.as_deref());
+    Bonus {
+        amount: bonus.amount.clamp(0, top_up.credits.max(0)),
+        note,
+    }
+}
+
+/// Asks the plugin of `product` (if it exports `top-up-bonus`) for credits to add to
+/// `top_up`: what the engine takes of the answer ([`accept_bonus`]), or `None` when there is
+/// nothing to ask.
+pub async fn top_up_bonus(
+    products: &Products,
+    product: &str,
+    top_up: &TopUp,
+) -> Result<Option<Bonus>> {
+    let hooks = products.hooks();
+    if !hooks.exports(product).top_up_bonus {
+        return Ok(None);
+    }
+    let bonus = hooks
+        .top_up_bonus(product, top_up)
+        .await
+        .map_err(|message| plugin_error(product, "top-up-bonus", message))?;
+    Ok(Some(accept_bonus(top_up, &bonus)))
 }
 
 /// Asks the plugin of `product` (if it exports `may-buy`) whether the account may buy what

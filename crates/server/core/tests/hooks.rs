@@ -1,7 +1,8 @@
 //! The hooks of product plugins in the engine against a real database (SQLite, or MySQL with
 //! `GONO_TEST_MYSQL_URL`), with a fake plugin: `may-buy` before orders and trials,
 //! `adjust-grant` on every kind of grant, `redeem` and `redeem-foreign` for codes, the fields
-//! `licence-claims` adds to tokens, and a failing plugin.
+//! `licence-claims` adds to tokens, `top-up-bonus` on credits top-ups and their refunds, the tier
+//! and organization a purchase names, and a failing plugin.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,14 +12,20 @@ use gono_server_core::{
     Error, Username,
     audit::{self, Actor},
     codes::{self, NewBatch, Redeemed},
+    credits::{self, EntryKind},
     db::{self, Pool},
     devices::{Device, EndpointId, NewDevice, Registration},
     entitlements::{self, Issued, LicenceSettings, NewGrant, Source, add_months},
-    hooks::{Claim, Client, CodeInfo, Draft, Exports, Hooks, Purchase, Refusal},
+    hooks::{
+        Bonus, Claim, Client, CodeInfo, Draft, Exports, Hooks, Organization, Purchase, Refusal,
+        TopUp,
+    },
     licence::LicenceKey,
     login_flows::{self, DevicePoll},
-    orders::{self, Fulfilment, Kind, NewOrder, Refused},
+    orders::{self, Fulfilment, Kind, NewOrder, Order, Refused},
+    organizations,
     products::{self, Products},
+    refunds::{self, Effect, NewRefund},
     trials,
     users::{self, NewUser},
 };
@@ -32,13 +39,15 @@ const PRODUCT: &str = "example-app";
 
 /// A plugin of `example-app` that refuses to sell `year`, adds 3 days and a note to every
 /// grant, refuses codes of the batch `blocked` and doubles the others, takes `PARTNER-7` as a
-/// month, refuses `PARTNER-0`, and adds licence fields (some of them refused by the engine).
+/// month, refuses `PARTNER-0`, adds licence fields (some of them refused by the engine), and
+/// adds a tenth to every top-up of credits (twice the credits bought to one of `credits-big`).
 #[derive(Default)]
 struct Plugin {
     exports: Exports,
     failing: bool,
     purchases: Mutex<Vec<Purchase>>,
     adjusted: Mutex<Vec<Draft>>,
+    top_ups: Mutex<Vec<TopUp>>,
 }
 
 impl Plugin {
@@ -52,6 +61,7 @@ impl Plugin {
                 redeem_foreign: true,
                 on_event: true,
                 handle: true,
+                top_up_bonus: true,
             },
             ..Self::default()
         }
@@ -175,6 +185,23 @@ impl Hooks for Plugin {
             claim("limits", "{not json"),
         ])
     }
+
+    async fn top_up_bonus(&self, _: &str, top_up: &TopUp) -> Result<Bonus, String> {
+        self.fail()?;
+        self.top_ups.lock().unwrap().push(top_up.clone());
+        Ok(if top_up.plan == "credits-big" {
+            // More than the engine takes.
+            Bonus {
+                amount: top_up.credits * 2,
+                note: None,
+            }
+        } else {
+            Bonus {
+                amount: top_up.credits / 10,
+                note: Some("A tenth more\n".into()),
+            }
+        })
+    }
 }
 
 fn registry_with(plugin: Arc<Plugin>) -> Products {
@@ -184,6 +211,39 @@ fn registry_with(plugin: Arc<Plugin>) -> Products {
          [products.example-app.sale.prices.CNY]\nmonth = \"28.80\"\nyear = \"198.80\"\n",
         products::TESTING
     ))
+    .unwrap();
+    registry.set_hooks(plugin);
+    registry
+}
+
+/// `example-app` with credits for metered requests to buy, and `plugin` as its hooks.
+fn credits_registry_with(plugin: Arc<Plugin>) -> Products {
+    let mut registry = Products::from_toml(
+        r#"
+[products.example-app]
+name = "Example App"
+class = "licence-only"
+services = ["s3"]
+
+[products.example-app.plans.month]
+months = 1
+
+[products.example-app.plans.credits-50]
+credits = true
+
+[products.example-app.plans.credits-big]
+credits = true
+
+[products.example-app.meters.requests]
+unit = 10000
+prices.CNY = "0.01"
+
+[products.example-app.sale.prices.CNY]
+month = "28.80"
+credits-50 = "50"
+credits-big = "100"
+"#,
+    )
     .unwrap();
     registry.set_hooks(plugin);
     registry
@@ -222,6 +282,22 @@ fn order(user_id: i64, plan: &str) -> NewOrder<'_> {
         currency: "CNY",
         coupon: None,
         channel: "example-pay",
+    }
+}
+
+/// Buys `plan` of credits for `user_id` at `at` under `registry`, paid at once.
+async fn top_up(pool: &Pool, registry: &Products, user_id: i64, plan: &str, at: i64) -> Order {
+    let placed = orders::create_checked(pool, registry, &order(user_id, plan), Client::App, at)
+        .await
+        .unwrap()
+        .unwrap();
+    let channel_ref = format!("T-{}", placed.id);
+    match orders::fulfil(pool, registry, placed.id, &channel_ref, None, at)
+        .await
+        .unwrap()
+    {
+        Fulfilment::Paid { order, .. } => order,
+        other => panic!("order {} not paid: {other:?}", placed.id),
     }
 }
 
@@ -271,10 +347,12 @@ async fn may_buy_refuses_orders_and_trials_with_its_reason() {
             Purchase {
                 user_id: alice,
                 plan: "month".into(),
+                tier: "default".into(),
                 channel: "example-pay".into(),
                 amount: 2880,
                 currency: "CNY".into(),
                 client: Client::App,
+                organization: None,
             }
         );
     }
@@ -319,6 +397,182 @@ async fn may_buy_refuses_orders_and_trials_with_its_reason() {
         ("trial", "", 0)
     );
     assert_eq!(trial.client, Client::MiniProgram);
+}
+
+#[tokio::test]
+async fn a_purchase_names_its_tier_and_the_organization_holding_it() {
+    let (_dir, pool) = fixture().await;
+    let plugin = Arc::new(Plugin::every_hook());
+    let mut registry = Products::from_toml(
+        r#"
+[products.example-app]
+name = "Example App"
+class = "licence-only"
+organizations = true
+
+[products.example-app.tiers.basic]
+rank = 1
+
+[products.example-app.tiers.pro]
+rank = 2
+
+[products.example-app.plans.pro-month]
+tier = "pro"
+months = 1
+
+[products.example-app.plans.trial]
+tier = "pro"
+days = 7
+trial = true
+
+[products.example-app.sale.prices.CNY]
+pro-month = "50"
+"#,
+    )
+    .unwrap();
+    registry.set_hooks(plugin.clone());
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let acme = organizations::create(&pool, "Acme", alice, &Actor::Cli.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+
+    orders::create_checked(
+        &pool,
+        &registry,
+        &order(acme.holder_id, "pro-month"),
+        Client::Browser,
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    trials::start(
+        &pool,
+        &registry,
+        acme.holder_id,
+        PRODUCT,
+        "trial",
+        Actor::User,
+        Client::Browser,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    orders::create_checked(
+        &pool,
+        &registry,
+        &order(bob, "pro-month"),
+        Client::Browser,
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let acme = Some(Organization {
+        id: acme.id,
+        name: "Acme".into(),
+    });
+    let purchases = plugin.purchases.lock().unwrap();
+    let seen: Vec<_> = purchases
+        .iter()
+        .map(|purchase| {
+            (
+                purchase.plan.as_str(),
+                purchase.tier.as_str(),
+                purchase.organization.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("pro-month", "pro", acme.clone()),
+            ("trial", "pro", acme),
+            // An account of its own: no organization.
+            ("pro-month", "pro", None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn top_up_bonus_adds_credits_that_refunds_take_back() {
+    let (_dir, pool) = fixture().await;
+    let plugin = Arc::new(Plugin::every_hook());
+    let registry = credits_registry_with(plugin.clone());
+    let alice = user(&pool, "alice").await;
+
+    let order = top_up(&pool, &registry, alice, "credits-50", NOW).await;
+    assert_eq!(
+        plugin.top_ups.lock().unwrap()[0],
+        TopUp {
+            user_id: alice,
+            plan: "credits-50".into(),
+            order_id: order.id,
+            credits: 5000,
+            paid: 5000,
+            currency: "CNY".into(),
+        }
+    );
+    // One top-up in the ledger: the credits bought and the bonus, with its note.
+    let entries = credits::entries(&pool, alice, PRODUCT, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].kind, EntryKind::TopUp);
+    assert_eq!((entries[0].amount, entries[0].balance), (5500, 5500));
+    assert_eq!(entries[0].note.as_deref(), Some("A tenth more"));
+    let audited = audit::list(&pool, Some(alice), None, 100).await.unwrap();
+    let bonus = audited
+        .iter()
+        .find(|entry| entry.kind == "credits.bonus")
+        .unwrap();
+    let details: serde_json::Value = serde_json::from_str(&bonus.details).unwrap();
+    assert_eq!(details["amount"], 500);
+    assert_eq!(details["order"], order.id);
+
+    // The engine adds at most as many credits as were bought.
+    let big = top_up(&pool, &registry, alice, "credits-big", NOW).await;
+    let entries = credits::entries(&pool, alice, PRODUCT, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        (entries[0].amount, entries[0].note.as_deref()),
+        (20_000, None)
+    );
+    assert_eq!(entries[0].order_id, Some(big.id));
+
+    // Refunds take the bonus back with the credits: in proportion, then the rest.
+    let refund = |amount: i64, effect: Effect| NewRefund {
+        order_id: order.id,
+        amount,
+        effect,
+        reason: "test",
+        actor: Actor::Admin,
+        admin: None,
+        client_ip: None,
+        channel_ref: None,
+    };
+    refunds::refund(&pool, &registry, &refund(2500, Effect::Shrink), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    let balance = || async {
+        credits::get(&pool, alice, PRODUCT)
+            .await
+            .unwrap()
+            .unwrap()
+            .balance
+    };
+    assert_eq!(balance().await, 25_500 - 2750);
+    refunds::refund(&pool, &registry, &refund(2500, Effect::Full), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(balance().await, 20_000);
 }
 
 #[tokio::test]

@@ -2,17 +2,45 @@ package gono:commerce@1.0.0;
 
 /// The types of the `product` world's exports.
 interface product-types {
-    use types.{account-id, client, header, method, money, timestamp};
+    use types.{account-id, client, header, method, money, organization, timestamp};
 
     /// What an account is about to buy (`may-buy`).
     record purchase {
         account: account-id,
         plan: string,
-        /// The payment channel the buyer chose (`[payments.<id>]`).
+        /// The plan's tier.
+        tier: string,
+        /// The payment channel the buyer chose (`[payments.<id>]`); empty for a free trial.
         channel: string,
-        /// The price the order will have.
+        /// The price the order will have; 0 (and an empty currency) for a free trial.
         price: money,
         client: client,
+        /// Set when `account` is an organization's holder (template T6): the organization buys,
+        /// through its payer. None when a person buys for itself.
+        organization: option<organization>,
+    }
+
+    /// A paid top-up of prepaid credits, about to be credited (`top-up-bonus`, template T5).
+    record top-up {
+        account: account-id,
+        /// The credits plan bought.
+        plan: string,
+        /// The paid order's id.
+        order: s64,
+        /// The credits it buys: the plan's list price, in the currency of the account's credits.
+        credits: money,
+        /// What the buyer paid: less than `credits` with a coupon.
+        paid: money,
+    }
+
+    /// Credits a plugin adds to a top-up, for free (`top-up-bonus`).
+    record bonus {
+        /// In minor units of the top-up's currency, from 0 to the credits bought: more is cut to
+        /// that, less than 0 is 0.
+        amount: s64,
+        /// Kept with the top-up in the ledger, which the account and the admins see: at most 200
+        /// characters.
+        note: option<string>,
     }
 
     /// Where a grant comes from.
@@ -442,6 +470,16 @@ interface adjust-grant {
     adjust-grant: func(grant: grant) -> grant;
 }
 
+/// Before a paid top-up of prepaid credits is credited: credits to add for free, such as a
+/// tenth more on large top-ups. They are credited with the top-up, in one entry of the ledger,
+/// and a refund of the top-up takes them back with it (in proportion, for a part). Without it:
+/// none.
+interface top-up-bonus {
+    use product-types.{top-up, bonus};
+
+    top-up-bonus: func(top-up: top-up) -> bonus;
+}
+
 /// When a licence token is signed: fields it carries in addition to the engine's. Without it:
 /// none.
 interface licence-claims {
@@ -500,6 +538,7 @@ interface hooks {
         redeem-foreign,
         on-event,
         handle,
+        top-up-bonus,
     }
 
     implemented: func() -> hook-set;
@@ -521,4 +560,5 @@ world product {
     export redeem-foreign;
     export on-event;
     export handle;
+    export top-up-bonus;
 }

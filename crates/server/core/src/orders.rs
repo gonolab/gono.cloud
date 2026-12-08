@@ -382,10 +382,12 @@ pub async fn create_checked(
         let purchase = hooks::Purchase {
             user_id: new.user_id,
             plan: quote.plan.clone(),
+            tier: quote.tier.clone(),
             channel: new.channel.to_owned(),
             amount: quote.amount,
             currency: quote.currency.clone(),
             client,
+            organization: hooks::holder_of(pool, new.user_id).await?,
         };
         if let Err(refusal) = hooks::may_buy(products, new.product, &purchase).await? {
             return Ok(Err(Refused::Plugin(refusal)));
@@ -600,6 +602,7 @@ pub async fn fulfil(
         ));
     }
     let adjust = adjust_for(pool, products, id, now).await?;
+    let bonus = bonus_for(pool, products, id).await?;
     let mut tx = db::begin_immediate(pool).await?;
     let Some(mut order) = get_in(&mut tx, id).await? else {
         return Ok(Fulfilment::NotFound);
@@ -680,18 +683,36 @@ pub async fn fulfil(
             entitlements::get_in(&mut tx, Some(product), order.user_id, &product.slug, now).await?
         }
         (Kind::Plan, Some(plan)) if plan.credits => {
-            // The list price buys as many credits; the quote refused another currency than
-            // the account's, so a top-up in one is kept off the balance for an admin to see.
+            // The list price buys as many credits, and the plugin may add some; the quote
+            // refused another currency than the account's, so a top-up in one is kept off the
+            // balance for an admin to see.
+            let bonus = bonus.unwrap_or_default();
             let top_up = credits::top_up_in(
                 &mut tx,
                 order.user_id,
                 &order.product,
                 &order.currency,
-                order.list_amount,
+                order.list_amount.saturating_add(bonus.amount),
                 order.id,
+                bonus.note.as_deref(),
                 now,
             )
             .await?;
+            if bonus.amount > 0 && matches!(top_up, credits::TopUp::Added(_)) {
+                crate::audit::record_in(
+                    &mut tx,
+                    &crate::audit::Record::new(order.user_id, "credits.bonus", Actor::Plugin)
+                        .details(serde_json::json!({
+                            "order": order.id,
+                            "product": order.product,
+                            "amount": bonus.amount,
+                            "currency": order.currency,
+                            "note": bonus.note,
+                        })),
+                    now,
+                )
+                .await?;
+            }
             if let credits::TopUp::OtherCurrency(currency) = top_up {
                 crate::audit::record_in(
                     &mut tx,
@@ -861,6 +882,30 @@ pub async fn fulfil(
         locked,
         mandate,
     })
+}
+
+/// The credits the plugin of pending order `id`'s product adds to the top-up the order pays
+/// for (`top-up-bonus`): for orders of a credits plan whose plugin exports the hook. Asked
+/// before the order is fulfilled, outside its transaction.
+async fn bonus_for(pool: &Pool, products: &Products, id: i64) -> Result<Option<hooks::Bonus>> {
+    let Some(order) = get(pool, id).await? else {
+        return Ok(None);
+    };
+    let credits = products
+        .plan(&order.product, &order.plan)
+        .is_some_and(|(_, plan)| plan.credits);
+    if order.status != Status::Pending || order.kind != Kind::Plan || !credits {
+        return Ok(None);
+    }
+    let top_up = hooks::TopUp {
+        user_id: order.user_id,
+        plan: order.plan.clone(),
+        order_id: order.id,
+        credits: order.list_amount,
+        paid: order.amount,
+        currency: order.currency.clone(),
+    };
+    hooks::top_up_bonus(products, &order.product, &top_up).await
 }
 
 /// What the plugin of pending order `id`'s product makes of the grant the order would give

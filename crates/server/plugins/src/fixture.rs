@@ -38,7 +38,7 @@ use crate::events::Event;
 use crate::payment_types::{
     Mandate, NotificationRequest, Order, Payer, ReceiptRequest, RefundRequest,
 };
-use crate::product_types::{CodeInfo, Device, Grant, Purchase, Request};
+use crate::product_types::{CodeInfo, Device, Grant, Purchase, Request, TopUp};
 use crate::services::{
     Clock, FixedClock, HttpError, HttpRequest, HttpResponse, Services, SystemClock, Transport,
 };
@@ -190,6 +190,9 @@ pub enum Call {
     Handle {
         request: Request,
     },
+    TopUpBonus {
+        top_up: TopUp,
+    },
 }
 
 impl Call {
@@ -216,6 +219,7 @@ impl Call {
             Call::RedeemForeign { .. } => "redeem-foreign",
             Call::OnEvent { .. } => "on-event",
             Call::Handle { .. } => "handle",
+            Call::TopUpBonus { .. } => "top-up-bonus",
         }
     }
 }
@@ -379,6 +383,7 @@ async fn call(plugin: &Plugin, call: &Call) -> Value {
         }
         (Plugin::Product(p), Call::OnEvent { event }) => result(p.on_event(event).await),
         (Plugin::Product(p), Call::Handle { request }) => output(p.handle(request).await),
+        (Plugin::Product(p), Call::TopUpBonus { top_up }) => output(p.top_up_bonus(top_up).await),
         (Plugin::Payment(_), _) => {
             json!({"call-error": format!("`{}` is no export of payment plugins", call.name())})
         }

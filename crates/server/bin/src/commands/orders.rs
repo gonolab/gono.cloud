@@ -210,7 +210,7 @@ async fn engine(config: &Config, pool: &db::Pool, record_only: bool) -> anyhow::
     let set = if record_only || config.payments.is_empty() {
         gono_server_plugins::Set::default()
     } else {
-        let host = crate::plugins::host(pool, &products)?;
+        let host = crate::plugins::host(pool, &products, &config.quota)?;
         crate::plugins::load(&host, config).await?
     };
     Ok(Engine {

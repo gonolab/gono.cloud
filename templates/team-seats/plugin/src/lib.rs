@@ -288,6 +288,7 @@ mod tests {
             created: 0,
             has_email: true,
             language: "en".into(),
+            organization: None,
         };
         let seat = event(EventKind::SeatRemoved(SeatEvent {
             organization: 7,

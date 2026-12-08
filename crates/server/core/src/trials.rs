@@ -96,10 +96,12 @@ pub async fn start(
     let purchase = Purchase {
         user_id,
         plan: plan.id.clone(),
+        tier: plan.tier.clone(),
         channel: String::new(),
         amount: 0,
         currency: String::new(),
         client,
+        organization: hooks::holder_of(pool, user_id).await?,
     };
     if let Err(refusal) = hooks::may_buy(products, product, &purchase).await? {
         return Ok(Err(Refusal::Plugin(refusal)));

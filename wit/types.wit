@@ -19,6 +19,15 @@ interface types {
         currency: string,
     }
 
+    /// An organization (template T6). What it buys belongs to an account of its own, its
+    /// holder, which nobody signs in as: its payer buys and acts for it.
+    record organization {
+        /// The organization's id.
+        id: s64,
+        /// Its name.
+        name: string,
+    }
+
     /// Why a plugin refuses what a user asked for.
     record refusal {
         /// For programs: lower-case letters, digits and `-`, such as `minor-limit`.

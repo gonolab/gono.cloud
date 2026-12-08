@@ -16,9 +16,11 @@ use std::time::Duration;
 use anyhow::bail;
 use gono_server_core::{
     Config,
+    config::QuotaConfig,
     db::{self, Pool},
     events, plugin_store,
     products::Products,
+    quota::Quotas,
 };
 use gono_server_plugins::{
     Host, Plugins, Set,
@@ -30,9 +32,13 @@ use gono_server_plugins::{
 const POLL: Duration = Duration::from_secs(5);
 
 /// The plugin host of the server: the store in the database, HTTPS to the internet, and the
-/// engine's `accounts` and `commerce` over `products`.
-pub(crate) fn host(pool: &Pool, products: &Arc<Products>) -> anyhow::Result<Host> {
-    host_with(pool, products, None)
+/// engine's `accounts` (with the quotas of `quota`) and `commerce` over `products`.
+pub(crate) fn host(
+    pool: &Pool,
+    products: &Arc<Products>,
+    quota: &QuotaConfig,
+) -> anyhow::Result<Host> {
+    host_with(pool, products, quota, None)
 }
 
 /// [`host`] whose payment plugins with `wechat = true` get the mini program's `wechat`
@@ -40,12 +46,16 @@ pub(crate) fn host(pool: &Pool, products: &Arc<Products>) -> anyhow::Result<Host
 fn host_with(
     pool: &Pool,
     products: &Arc<Products>,
+    quota: &QuotaConfig,
     wechat: Option<Arc<crate::wechat::pay::PluginWeChat>>,
 ) -> anyhow::Result<Host> {
     let internet = gono_server_plugins::internet().map_err(anyhow::Error::msg)?;
     let server = Services::server(pool.clone(), internet);
     Ok(Host::new(Services {
-        accounts: Arc::new(EngineAccounts { pool: pool.clone() }),
+        accounts: Arc::new(EngineAccounts {
+            pool: pool.clone(),
+            quotas: Quotas::new(pool.clone(), Arc::clone(products), quota.clone()),
+        }),
         commerce: Arc::new(EngineCommerce {
             pool: pool.clone(),
             products: Arc::clone(products),
@@ -118,7 +128,7 @@ pub(crate) async fn products_with_hooks(
     products.set_hooks(Arc::new(PluginHooks(Arc::clone(&plugins))));
     let products = Arc::new(products);
     if products.iter().any(|product| product.plugin.is_some()) {
-        let host = host(pool, &products)?;
+        let host = host(pool, &products, &config.quota)?;
         let base_url = config.server.base_url.as_str().trim_end_matches('/');
         let mut set = Set::default();
         if let Err(errors) =
@@ -171,7 +181,7 @@ pub(crate) async fn start(
     wechat: Arc<crate::wechat::pay::PluginWeChat>,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     let host = if any(config) {
-        let host = host_with(pool, products, Some(wechat))?;
+        let host = host_with(pool, products, &config.quota, Some(wechat))?;
         let set = load(&host, config).await?;
         describe(&set);
         listen(pool, &set).await?;
@@ -262,7 +272,7 @@ async fn reload(
         return Ok(Set::default());
     }
     if host.is_none() {
-        *host = Some(self::host(pool, products)?);
+        *host = Some(self::host(pool, products, &config.quota)?);
     }
     let host = host.as_ref().expect("the host was just set");
     load(host, &config).await
@@ -278,6 +288,7 @@ pub(crate) fn exports(hooks: gono_server_plugins::Hooks) -> String {
         (hooks.redeem_foreign, "redeem-foreign"),
         (hooks.on_event, "on-event"),
         (hooks.handle, "handle"),
+        (hooks.top_up_bonus, "top-up-bonus"),
     ]
     .into_iter()
     .filter_map(|(exported, name)| exported.then_some(name))
