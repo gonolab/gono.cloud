@@ -1,4 +1,4 @@
-# Template T3, a service membership: the tables to add to /etc/gono-cloud/gono-cloud.toml for a
+# Template T3, a service membership: the tables to add to /etc/gono-cloud/config.toml for a
 # product "my-plus" (rename it: [a-z0-9-]{1,32}). The rest of the file (server, database,
 # [licence], [payments.*], [s3], [relay]) is the server's own: config.example.toml.
 # `gono-cloud config check` shows what the server makes of it.

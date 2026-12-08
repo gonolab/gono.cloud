@@ -1,4 +1,4 @@
-# Template T2, a perpetual licence: the tables to add to /etc/gono-cloud/gono-cloud.toml for a
+# Template T2, a perpetual licence: the tables to add to /etc/gono-cloud/config.toml for a
 # product "my-tool" (rename it: [a-z0-9-]{1,32}, the slug its apps send). The rest of the file
 # (server, database, [licence], [payments.*]) is the server's own: config.example.toml.
 # `gono-cloud config check` shows what the server makes of it.

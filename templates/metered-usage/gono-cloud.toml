@@ -1,4 +1,4 @@
-# Template T5, metered usage: the tables to add to /etc/gono-cloud/gono-cloud.toml for a product
+# Template T5, metered usage: the tables to add to /etc/gono-cloud/config.toml for a product
 # "my-cloud" (rename it: [a-z0-9-]{1,32}). The rest of the file (server, database, [smtp],
 # [payments.*]) is the server's own: config.example.toml. `gono-cloud config check` shows what the
 # server makes of it, the meters included.
