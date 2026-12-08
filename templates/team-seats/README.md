@@ -29,6 +29,12 @@ team-seats/
   seat back, or the member leaving, closes the services at once and frees the seat; the licences
   on the member's devices run until they expire. When the organization has fewer seats than it
   assigned (add-on seats ended, a smaller tier follows), the latest assignments are freed.
+- **Seat history.** The server keeps who held which seat, from when to when, and why it ended;
+  the payer sees it on the Organization tab, each member its own seats. A member whose seat ends
+  (taken back, removed, fewer seats, the organization's time ended, dissolved) is told by mail;
+  files it stored through the seat's services get the grace period of storage. A plugin of the
+  product hears `member-joined`, `member-left`, `seat-assigned` and `seat-removed` with the
+  member's account (`docs/plugins.md`, "Events"); start from T1's plugin to act on them.
 - **Own and seat.** A member that also holds the product itself uses the better of the two: the
   active one, then the higher tier, then the later end; its own on a tie.
 - **Bills.** An admin may make an organization postpaid (one currency, an optional monthly cap):

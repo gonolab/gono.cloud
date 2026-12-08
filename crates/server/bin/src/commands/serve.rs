@@ -460,6 +460,9 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     let service_grants = ServiceGrants {
         db: pool.clone(),
         products: Arc::clone(&products),
+        mailer: mailer.as_ref().map(|(_, mailer)| mailer.clone()),
+        base_url: config.server.base_url.clone(),
+        utc_offset: crate::janitor::notice_offset(&products),
     }
     .spawn();
     // Metered usage, when a product prices it (`crate::metered`): the relay, S3 and the HTTP

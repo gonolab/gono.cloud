@@ -65,7 +65,9 @@
 //! [`service_grants::JOB_SECS`] ([`ServiceGrants`]), under the lease `service-grants`: the
 //! accounts whose granted services change by now get their rows of `service_grants` again.
 //! The same job frees the seats of organizations beyond what their entitlements have now
-//! ([`organizations::trim`]), and removes their invitations a month after they expired.
+//! ([`organizations::trim`]), keeps the history of seats in step with the organizations'
+//! entitlements ([`organizations::follow`]), mails the members whose seat ended
+//! ([`organizations::seat_notices`], D41), and removes invitations a month after they expired.
 
 use std::{sync::Arc, time::Duration};
 
@@ -683,15 +685,26 @@ impl EventDelivery {
 /// The most accounts one refresh of granted services takes; the rest wait for the next.
 pub const SERVICE_GRANTS_PER_PASS: i64 = 500;
 
+/// The most notices of seats that ended one pass sends; the rest wait for the next pass.
+pub const SEAT_NOTICES_PER_PASS: i64 = 100;
+
 /// Keeps the services that entitlements grant in step with their time lines
 /// ([`service_grants`]): when a stretch that grants a service ends, the account loses it within
-/// [`service_grants::JOB_SECS`].
+/// [`service_grants::JOB_SECS`]. It keeps organizations' seats in step with their entitlements
+/// too, and tells members whose seat ended.
 #[derive(Debug, Clone)]
 pub struct ServiceGrants {
     /// The database.
     pub db: db::Pool,
     /// The products, with the services their tiers grant.
     pub products: Arc<Products>,
+    /// The mail server, when mail is on: without it, the notices of seats that ended are only
+    /// recorded.
+    pub mailer: Option<Arc<dyn Mailer>>,
+    /// `server.base_url`, for the link in the notices.
+    pub base_url: Url,
+    /// The offset from UTC the notices give times in, in seconds east.
+    pub utc_offset: i64,
 }
 
 impl ServiceGrants {
@@ -703,12 +716,24 @@ impl ServiceGrants {
         if !holds(&self.db, "service-grants", secs, now).await {
             return 0;
         }
-        // Organizations' seats beyond what their entitlements have now go with them.
+        // Organizations' seats beyond what their entitlements have now go with them; the
+        // history of seats follows their entitlements' ends and renewals, and their members
+        // are told of seats that ended.
         match organizations::trim(&self.db, &self.products, now).await {
             Ok(0) => {}
             Ok(freed) => tracing::info!(freed, "freed seats organizations no longer have"),
             Err(err) => tracing::warn!(error = %err, "cannot free the seats organizations lost"),
         }
+        match organizations::follow(&self.db, &self.products, now).await {
+            Ok(followed) if followed == organizations::Followed::default() => {}
+            Ok(followed) => tracing::info!(
+                lapsed = followed.lapsed,
+                renewed = followed.renewed,
+                "seats followed their organizations' entitlements"
+            ),
+            Err(err) => tracing::warn!(error = %err, "cannot follow the entitlements of seats"),
+        }
+        self.tell_seats(now).await;
         match service_grants::refresh_due(&self.db, &self.products, now, SERVICE_GRANTS_PER_PASS)
             .await
         {
@@ -716,6 +741,42 @@ impl ServiceGrants {
             Err(err) => {
                 tracing::warn!(error = %err, "cannot refresh the services that entitlements grant");
                 0
+            }
+        }
+    }
+
+    /// Mails the members whose seat ended (D41), and records whom it told. Without mail, or
+    /// for an account without an address, the notice is only recorded; a failed send is tried
+    /// again by the next pass.
+    async fn tell_seats(&self, now: i64) {
+        let notices = match organizations::seat_notices(&self.db, now, SEAT_NOTICES_PER_PASS).await
+        {
+            Ok(notices) => notices,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot read the notices of seats that ended");
+                return;
+            }
+        };
+        for notice in notices {
+            if let Some(mailer) = &self.mailer {
+                let address = match users::addressee(&self.db, notice.period.user_id).await {
+                    Ok(addressee) => addressee.and_then(|(_, email)| email),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "cannot read the address of a notice");
+                        continue;
+                    }
+                };
+                if let Some(address) = address {
+                    let message =
+                        mail::seat_ended(&self.base_url, &self.products, &notice, self.utc_offset);
+                    if let Err(err) = mailer.send(&address, &message.subject, &message.text).await {
+                        tracing::warn!(user = %notice.period.username, error = %err, "cannot send the notice of a seat that ended");
+                        continue;
+                    }
+                }
+            }
+            if let Err(err) = organizations::seat_noticed(&self.db, notice.period.id).await {
+                tracing::warn!(error = %err, "cannot record the notice of a seat that ended");
             }
         }
     }
@@ -892,5 +953,112 @@ mod tests {
             (bob, Some("the shop is closed"))
         );
         assert!(left[0].next_at > now);
+    }
+    #[tokio::test]
+    async fn members_are_told_when_their_seat_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::testing::database(dir.path()).await;
+        let registry = Arc::new(
+            Products::from_toml(
+                r#"
+[products.team]
+name = "Team"
+name_zh = "团队版"
+class = "licence-only"
+organizations = true
+seats = 3
+services = ["files"]
+
+[products.team.tiers.team]
+rank = 1
+
+[products.team.plans.team-month]
+tier = "team"
+months = 1
+"#,
+            )
+            .unwrap(),
+        );
+        let alice = user(&pool, "alice").await;
+        let bob = user(&pool, "bob").await;
+        let carol = user(&pool, "carol").await;
+        for member in [bob, carol] {
+            sqlx::query("UPDATE users SET email = ? WHERE id = ?")
+                .bind(format!("{member}@example.com"))
+                .bind(member)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let now = db::unix_now();
+        let by = credits::By::from(Actor::Cli);
+        let acme = organizations::create(&pool, "Acme", alice, &by, now)
+            .await
+            .unwrap()
+            .unwrap();
+        for member in [bob, carol] {
+            let invitation = organizations::invite(&pool, acme.id, &by, now)
+                .await
+                .unwrap()
+                .unwrap();
+            organizations::accept(&pool, &invitation.code, member, &by, now)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let (product, plan) = registry.plan("team", "team-month").unwrap();
+        entitlements::grant(
+            &pool,
+            &registry,
+            acme.holder_id,
+            &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+            now,
+        )
+        .await
+        .unwrap();
+        for member in [bob, carol] {
+            organizations::assign(&pool, &registry, acme.id, "team", member, &by, now)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // Bob's seat is taken back; Carol leaves of her own accord.
+        organizations::unassign(&pool, acme.id, "team", bob, &by, now)
+            .await
+            .unwrap();
+        organizations::leave(&pool, acme.id, carol, &by, false, now)
+            .await
+            .unwrap()
+            .unwrap();
+        let mailer = Arc::new(mail::MemoryMailer::default());
+        let job = ServiceGrants {
+            db: pool.clone(),
+            products: Arc::clone(&registry),
+            mailer: Some(mailer.clone()),
+            base_url: Url::parse("https://cloud.example.com").unwrap(),
+            utc_offset: 8 * 3600,
+        };
+        mailer.fail(true);
+        job.run_once().await;
+        assert!(mailer.sent().is_empty());
+        // A failed send is tried again.
+        mailer.fail(false);
+        job.run_once().await;
+        let sent = mailer.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].to, format!("{bob}@example.com"));
+        assert!(sent[0].subject.contains("团队版"), "{}", sent[0].subject);
+        assert!(sent[0].subject.contains("your seat of Team ended"));
+        assert!(sent[0].text.contains("the organization took it back."));
+        assert!(sent[0].text.contains("组织收回了该席位。"));
+        assert!(sent[0].text.contains("Acme"));
+        assert!(
+            sent[0]
+                .text
+                .contains("https://cloud.example.com/account/products")
+        );
+        // Told once.
+        job.run_once().await;
+        assert_eq!(mailer.sent().len(), 1);
     }
 }

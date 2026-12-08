@@ -380,9 +380,26 @@ compatible within a major version: released clients keep working with newer serv
   `orders`, and lets the payer read and pay the organization's orders and bills.
 - **Template T6** (`templates/team-seats`): a team product to copy, sold to organizations with
   add-on seats.
+- **Seat history** (`docs/deployment.md`, "Organizations"): who held which seat of which
+  organization and product, of which tier, from when to when, and why it ended (taken back,
+  left, removed, reduced, lapsed or dissolved), kept after the organization is dissolved. The
+  Organization tab shows the payer the organization's and every account its own, also of
+  organizations it left; the admin UI's organization page, `gono-cloud org show` and the new
+  `gono-cloud org history <username>` print it, and the mini program's `GET organization` has
+  `seat_history` and, for the payer, `history`.
+- The file services a seat gave start the member's grace period of storage when the seat ends
+  (reason "service", with its notices), as those of a plan of its own do; a seat given again,
+  its own tier or an admin's switch ends it. The member is told by mail when its seat was
+  taken back, it was removed, the organization has fewer seats, its entitlement lapsed or it
+  was dissolved.
+- Plugin events `member-joined`, `member-left`, `seat-assigned` and `seat-removed` in
+  `gono:commerce@1.0.0` (`docs/plugins.md`, "Events"), with the organization's id and name, the
+  product and tier of a seat, and the reason, to the plugin of the seat's product or of every
+  product the organization holds; template T1 posts them to its webhook.
 - Migration 55: `organizations`, `organization_members`, `organization_invitations` and
   `organization_seats`.
 - Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
+- Migration 75: `organization_seat_history`, opened for every seat assigned when it runs.
 
 ### Changed
 

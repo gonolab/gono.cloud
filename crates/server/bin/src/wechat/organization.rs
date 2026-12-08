@@ -1,7 +1,7 @@
 //! What the mini program shows of organizations (`docs/wechat-miniprogram.md`,
-//! "Organizations"): the account's organization and seats, joining with an invitation code,
-//! leaving, and for the payer its members, invitations, products, seats, bills and orders
-//! ([`gono_server_core::organizations`]).
+//! "Organizations"): the account's organization, seats and seat history, joining with an
+//! invitation code, leaving, and for the payer its members, invitations, products, seats, seat
+//! history, bills and orders ([`gono_server_core::organizations`]).
 //!
 //! | Request | What it does |
 //! |---|---|
@@ -31,7 +31,7 @@ use axum::{
 use gono_server_core::{
     audit::Actor,
     bills, credits, db,
-    organizations::{self, Membership, Organization, Refusal},
+    organizations::{self, Membership, Organization, Refusal, SeatPeriod},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ use super::{
 };
 use crate::{app::AppState, client_ip::client_ip, i18n::Lang};
 
-/// The bills and orders of the organization the answer lists, latest first.
+/// The bills, orders and periods of seats the answer lists, latest first.
 const LISTED: i64 = 20;
 
 /// The session's account with its WeChat and the client's address, or the response that ends
@@ -86,17 +86,44 @@ fn product_name(state: &AppState, slug: &str) -> String {
         .map_or_else(|| slug.to_owned(), |product| product.name(true).to_owned())
 }
 
+/// A period of a seat: `{organization, organization_name, product, name, tier, user_id,
+/// username, started_at, ended_at, reason}`, `ended_at` and `reason` `null` while it runs.
+fn period_json(state: &AppState, period: &SeatPeriod) -> Value {
+    json!({
+        "organization": period.org_id,
+        "organization_name": period.org_name,
+        "product": period.product,
+        "name": product_name(state, &period.product),
+        "tier": period.tier,
+        "user_id": period.user_id,
+        "username": period.username,
+        "started_at": period.started_at,
+        "ended_at": period.ended.map(|(at, _)| at),
+        "reason": period.ended.map(|(_, end)| end.as_str()),
+    })
+}
+
 /// The answer of `GET organization` for account `user_id`.
 async fn view(state: &AppState, user_id: i64) -> gono_server_core::Result<Value> {
     let now = db::unix_now();
     let offered = organizations::offered(&state.products).next().is_some();
+    let history: Vec<Value> = organizations::seat_history_of(&state.db, user_id, LISTED)
+        .await?
+        .iter()
+        .map(|period| period_json(state, period))
+        .collect();
     let Some(Membership {
         organization,
         payer,
         joined_at,
     }) = organizations::of_user(&state.db, user_id).await?
     else {
-        return Ok(json!({ "organization": null, "seats": [], "offered": offered }));
+        return Ok(json!({
+            "organization": null,
+            "seats": [],
+            "seat_history": history,
+            "offered": offered,
+        }));
     };
     let members = organizations::members(&state.db, organization.id).await?;
     let payer_member = members
@@ -123,6 +150,7 @@ async fn view(state: &AppState, user_id: i64) -> gono_server_core::Result<Value>
             "joined_at": joined_at,
         },
         "seats": seats,
+        "seat_history": history,
         "offered": offered,
     });
     if payer {
@@ -131,8 +159,8 @@ async fn view(state: &AppState, user_id: i64) -> gono_server_core::Result<Value>
     Ok(body)
 }
 
-/// What the payer manages, added to `body`: `members`, `invitations`, `products`, `account`,
-/// `bills` and `orders`.
+/// What the payer manages, added to `body`: `members`, `invitations`, `products`, `history`,
+/// `account`, `bills` and `orders`.
 async fn managed(
     state: &AppState,
     organization: &Organization,
@@ -218,6 +246,12 @@ async fn managed(
         })
         .collect::<Vec<_>>()
         .into();
+    body["history"] = organizations::seat_history(&state.db, organization.id, LISTED)
+        .await?
+        .iter()
+        .map(|period| period_json(state, period))
+        .collect::<Vec<_>>()
+        .into();
     body["account"] = credits::get(&state.db, organization.holder_id)
         .await?
         .map(|account| {
@@ -254,14 +288,16 @@ async fn answer(state: &AppState, user_id: i64) -> Response {
 /// `GET /gono/v1/wechat/organization`: `organization` (`null` without one, else `{id, name,
 /// payer, payer_username, payer_display_name, joined_at}`: `payer` says whether the session's
 /// account pays), `seats` (`{product, name, assigned_at}` of each seat the account holds),
-/// `offered` (some product is sold to organizations). For the payer also `members` (`{user_id,
-/// username, display_name, joined_at, payer, seats}`), `invitations` (`{id, code, link,
-/// created_at, expires_at, open}`), `products` (each product sold to organizations: `{product,
-/// name, entitlement, active, seats, member_devices, assigned}`, `entitlement` as in
-/// `products` of `GET account`, `assigned` the `{user_id, username, assigned_at}` of its
-/// seats), `account` (the billing account of the organization, `null` without one: `{currency,
-/// balance, postpaid, cap, limited}`), `bills` and `orders` (the latest, as `GET billing` and
-/// `GET orders` list them).
+/// `seat_history` (the latest periods of seats organizations gave the account, also of
+/// organizations it left, as [`period_json`] writes them), `offered` (some product is sold to
+/// organizations). For the payer also `members` (`{user_id, username, display_name, joined_at,
+/// payer, seats}`), `invitations` (`{id, code, link, created_at, expires_at, open}`), `products`
+/// (each product sold to organizations: `{product, name, entitlement, active, seats,
+/// member_devices, assigned}`, `entitlement` as in `products` of `GET account`, `assigned` the
+/// `{user_id, username, assigned_at}` of its seats), `history` (the latest periods of the
+/// organization's seats), `account` (the billing account of the organization, `null` without
+/// one: `{currency, balance, postpaid, cap, limited}`), `bills` and `orders` (the latest, as
+/// `GET billing` and `GET orders` list them).
 pub async fn page(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

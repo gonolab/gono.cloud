@@ -473,6 +473,53 @@ pub fn deletion_postponed(
     })
 }
 
+/// The notice that the seat of `notice` ended for a reason other than its member leaving
+/// ([`gono_server_core::organizations::seat_notices`], D41): what it gave ends, its files wait
+/// for a grace period, and how to get the product again. The end is given in `utc_offset`.
+pub fn seat_ended(
+    base_url: &Url,
+    products: &gono_server_core::products::Products,
+    notice: &gono_server_core::organizations::SeatNotice,
+    utc_offset: i64,
+) -> Composed {
+    use gono_server_core::organizations::SeatEnd;
+
+    let origin = origin(base_url);
+    let link = format!(
+        "{}/account/products",
+        base_url.as_str().trim_end_matches('/')
+    );
+    let period = &notice.period;
+    bilingual(|lang| {
+        let t = lang.t();
+        let product = products.name(&period.product, lang == Lang::Zh);
+        let when = crate::files::view::zoned(lang, notice.ended_at, utc_offset);
+        let why = match notice.end {
+            SeatEnd::TakenBack | SeatEnd::Left => t.mail_seat_taken_back,
+            SeatEnd::Removed => t.mail_seat_removed,
+            SeatEnd::Reduced => t.mail_seat_reduced,
+            SeatEnd::Lapsed => t.mail_seat_lapsed,
+            SeatEnd::Dissolved => t.mail_seat_dissolved,
+        };
+        (
+            fill(t.mail_seat_subject, &[&product]),
+            fill(
+                t.mail_seat_text,
+                &[
+                    &product,
+                    &period.org_name,
+                    &period.username,
+                    &origin,
+                    &when,
+                    why,
+                    &product,
+                    &link,
+                ],
+            ),
+        )
+    })
+}
+
 /// What the mails of an auto-renewal of `username` to `product` share: the account, the
 /// product, the end of the time paid (in `utc_offset`, seconds east of UTC) and the link to
 /// the product's purchase page, where auto-renewal is managed.

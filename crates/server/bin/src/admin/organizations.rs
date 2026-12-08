@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `GET  <p>/organizations` | Every organization, and the form that creates one ([`page`]). |
 //! | `POST <p>/organizations` | Create one with its payer ([`create`]). |
-//! | `GET  <p>/organizations/<id>` | One: its payer, members, seats, orders and bills ([`org_page`]). |
+//! | `GET  <p>/organizations/<id>` | One: its payer, members, seats, seat history, orders and bills ([`org_page`]). |
 //! | `POST <p>/organizations/<id>/name` | Rename it. |
 //! | `POST <p>/organizations/<id>/payer` | Make another account its payer: a member, or an account of no organization, which joins it. |
 //! | `POST <p>/organizations/<id>/members/<user id>/remove` | Remove a member (not the payer). |
@@ -43,13 +43,14 @@ use crate::{
     files::account::{
         billing::{bill_month, bill_state},
         orders as account_orders,
+        organization::HistoryRow,
         purchase::money,
     },
     i18n::{Lang, Text, fill},
     web::{self, Chrome},
 };
 
-/// How many orders and bills the page lists.
+/// How many orders, bills and periods of seats the page lists.
 const LISTED: usize = 24;
 
 /// One organization in the list.
@@ -131,6 +132,8 @@ struct OrgPage {
     holdings: Vec<HoldingRow>,
     orders: Vec<LineRow>,
     bills: Vec<LineRow>,
+    /// The seat history, latest first, with the members' user pages.
+    history: Vec<(String, HistoryRow)>,
 }
 
 web::page!(ListPage, OrgPage);
@@ -453,6 +456,16 @@ async fn render(
             status: bill_state(t, bill.state),
         })
         .collect();
+    let history = organizations::seat_history(&state.db, organization.id, LISTED as i64)
+        .await?
+        .iter()
+        .map(|period| {
+            (
+                admin.user_url(&period.username),
+                HistoryRow::of(state, lang, period, pages::time),
+            )
+        })
+        .collect();
     let payer = members
         .iter()
         .find(|member| member.user_id == organization.payer_id)
@@ -485,6 +498,7 @@ async fn render(
         holdings: products,
         orders,
         bills,
+        history,
     };
     Ok(web::render(StatusCode::OK, &page))
 }

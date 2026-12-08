@@ -1,6 +1,7 @@
 //! Organizations on the account page (`/account/organization`, template T6): the payer invites,
 //! a member joins with the code, the payer buys a plan for the organization through a payment
-//! channel and assigns its seats, the member sees the seat on the products tab and leaves.
+//! channel and assigns its seats, the member sees the seat on the products tab and leaves; both
+//! see the seat in its history.
 
 use std::sync::Arc;
 
@@ -321,6 +322,14 @@ async fn the_payer_invites_buys_and_assigns_and_members_join_and_leave() {
     let text = bobs.get("/account/organization").await.text();
     assert!(!text.contains("No seat"), "{text}");
     assert!(text.contains("Team App"), "{text}");
+    assert!(text.contains("Your seats in organizations"), "{text}");
+    assert!(text.contains("Held now"), "{text}");
+    // Only the payer sees the organization's history.
+    assert!(!text.contains("Who held which seat"), "{text}");
+    let text = browser.get("/account/organization").await.text();
+    for shown in ["Seat history", "Who held which seat", "bob", "Held now"] {
+        assert!(text.contains(shown), "{shown} in {text}");
+    }
 
     // Bob leaves; his seat returns to the organization.
     let left = bobs
@@ -335,4 +344,15 @@ async fn the_payer_invites_buys_and_assigns_and_members_join_and_leave() {
     );
     let text = bobs.get("/account/organization").await.text();
     assert!(text.contains("Join an organization"), "{text}");
+    // The seat stays in Bob's history after he left.
+    for shown in [
+        "Your seats in organizations",
+        "Acme",
+        "Left the organization",
+    ] {
+        assert!(text.contains(shown), "{shown} in {text}");
+    }
+    assert!(!text.contains("Held now"), "{text}");
+    let text = browser.get("/account/organization").await.text();
+    assert!(text.contains("Left the organization"), "{text}");
 }

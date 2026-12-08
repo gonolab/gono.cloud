@@ -31,8 +31,8 @@ use gono_plugin_sdk::encoding::hex_encode;
 use gono_plugin_sdk::product::commerce::OrderStatus;
 use gono_plugin_sdk::product::{
     Block, Button, ButtonAction, ButtonStyle, Claim, Device, Event, EventKind, Grant, GrantSource,
-    NoticeKind, Principal, Product, Purchase, Request, Response, Surface, Table, accounts,
-    commerce, json, markdown, notice, page,
+    MemberEvent, MemberReason, NoticeKind, Principal, Product, Purchase, Request, Response,
+    SeatEvent, SeatReason, Surface, Table, accounts, commerce, json, markdown, notice, page,
 };
 use gono_plugin_sdk::types::{AccountId, Method, Refusal};
 use gono_plugin_sdk::{context, crypto, http, money, now, settings};
@@ -204,10 +204,51 @@ pub fn event_json(event: &Event) -> serde_json::Value {
                 "currency": bill.amount.currency,
             }),
         ),
+        EventKind::MemberJoined(member) => ("member.joined", member_json(member)),
+        EventKind::MemberLeft(member) => ("member.left", member_json(member)),
+        EventKind::SeatAssigned(seat) => ("seat.assigned", seat_json(seat)),
+        EventKind::SeatRemoved(seat) => ("seat.removed", seat_json(seat)),
     };
     body["kind"] = kind.into();
     body["facts"] = facts;
     body
+}
+
+/// The facts of `member.joined` and `member.left`, with the reasons as the server names them.
+fn member_json(member: &MemberEvent) -> serde_json::Value {
+    let reason = match member.reason {
+        MemberReason::Invited => "invited",
+        MemberReason::Payer => "payer",
+        MemberReason::Left => "left",
+        MemberReason::Removed => "removed",
+        MemberReason::Dissolved => "dissolved",
+    };
+    serde_json::json!({
+        "organization": member.organization,
+        "name": member.name,
+        "reason": reason,
+    })
+}
+
+/// The facts of `seat.assigned` and `seat.removed`.
+fn seat_json(seat: &SeatEvent) -> serde_json::Value {
+    let reason = match seat.reason {
+        SeatReason::Assigned => "assigned",
+        SeatReason::Renewed => "renewed",
+        SeatReason::TakenBack => "taken_back",
+        SeatReason::Left => "left",
+        SeatReason::Removed => "removed",
+        SeatReason::Reduced => "reduced",
+        SeatReason::Lapsed => "lapsed",
+        SeatReason::Dissolved => "dissolved",
+    };
+    serde_json::json!({
+        "organization": seat.organization,
+        "name": seat.name,
+        "product": seat.product,
+        "tier": seat.tier,
+        "reason": reason,
+    })
 }
 
 struct SubscriptionLicence;

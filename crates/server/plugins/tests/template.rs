@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use gono_server_core::plugin_config::PluginRef;
-use gono_server_plugins::events::{EntitlementGranted, Event, EventKind};
+use gono_server_plugins::events::{
+    EntitlementGranted, Event, EventKind, MemberEvent, MemberReason, SeatEvent, SeatReason,
+};
 use gono_server_plugins::product_types::{
     Block, ButtonAction, Device, DevicePrincipal, Grant, GrantSource, Principal, Purchase, Request,
     Response, Surface,
@@ -389,6 +391,57 @@ async fn events_are_posted_signed_and_failures_retried() {
     *webhook.status.lock().unwrap() = 503;
     let failed = plugin.on_event(&event(42)).await.unwrap().unwrap_err();
     assert!(failed.contains("503"), "{failed}");
+}
+
+#[tokio::test]
+async fn organization_events_cross_into_the_plugin() {
+    let webhook = webhook(204);
+    let plugin = template(settings(), webhook.clone()).await;
+    let seat = Event {
+        id: 51,
+        account: 3,
+        at: NOW,
+        kind: EventKind::SeatRemoved(SeatEvent {
+            organization: 7,
+            name: "Acme".into(),
+            product: "my-app".into(),
+            tier: "pro".into(),
+            reason: SeatReason::TakenBack,
+        }),
+    };
+    assert_eq!(plugin.on_event(&seat).await.unwrap(), Ok(()));
+    let member = Event {
+        id: 52,
+        account: 3,
+        at: NOW,
+        kind: EventKind::MemberLeft(MemberEvent {
+            organization: 7,
+            name: "Acme".into(),
+            reason: MemberReason::Removed,
+        }),
+    };
+    assert_eq!(plugin.on_event(&member).await.unwrap(), Ok(()));
+    let bodies: Vec<Value> = webhook
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|sent| serde_json::from_slice(&sent.body).unwrap())
+        .collect();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["kind"], "seat.removed");
+    assert_eq!(
+        bodies[0]["facts"],
+        json!({
+            "organization": 7,
+            "name": "Acme",
+            "product": "my-app",
+            "tier": "pro",
+            "reason": "taken_back",
+        })
+    );
+    assert_eq!(bodies[1]["kind"], "member.left");
+    assert_eq!(bodies[1]["facts"]["reason"], "removed");
 }
 
 #[tokio::test]

@@ -1,7 +1,9 @@
 //! The organization tab (`/account/organization`, `gono_server_core::organizations`): the
 //! organization the account belongs to. A member sees its name, its payer and the seats the
 //! member holds, and may leave; an account in no organization joins one with an invitation's
-//! code (the invitation's link opens the tab with the code filled in). The payer manages it:
+//! code (the invitation's link opens the tab with the code filled in). Every account with a seat
+//! history sees it, also of organizations it left; the payer sees the organization's. The payer
+//! manages it:
 //!
 //! | Request | Page or action |
 //! |---|---|
@@ -36,7 +38,7 @@ use gono_server_core::{
     audit::Actor,
     bills, credits, db,
     entitlements::Entitlement,
-    organizations::{self, Membership, Organization, Refusal},
+    organizations::{self, Membership, Organization, Refusal, SeatEnd, SeatPeriod},
     products::Product,
     quotes::{self, Ask, Kind},
 };
@@ -97,6 +99,62 @@ pub struct SeatRow {
     pub since: String,
 }
 
+/// One period of a seat in the seat history.
+#[derive(Debug, Clone)]
+pub struct HistoryRow {
+    /// The member.
+    pub username: String,
+    /// The organization's name.
+    pub org: String,
+    /// The product's name and the tier: "Team · business".
+    pub product: String,
+    pub from: String,
+    /// When it ended, or "Held now".
+    pub until: String,
+    /// Why it ended; empty while it runs.
+    pub why: &'static str,
+}
+
+impl HistoryRow {
+    /// `period` as a row, its times written by `time`.
+    pub fn of(
+        state: &AppState,
+        lang: Lang,
+        period: &SeatPeriod,
+        time: impl Fn(i64) -> String,
+    ) -> Self {
+        let t = lang.t();
+        let (until, why) = match period.ended {
+            Some((at, end)) => (time(at), seat_end_text(t, end)),
+            None => (t.org_history_running.to_owned(), ""),
+        };
+        HistoryRow {
+            username: period.username.clone(),
+            org: period.org_name.clone(),
+            product: format!(
+                "{} · {}",
+                product_name(state, lang, &period.product),
+                period.tier
+            ),
+            from: time(period.started_at),
+            until,
+            why,
+        }
+    }
+}
+
+/// Why a seat ended, in words.
+pub fn seat_end_text(t: &Text, end: SeatEnd) -> &'static str {
+    match end {
+        SeatEnd::TakenBack => t.org_end_taken_back,
+        SeatEnd::Left => t.org_end_left,
+        SeatEnd::Removed => t.org_end_removed,
+        SeatEnd::Reduced => t.org_end_reduced,
+        SeatEnd::Lapsed => t.org_end_lapsed,
+        SeatEnd::Dissolved => t.org_end_dissolved,
+    }
+}
+
 /// A way to buy for the organization.
 #[derive(Debug, Clone)]
 pub struct BuyLink {
@@ -132,6 +190,8 @@ pub struct PayerView {
     pub balance: Option<Balance>,
     pub bills: Vec<BillRow>,
     pub orders: Vec<OrderRow>,
+    /// The organization's seat history, latest first.
+    pub history: Vec<HistoryRow>,
 }
 
 /// The organization the visitor belongs to.
@@ -157,6 +217,8 @@ struct OrganizationPage {
     /// The code to join with, from an invitation's link.
     code: String,
     org: Option<OrgView>,
+    /// The seats organizations gave the visitor, latest first.
+    history: Vec<HistoryRow>,
 }
 
 page!(OrganizationPage);
@@ -287,6 +349,15 @@ pub async fn page(
         Ok(org) => org,
         Err(err) => return internal(&visitor, "organization", &err),
     };
+    let lang = visitor.lang();
+    let history =
+        match organizations::seat_history_of(&state.db, visitor.user.user_id, LISTED).await {
+            Ok(periods) => periods
+                .iter()
+                .map(|period| HistoryRow::of(&state, lang, period, |at| when(lang, now, at).0))
+                .collect(),
+            Err(err) => return internal(&visitor, "organization", &err),
+        };
     let page = OrganizationPage {
         chrome: visitor.chrome(Nav::Account),
         frame: AccountFrame::new(&state, &visitor, Tab::Organization, notice, error),
@@ -297,6 +368,7 @@ pub async fn page(
             .take(20)
             .collect(),
         org,
+        history,
     };
     web::render(StatusCode::OK, &page)
 }
@@ -474,6 +546,11 @@ async fn payer_view(
         .into_iter()
         .take(LISTED as usize)
         .collect();
+    let history = organizations::seat_history(&state.db, organization.id, LISTED)
+        .await?
+        .iter()
+        .map(|period| HistoryRow::of(state, lang, period, |at| when(lang, now, at).0))
+        .collect();
     let seats_by_member = |user_id: i64| {
         assignments
             .iter()
@@ -499,6 +576,7 @@ async fn payer_view(
         balance,
         bills,
         orders,
+        history,
     })
 }
 

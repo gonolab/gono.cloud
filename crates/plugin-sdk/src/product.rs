@@ -31,8 +31,9 @@ pub use crate::types::Refusal;
 pub use bindings::gono::commerce::{
     accounts, commerce,
     events::{
-        EntitlementEnd, EntitlementGranted, Event, EventKind, MandateChargeFailed, MandateEvent,
-        OrderPaid, OrderRefunded,
+        BillIssued, BillOverdue, CreditsLow, DeviceEvent, EntitlementEnd, EntitlementGranted,
+        Event, EventKind, MandateChargeFailed, MandateEvent, MemberEvent, MemberReason, OrderPaid,
+        OrderRefunded, SeatEvent, SeatReason,
     },
     product_types::*,
 };

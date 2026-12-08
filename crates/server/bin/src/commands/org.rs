@@ -1,5 +1,6 @@
 //! `gono-cloud org ...`: organizations ([`gono_server_core::organizations`], design D16, D24,
-//! D26). An operator lists and shows them, creates one with its payer, renames it, changes its
+//! D26, D41). An operator lists and shows them, lists the seats an account held
+//! (`org history`), creates one with its payer, renames it, changes its
 //! payer, removes members, assigns and takes back seats, sets its billing account (currency,
 //! postpaid monthly bills with a cap) and dissolves it. Every change is audited by the command
 //! line.
@@ -14,7 +15,7 @@ use gono_server_core::{
     Username,
     audit::Actor,
     bills, credits, db,
-    organizations::{self, Organization, Refusal},
+    organizations::{self, Organization, Refusal, SeatPeriod},
     sales, users,
 };
 
@@ -53,6 +54,18 @@ pub async fn run(config_path: &Path, command: OrgCommand) -> anyhow::Result<()> 
             OrgCommand::Show { org } => {
                 let organization = find(&pool, &org).await?;
                 show(&pool, &config.products, &organization, now).await
+            }
+            OrgCommand::History { username } => {
+                let user_id = account(&pool, &username).await?;
+                let periods = organizations::seat_history_of(&pool, user_id, i64::MAX).await?;
+                if periods.is_empty() {
+                    println!("{username} held no seat of an organization.");
+                    return Ok(());
+                }
+                print_history(&["ORG", "NAME"], &periods, |period| {
+                    vec![period.org_id.to_string(), period.org_name.clone()]
+                });
+                Ok(())
             }
             OrgCommand::Create { name, payer } => {
                 let payer = account(&pool, &payer).await?;
@@ -306,6 +319,13 @@ async fn show(
             .collect();
         print_table(&["PRODUCT", "PLAN", "PAID UNTIL", "SEATS"], &rows);
     }
+    let history = organizations::seat_history(pool, organization.id, 24).await?;
+    if !history.is_empty() {
+        println!();
+        print_history(&["MEMBER"], &history, |period| {
+            vec![period.username.clone()]
+        });
+    }
     let bills = bills::of_user(pool, organization.holder_id, 12).await?;
     if !bills.is_empty() {
         println!();
@@ -323,6 +343,36 @@ async fn show(
         print_table(&["BILL", "FROM", "AMOUNT", "STATE"], &rows);
     }
     Ok(())
+}
+
+/// Prints periods of seats: the columns `first` of each, then its product and tier, when it
+/// started and ended, and why.
+fn print_history(
+    first: &[&str],
+    periods: &[SeatPeriod],
+    columns: impl Fn(&SeatPeriod) -> Vec<String>,
+) {
+    let mut header = first.to_vec();
+    header.extend(["PRODUCT", "TIER", "FROM", "UNTIL", "ENDED"]);
+    let rows: Vec<Vec<String>> = periods
+        .iter()
+        .map(|period| {
+            let mut row = columns(period);
+            let (until, why) = match period.ended {
+                Some((at, end)) => (format_time(at), end.as_str()),
+                None => ("-".to_owned(), "-"),
+            };
+            row.extend([
+                period.product.clone(),
+                period.tier.clone(),
+                format_time(period.started_at),
+                until,
+                why.to_owned(),
+            ]);
+            row
+        })
+        .collect();
+    print_table(&header, &rows);
 }
 
 /// `org billing`.

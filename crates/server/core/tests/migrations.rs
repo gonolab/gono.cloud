@@ -101,6 +101,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         60,
         "c02fafe36d901e3caa23f2bdb8cdc8694bfa2cd4203672ef5144f625a38e7f21d56d63f620828ab906908eaf834beb89",
     ),
+    (
+        75,
+        "6b63acd3c3a07e0ace568be438aa39765f3cf4eb9d2fa593613bfe69b62427e34e9e2f12d6e8da212ac29d123b1a6f29",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -182,6 +186,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         60,
         "22c96758abbf1ba8ec31d3fe4c388270f5a8512741951a17ca10a9e0af8d44f0f36fd0057de8e7507070432da47a0952",
     ),
+    (
+        75,
+        "5d5b1331580250dda884f0375c1d43c63427cec92100ceec2f5bf646727a92551de02a2ba5a8faea6b46605dc7861f7f",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -223,6 +231,7 @@ const TABLES: &[&str] = &[
     "orders",
     "organization_invitations",
     "organization_members",
+    "organization_seat_history",
     "organization_seats",
     "organizations",
     "payment_mandates",
@@ -577,6 +586,88 @@ async fn migration_7_rebuilds_users_without_losing_what_refers_to_them() {
 
 /// Migration 9 (4.0.0): plans are IDs of the configuration and entitlements have tiers; what
 /// was granted, coded, locked and ordered before stays, of the tier `default`.
+#[tokio::test]
+async fn migration_75_opens_the_history_of_assigned_seats() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrator(Backend::of(&pool))
+        .run_to(60, &pool)
+        .await
+        .unwrap();
+    let alice = insert_user(&pool, "alice").await;
+    let holder = insert_user(&pool, "org-1-abcdefgh").await;
+    let bob = insert_user(&pool, "bob").await;
+    sqlx::query(
+        "INSERT INTO organizations (id, name, holder_id, payer_id, created_at, updated_at) \
+         VALUES (1, 'Acme', ?, ?, 0, 0)",
+    )
+    .bind(holder)
+    .bind(alice)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entitlements (user_id, product, account_ref, plan, tier, paid_until, seats, \
+         created_at, updated_at) VALUES (?, 'team', 'a_0123456789abcdef', 'month', 'pro', 2000, \
+         3, 10, 20)",
+    )
+    .bind(holder)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (user, at) in [(alice, 100), (bob, 200)] {
+        sqlx::query(
+            "INSERT INTO organization_members (org_id, user_id, joined_at) VALUES (1, ?, 50)",
+        )
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO organization_seats (org_id, product, user_id, assigned_at) \
+             VALUES (1, 'team', ?, ?)",
+        )
+        .bind(user)
+        .bind(at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    db::migrate(&pool).await.unwrap();
+    let rows: Vec<(i64, Text, Text, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, org_name, tier, user_id, started_at, ended_at \
+         FROM organization_seat_history ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    /// Id, organization's name, tier, member, start and end.
+    type Period<'a> = (i64, &'a str, &'a str, i64, i64, Option<i64>);
+    let rows: Vec<Period<'_>> = rows
+        .iter()
+        .map(|(id, name, tier, user, at, ended)| (*id, &*name.0, &*tier.0, *user, *at, *ended))
+        .collect();
+    let first = rows[0].0;
+    assert_eq!(
+        rows,
+        [
+            (first, "Acme", "pro", alice, 100, None),
+            (first + 1, "Acme", "pro", bob, 200, None),
+        ]
+    );
+    // The next id follows them.
+    let mut tx = db::begin_immediate(&pool).await.unwrap();
+    let next = db::next_id(&mut tx, "organization_seat_history")
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(next > first + 1, "{next}");
+}
+
 #[tokio::test]
 async fn migration_9_keeps_entitlements_codes_locks_and_orders() {
     let dir = tempfile::tempdir().unwrap();

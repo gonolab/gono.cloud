@@ -3,23 +3,27 @@
 //! and services as if they held the entitlement, an organization's postpaid bill that carries its
 //! members' usage, deletion that settles first, and the template's sample configuration.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use gono_server_core::{
-    Error, Username,
+    Error, RelPath, Username,
     audit::{self, Actor},
     bills::{self, State},
+    config::QuotaConfig,
     credits::{self, By, Limit},
     db::{self, Pool},
     deletion::{self, Blocker},
     devices::{Device, EndpointId, NewDevice, Registration},
     entitlements::{self, Issued, LicenceSettings, NewGrant, Source, Via, add_months},
+    events::{self, Event},
     licence::LicenceKey,
     login_flows::{self, DevicePoll},
+    meta::{DiskStat, MetaStore},
     metering::{self, Count, Meter},
     orders::{self, Fulfilment},
-    organizations::{self, INVITE_SECS, Refusal},
+    organizations::{self, Followed, INVITE_SECS, Refusal, SeatEnd},
     products::Products,
+    quota::{self, Quotas, Reason},
     quotes::{self, Ask, Kind},
     service_grants,
     services::{Service, Services},
@@ -956,6 +960,358 @@ async fn an_overdue_organization_bill_leaves_its_seats() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// The pending events of `user_id` as (kind, reason), oldest first.
+async fn events_of(pool: &Pool, user_id: i64) -> Vec<(String, String)> {
+    events::list(pool, false, 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|queued| queued.user_id == user_id && queued.product == "team")
+        .map(|queued| {
+            let reason = match queued.event {
+                Some(
+                    Event::MemberJoined { reason, .. }
+                    | Event::MemberLeft { reason, .. }
+                    | Event::SeatAssigned { reason, .. }
+                    | Event::SeatRemoved { reason, .. },
+                ) => reason,
+                _ => String::new(),
+            };
+            (queued.kind, reason)
+        })
+        .collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(kind, reason)| ((*kind).to_owned(), (*reason).to_owned()))
+        .collect()
+}
+
+/// The history of `user_id`'s seats as (tier, ended, reason), the earliest first.
+async fn history(pool: &Pool, user_id: i64) -> Vec<(String, Option<i64>, Option<SeatEnd>)> {
+    let mut periods = organizations::seat_history_of(pool, user_id, 100)
+        .await
+        .unwrap();
+    periods.reverse();
+    periods
+        .into_iter()
+        .map(|period| {
+            (
+                period.tier,
+                period.ended.map(|(at, _)| at),
+                period.ended.map(|(_, end)| end),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn seats_keep_their_history_and_tell_their_plugins() {
+    let (_dir, pool) = fixture().await;
+    events::set_listeners(&pool, &["team".to_owned()], NOW)
+        .await
+        .unwrap();
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let carol = user(&pool, "carol").await;
+    let dave = user(&pool, "dave").await;
+    let acme = organizations::create(&pool, "Acme", alice, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    // Before the organization holds the product, nobody hears of its members.
+    join(&pool, acme.id, bob, NOW).await;
+    assert!(events_of(&pool, bob).await.is_empty());
+    grant(&pool, &TEAM, acme.holder_id, "team", "team-month").await;
+    join(&pool, acme.id, carol, NOW).await;
+    assert_eq!(
+        events_of(&pool, carol).await,
+        pairs(&[("member.joined", "invited")])
+    );
+    for (member, at) in [(bob, NOW), (carol, NOW + 1)] {
+        organizations::assign(&pool, &TEAM, acme.id, "team", member, &by(), at)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(history(&pool, bob).await, [("team".to_owned(), None, None)]);
+
+    // Taken back: the period ends, the plugin hears it, the member is to be told.
+    let taken = NOW + HOUR;
+    assert!(
+        organizations::unassign(&pool, acme.id, "team", bob, &by(), taken)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        history(&pool, bob).await,
+        [("team".to_owned(), Some(taken), Some(SeatEnd::TakenBack))]
+    );
+    assert_eq!(
+        events_of(&pool, bob).await,
+        pairs(&[
+            ("seat.assigned", "assigned"),
+            ("seat.removed", "taken_back")
+        ])
+    );
+    let notices = organizations::seat_notices(&pool, taken, 100)
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        (
+            notices[0].period.user_id,
+            notices[0].end,
+            notices[0].period.org_name.as_str()
+        ),
+        (bob, SeatEnd::TakenBack, "Acme")
+    );
+    organizations::seat_noticed(&pool, notices[0].period.id)
+        .await
+        .unwrap();
+    assert!(
+        organizations::seat_notices(&pool, taken, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // A renamed organization's open periods take its new name.
+    organizations::rename(&pool, acme.id, "Acme Ltd", &by(), taken)
+        .await
+        .unwrap()
+        .unwrap();
+    let open = organizations::seat_history(&pool, acme.id, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        open.iter()
+            .map(|period| (period.username.as_str(), period.org_name.as_str()))
+            .collect::<Vec<_>>(),
+        [("carol", "Acme Ltd"), ("bob", "Acme")]
+    );
+
+    // The entitlement ends: the seat stays assigned, its period ends when the time paid did,
+    // and starts again when it is renewed.
+    let lapsed = add_months(NOW, 1);
+    let followed = organizations::follow(&pool, &TEAM, lapsed + 60)
+        .await
+        .unwrap();
+    assert_eq!((followed.lapsed, followed.renewed), (1, 0));
+    assert_eq!(
+        organizations::follow(&pool, &TEAM, lapsed + 90)
+            .await
+            .unwrap(),
+        Followed::default()
+    );
+    assert_eq!(
+        history(&pool, carol).await,
+        [("team".to_owned(), Some(lapsed), Some(SeatEnd::Lapsed))]
+    );
+    let (product, plan) = TEAM.plan("team", "business-month").unwrap();
+    let renewed = lapsed + DAY;
+    entitlements::grant(
+        &pool,
+        &TEAM,
+        acme.holder_id,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        renewed,
+    )
+    .await
+    .unwrap();
+    let followed = organizations::follow(&pool, &TEAM, renewed).await.unwrap();
+    assert_eq!((followed.lapsed, followed.renewed), (0, 1));
+    assert_eq!(
+        history(&pool, carol).await,
+        [
+            ("team".to_owned(), Some(lapsed), Some(SeatEnd::Lapsed)),
+            ("business".to_owned(), None, None),
+        ]
+    );
+    assert_eq!(
+        events_of(&pool, carol).await,
+        pairs(&[
+            ("member.joined", "invited"),
+            ("seat.assigned", "assigned"),
+            ("seat.removed", "lapsed"),
+            ("seat.assigned", "renewed"),
+        ])
+    );
+
+    // Removed from the organization, a member loses its seats and is told; one that leaves
+    // is not told.
+    join(&pool, acme.id, dave, renewed).await;
+    organizations::assign(&pool, &TEAM, acme.id, "team", dave, &by(), renewed)
+        .await
+        .unwrap()
+        .unwrap();
+    organizations::leave(&pool, acme.id, carol, &by(), true, renewed + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    organizations::leave(&pool, acme.id, dave, &by(), false, renewed + 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        events_of(&pool, carol).await[4..],
+        pairs(&[("seat.removed", "removed"), ("member.left", "removed")])
+    );
+    assert_eq!(
+        events_of(&pool, dave).await,
+        pairs(&[
+            ("member.joined", "invited"),
+            ("seat.assigned", "assigned"),
+            ("seat.removed", "left"),
+            ("member.left", "left"),
+        ])
+    );
+    let told: Vec<(i64, SeatEnd)> = organizations::seat_notices(&pool, renewed + 2, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|notice| (notice.period.user_id, notice.end))
+        .collect();
+    // Carol's lapse, then her removal; dave left of his own accord.
+    assert_eq!(told, [(carol, SeatEnd::Lapsed), (carol, SeatEnd::Removed)]);
+    // A week later what was not told is dropped.
+    assert!(
+        organizations::seat_notices(&pool, renewed + 8 * DAY, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Dissolved: every seat ends and every member leaves, the payer included.
+    organizations::assign(&pool, &TEAM, acme.id, "team", alice, &by(), renewed + 3)
+        .await
+        .unwrap()
+        .unwrap();
+    organizations::dissolve(&pool, acme.id, &by(), renewed + 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        events_of(&pool, alice).await,
+        pairs(&[
+            ("seat.assigned", "assigned"),
+            ("seat.removed", "dissolved"),
+            ("member.left", "dissolved"),
+        ])
+    );
+    assert_eq!(
+        events_of(&pool, bob).await[2..],
+        pairs(&[("member.left", "dissolved")])
+    );
+    // The history outlives the organization.
+    assert_eq!(
+        organizations::seat_history(&pool, acme.id, 10)
+            .await
+            .unwrap()
+            .len(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn seat_services_lapse_into_a_grace_period() {
+    let (_dir, pool) = fixture().await;
+    let products = Arc::new(team(3));
+    let quotas = Quotas::new(
+        pool.clone(),
+        Arc::clone(&products),
+        QuotaConfig {
+            default: None,
+            grace_days: 365,
+        },
+    );
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let acme = organizations::create(&pool, "Acme", alice, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    join(&pool, acme.id, bob, NOW).await;
+    grant(&pool, &products, acme.holder_id, "team", "team-month").await;
+    organizations::assign(&pool, &products, acme.id, "team", bob, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    // Bob stores a file through the seat's services.
+    let store = MetaStore::new(pool.clone());
+    let root = DiskStat {
+        is_dir: true,
+        mtime_ns: 1,
+        size: 0,
+    };
+    store.adopt(bob, &[(RelPath::root(), root)]).await.unwrap();
+    let file = DiskStat {
+        is_dir: false,
+        mtime_ns: 2,
+        size: 10,
+    };
+    store
+        .record_write(bob, &RelPath::parse("a").unwrap(), file, None)
+        .await
+        .unwrap();
+    let review = |at: i64| {
+        let quotas = quotas.clone();
+        async move { quota::review(&quotas, at, 100).await.unwrap() }
+    };
+    let grace = |at: i64| {
+        let quotas = quotas.clone();
+        async move { quotas.status(bob, at).await.unwrap().grace }
+    };
+    assert_eq!(review(NOW + 1).await.started, 0);
+
+    // Taken back: the files the seat's services kept wait for the grace period, told.
+    let taken = NOW + HOUR;
+    organizations::unassign(&pool, acme.id, "team", bob, &by(), taken)
+        .await
+        .unwrap();
+    let reviewed = review(taken + 1).await;
+    assert_eq!(reviewed.started, 1);
+    assert_eq!(
+        (
+            reviewed.notices[0].user_id,
+            reviewed.notices[0].grace.reason
+        ),
+        (bob, Reason::Service)
+    );
+    // A seat given back ends it.
+    organizations::assign(&pool, &products, acme.id, "team", bob, &by(), taken + 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(review(taken + 3).await.cleared, 1);
+    assert_eq!(grace(taken + 3).await, None);
+
+    // Leaving starts it again; an admin's switch ends it.
+    organizations::leave(&pool, acme.id, bob, &by(), false, taken + 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(review(taken + 5).await.started, 1);
+    assert_eq!(
+        grace(taken + 5).await.map(|g| g.reason),
+        Some(Reason::Service)
+    );
+    let username = Username::new("bob").unwrap();
+    users::set_services(&pool, &username, of(&[Service::Files]))
+        .await
+        .unwrap();
+    assert_eq!(review(taken + 6).await.cleared, 1);
+    users::set_services(&pool, &username, Services::NONE)
+        .await
+        .unwrap();
+    assert_eq!(review(taken + 7).await.started, 1);
+
+    // The account's own tier ends it too.
+    grant(&pool, &products, bob, "team", "team-month").await;
+    assert_eq!(review(taken + 8).await.cleared, 1);
 }
 
 #[test]

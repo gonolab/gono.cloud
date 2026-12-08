@@ -145,6 +145,19 @@
     </table></div>
   </section>
   {%- endif %}
+  {%- if !manage.history.is_empty() %}
+  <section class="panel" id="history" aria-labelledby="history-title">
+    <div class="panel-head"><div><h2 id="history-title">{{ chrome.t.org_history }}</h2><p class="muted small">{{ chrome.t.org_history_note }}</p></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.org_member }}</th><th>{{ chrome.t.device_product }}</th><th>{{ chrome.t.org_history_from }}</th><th>{{ chrome.t.org_history_until }}</th><th>{{ chrome.t.org_history_why }}</th></tr></thead>
+      <tbody>
+      {%- for row in manage.history %}
+        <tr><td class="mono">{{ row.username }}</td><td>{{ row.product }}</td><td>{{ row.from }}</td><td>{{ row.until }}</td><td>{{ row.why }}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  {%- endif %}
   <section class="panel" aria-labelledby="settings-title">
     <div class="panel-head"><div><h2 id="settings-title">{{ chrome.t.org_settings }}</h2></div></div>
     <form class="panel-body" method="post" action="/account/organization/name">
@@ -185,6 +198,19 @@
         <button class="btn primary" type="submit">{{ chrome.t.org_join }}</button>
       </form>
     </div>
+  </section>
+  {%- endif %}
+  {%- if !history.is_empty() %}
+  <section class="panel" id="your-history" aria-labelledby="your-history-title">
+    <div class="panel-head"><div><h2 id="your-history-title">{{ chrome.t.org_your_history }}</h2><p class="muted small">{{ chrome.t.org_your_history_note }}</p></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.account_organization }}</th><th>{{ chrome.t.device_product }}</th><th>{{ chrome.t.org_history_from }}</th><th>{{ chrome.t.org_history_until }}</th><th>{{ chrome.t.org_history_why }}</th></tr></thead>
+      <tbody>
+      {%- for row in history %}
+        <tr><td>{{ row.org }}</td><td>{{ row.product }}</td><td>{{ row.from }}</td><td>{{ row.until }}</td><td>{{ row.why }}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
   </section>
   {%- endif %}
 </div>

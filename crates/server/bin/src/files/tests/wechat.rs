@@ -4244,6 +4244,7 @@ async fn the_mini_program_joins_organizations_and_manages_seats() {
     let none = mini.with_bearer("GET", path, &bob).await.json();
     assert_eq!(none["organization"], Value::Null, "{none}");
     assert_eq!(none["offered"], true, "{none}");
+    assert_eq!(none["seat_history"], json!([]), "{none}");
     // Only the payer invites.
     assert_eq!(
         mini.act("POST", &format!("{path}/invitations"), &bob, &json!({}))
@@ -4341,9 +4342,15 @@ async fn the_mini_program_joins_organizations_and_manages_seats() {
     assert_eq!(body["invitations"], json!([]), "{body}");
     assert_eq!(body["bills"], json!([]), "{body}");
 
+    assert_eq!(body["history"][0]["username"], "bob", "{body}");
+    assert_eq!(body["history"][0]["ended_at"], Value::Null, "{body}");
+
     // Bob holds it through the organization.
     let body = mini.with_bearer("GET", path, &bob).await.json();
     assert_eq!(body["seats"][0]["product"], "team", "{body}");
+    assert_eq!(body["seat_history"][0]["product"], "team", "{body}");
+    assert_eq!(body["seat_history"][0]["reason"], Value::Null, "{body}");
+    assert!(body.get("history").is_none(), "{body}");
     let account = mini.account(&bob).await.json();
     let team = account["products"]
         .as_array()
@@ -4365,6 +4372,11 @@ async fn the_mini_program_joins_organizations_and_manages_seats() {
         .await;
     assert_eq!(left.status, StatusCode::OK, "{}", left.json());
     assert_eq!(left.json()["organization"], Value::Null);
+    // The seat stays in his history.
+    let history = &left.json()["seat_history"][0];
+    assert_eq!(history["organization_name"], "Acme", "{history}");
+    assert_eq!(history["reason"], "left", "{history}");
+    assert!(history["ended_at"].is_i64(), "{history}");
     assert!(
         organizations::assignments(&f.state.db, acme.id)
             .await

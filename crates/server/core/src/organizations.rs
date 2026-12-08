@@ -22,7 +22,19 @@
 //!   or loses its seat keeps the tokens its devices hold until they expire; services, which the
 //!   server checks live, close at once. When an organization has fewer seats than it assigned
 //!   (its add-on seats ended, it moved to a tier with fewer), the latest assignments go back to
-//!   the pool ([`trim`]).
+//!   the pool ([`trim`]). A seat of an entitlement that lapsed stays assigned and gives nothing
+//!   until the entitlement is renewed.
+//! - **The history of seats** (D41, [`SeatPeriod`]): who used which organization's entitlement
+//!   through a seat, from when to when, and why it ended ([`SeatEnd`]): taken back, the member
+//!   left or was removed, the organization has fewer seats, its entitlement ended ([`follow`])
+//!   or it was dissolved. The quota review ([`crate::quota`]) reads it: file services a seat
+//!   gave and no longer gives start the grace period of D18, as when a tier of the account's
+//!   own lapses, and a seat given again ends it. The member is told by mail when a seat ends for
+//!   any reason but its leaving ([`seat_notices`]).
+//! - **Events** (D47, [`crate::events`]): `seat.assigned` and `seat.removed` go to the plugin of
+//!   the seat's product, as the history starts and ends a period; `member.joined` and
+//!   `member.left` to the plugins of the products the organization holds (an entitlement of its
+//!   holder, lapsed or not). An account deleted sends `account.deleted` instead.
 //! - **Its own and a seat.** A member that holds an entitlement of the same product itself uses
 //!   whichever is better at the moment, as the time line orders tiers: the higher tier, at equal
 //!   tiers the one that runs longer. Its tokens name the member's own account either way.
@@ -49,6 +61,7 @@ use crate::{
     db::{self, Pool, Text, Tx},
     entitlements::{self, Entitlement},
     error::{Error, Result},
+    events::{self, Event},
     products::{Product, Products},
 };
 
@@ -180,6 +193,134 @@ pub struct Seat {
     /// When it was assigned.
     pub assigned_at: i64,
 }
+
+/// Why a seat ended ([`SeatPeriod`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatEnd {
+    /// The payer or an admin took it back.
+    TakenBack,
+    /// The member left the organization.
+    Left,
+    /// The payer or an admin removed the member from the organization.
+    Removed,
+    /// The organization has fewer seats than it assigned: its add-on seats ended, or it moved
+    /// to a tier with fewer ([`trim`]).
+    Reduced,
+    /// The organization's entitlement ended; the seat stays assigned, and is given again when
+    /// the entitlement is renewed ([`follow`]).
+    Lapsed,
+    /// The organization was dissolved.
+    Dissolved,
+}
+
+impl SeatEnd {
+    /// Every reason.
+    pub const ALL: [Self; 6] = [
+        Self::TakenBack,
+        Self::Left,
+        Self::Removed,
+        Self::Reduced,
+        Self::Lapsed,
+        Self::Dissolved,
+    ];
+
+    /// The stored form, as events and APIs name it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TakenBack => "taken_back",
+            Self::Left => "left",
+            Self::Removed => "removed",
+            Self::Reduced => "reduced",
+            Self::Lapsed => "lapsed",
+            Self::Dissolved => "dissolved",
+        }
+    }
+
+    /// The reason stored as `text`.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|end| end.as_str() == text)
+    }
+
+    /// Whether the member is told by mail: always, unless it left of its own accord.
+    pub const fn is_told(self) -> bool {
+        !matches!(self, Self::Left)
+    }
+}
+
+/// A stretch of time in which a member used an organization's entitlement through a seat: the
+/// history of seats (D41). It starts when the seat is assigned while the entitlement is active,
+/// or when the entitlement is active again for a seat still assigned; it ends for a
+/// [`SeatEnd`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatPeriod {
+    /// Row id.
+    pub id: i64,
+    /// The organization, which may have been dissolved since.
+    pub org_id: i64,
+    /// Its name: the latest while the period runs, else the one it had when the period ended.
+    pub org_name: String,
+    /// The product.
+    pub product: String,
+    /// The tier the seat gives, or gave last.
+    pub tier: String,
+    /// The member.
+    pub user_id: i64,
+    /// Its username.
+    pub username: String,
+    /// When it started.
+    pub started_at: i64,
+    /// When it ended and why; `None` while it runs.
+    pub ended: Option<(i64, SeatEnd)>,
+}
+
+#[derive(FromRow)]
+struct SeatPeriodRow {
+    id: i64,
+    org_id: i64,
+    org_name: Text,
+    product: Text,
+    tier: Text,
+    user_id: i64,
+    username: Text,
+    started_at: i64,
+    ended_at: Option<i64>,
+    reason: Option<Text>,
+}
+
+impl From<SeatPeriodRow> for SeatPeriod {
+    fn from(row: SeatPeriodRow) -> Self {
+        Self {
+            id: row.id,
+            org_id: row.org_id,
+            org_name: row.org_name.0,
+            product: row.product.0,
+            tier: row.tier.0,
+            user_id: row.user_id,
+            username: row.username.0,
+            started_at: row.started_at,
+            ended: row
+                .ended_at
+                .zip(row.reason.and_then(|reason| SeatEnd::parse(&reason.0))),
+        }
+    }
+}
+
+const PERIOD_COLUMNS: &str = "h.id, h.org_id, h.org_name, h.product, h.tier, h.user_id, \
+     u.username, h.started_at, h.ended_at, h.reason";
+
+/// A seat that ended and whose member is still to be told by mail ([`seat_notices`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatNotice {
+    /// The period of the seat that ended.
+    pub period: SeatPeriod,
+    /// Why it ended.
+    pub end: SeatEnd,
+    /// When.
+    pub ended_at: i64,
+}
+
+/// How long after a seat ended its member may still be told: a mail found later is dropped.
+pub const SEAT_NOTICE_SECS: i64 = 7 * 24 * 60 * 60;
 
 /// Why an organization did not change as asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,6 +696,110 @@ async fn audit_in(
     .await
 }
 
+/// Queues `event` of member `user_id` inside `tx` for the plugins of the products
+/// `organization` holds (an entitlement of its holder, lapsed or not) that take events: the
+/// membership events `member.joined` and `member.left`.
+async fn queue_membership_in(
+    tx: &mut Tx,
+    organization: &Organization,
+    user_id: i64,
+    event: &Event,
+    now: i64,
+) -> Result<()> {
+    let products: Vec<Text> = sqlx::query_scalar(
+        "SELECT product FROM entitlements WHERE user_id = ? AND paid_until > 0 ORDER BY product",
+    )
+    .bind(organization.holder_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for product in products {
+        events::queue_in(tx, user_id, &product.0, event, now).await?;
+    }
+    Ok(())
+}
+
+/// Starts the period of member `user_id`'s seat of `product` of `organization` at `now`, of
+/// `tier`, inside `tx`, and queues `seat.assigned` for `reason` (`assigned` or `renewed`).
+async fn open_seat_in(
+    tx: &mut Tx,
+    organization: &Organization,
+    product: &str,
+    tier: &str,
+    user_id: i64,
+    reason: &str,
+    now: i64,
+) -> Result<()> {
+    let id = db::next_id(tx, "organization_seat_history").await?;
+    sqlx::query(
+        "INSERT INTO organization_seat_history \
+         (id, org_id, org_name, product, tier, user_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(organization.id)
+    .bind(&organization.name)
+    .bind(product)
+    .bind(tier)
+    .bind(user_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    let event = Event::SeatAssigned {
+        organization: organization.id,
+        name: organization.name.clone(),
+        product: product.to_owned(),
+        tier: tier.to_owned(),
+        reason: reason.to_owned(),
+    };
+    events::queue_in(tx, user_id, product, &event, now).await?;
+    Ok(())
+}
+
+/// Ends the running period of member `user_id`'s seat of `product` of `organization` for
+/// `end`, at `at` (never before it started), inside `tx`, and queues `seat.removed`. Nothing
+/// when no period runs: the seat of an entitlement that lapsed ended already.
+async fn end_seat_in(
+    tx: &mut Tx,
+    organization: &Organization,
+    product: &str,
+    user_id: i64,
+    end: SeatEnd,
+    at: i64,
+    now: i64,
+) -> Result<()> {
+    let open: Option<(i64, Text, i64)> = sqlx::query_as(
+        "SELECT id, tier, started_at FROM organization_seat_history \
+         WHERE org_id = ? AND product = ? AND user_id = ? AND ended_at IS NULL",
+    )
+    .bind(organization.id)
+    .bind(product)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((id, tier, started_at)) = open else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE organization_seat_history SET ended_at = ?, reason = ?, notice_due = ?, \
+         org_name = ? WHERE id = ?",
+    )
+    .bind(at.max(started_at))
+    .bind(end.as_str())
+    .bind(i64::from(end.is_told()))
+    .bind(&organization.name)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    let event = Event::SeatRemoved {
+        organization: organization.id,
+        name: organization.name.clone(),
+        product: product.to_owned(),
+        tier: tier.0,
+        reason: end.as_str().to_owned(),
+    };
+    events::queue_in(tx, user_id, product, &event, now).await?;
+    Ok(())
+}
+
 /// Makes organization `name` with `payer_id` as its payer and first member, and its holder
 /// ([`crate::organizations`]); writes `organization.created`. Refused when the payer belongs to
 /// an organization already, or is a holder.
@@ -689,6 +934,13 @@ pub async fn rename(
         .bind(before.holder_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "UPDATE organization_seat_history SET org_name = ? WHERE org_id = ? AND ended_at IS NULL",
+    )
+    .bind(&name)
+    .bind(org_id)
+    .execute(&mut *tx)
+    .await?;
     let organization = Organization {
         name,
         updated_at: now,
@@ -728,8 +980,8 @@ pub async fn set_payer(
     if is_holder_in(&mut tx, payer_id).await? {
         return Ok(Err(Refusal::Holder));
     }
-    match of_user_in(&mut tx, payer_id).await? {
-        Some(membership) if membership.organization.id == org_id => {}
+    let joins = match of_user_in(&mut tx, payer_id).await? {
+        Some(membership) if membership.organization.id == org_id => false,
         Some(_) => return Ok(Err(Refusal::InOrganization)),
         None => {
             sqlx::query(
@@ -740,8 +992,9 @@ pub async fn set_payer(
             .bind(now)
             .execute(&mut *tx)
             .await?;
+            true
         }
-    }
+    };
     sqlx::query("UPDATE organizations SET payer_id = ?, updated_at = ? WHERE id = ?")
         .bind(payer_id)
         .bind(now)
@@ -753,6 +1006,14 @@ pub async fn set_payer(
         updated_at: now,
         ..before.clone()
     };
+    if joins {
+        let event = Event::MemberJoined {
+            organization: org_id,
+            name: organization.name.clone(),
+            reason: "payer".to_owned(),
+        };
+        queue_membership_in(&mut tx, &organization, payer_id, &event, now).await?;
+    }
     for user in [before.payer_id, payer_id] {
         audit_in(
             &mut tx,
@@ -920,6 +1181,12 @@ pub async fn accept(
         now,
     )
     .await?;
+    let event = Event::MemberJoined {
+        organization: organization.id,
+        name: organization.name.clone(),
+        reason: "invited".to_owned(),
+    };
+    queue_membership_in(&mut tx, &organization, user_id, &event, now).await?;
     tx.commit().await?;
     Ok(Ok(organization))
 }
@@ -958,12 +1225,21 @@ pub async fn leave(
     if deleted == 0 {
         return Ok(Err(Refusal::NotMember));
     }
-    let kind = if removed {
-        "organization.removed"
+    let (kind, end) = if removed {
+        ("organization.removed", SeatEnd::Removed)
     } else {
-        "organization.left"
+        ("organization.left", SeatEnd::Left)
     };
     let seats: Vec<String> = seats.into_iter().map(|product| product.0).collect();
+    for product in &seats {
+        end_seat_in(&mut tx, &organization, product, user_id, end, now, now).await?;
+    }
+    let event = Event::MemberLeft {
+        organization: org_id,
+        name: organization.name.clone(),
+        reason: end.as_str().to_owned(),
+    };
+    queue_membership_in(&mut tx, &organization, user_id, &event, now).await?;
     audit_in(
         &mut tx,
         user_id,
@@ -1001,11 +1277,42 @@ pub async fn dissolve(
     if unpaid > 0 {
         return Ok(Err(Refusal::UnpaidBill));
     }
-    let members: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM organization_members WHERE org_id = ?")
-            .bind(org_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    // Its seats end and its members leave, told to the plugins of what it held, before the
+    // holder and its entitlements go.
+    let seats: Vec<(Text, i64)> = sqlx::query_as(
+        "SELECT product, user_id FROM organization_seats WHERE org_id = ? \
+         ORDER BY product, user_id",
+    )
+    .bind(org_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (product, user_id) in seats {
+        end_seat_in(
+            &mut tx,
+            &organization,
+            &product.0,
+            user_id,
+            SeatEnd::Dissolved,
+            now,
+            now,
+        )
+        .await?;
+    }
+    let member_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM organization_members WHERE org_id = ? ORDER BY user_id",
+    )
+    .bind(org_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let event = Event::MemberLeft {
+        organization: org_id,
+        name: organization.name.clone(),
+        reason: SeatEnd::Dissolved.as_str().to_owned(),
+    };
+    for user_id in &member_ids {
+        queue_membership_in(&mut tx, &organization, *user_id, &event, now).await?;
+    }
+    let members = i64::try_from(member_ids.len()).unwrap_or(i64::MAX);
     sqlx::query("DELETE FROM organizations WHERE id = ?")
         .bind(org_id)
         .execute(&mut *tx)
@@ -1093,6 +1400,16 @@ pub async fn assign(
     .execute(&mut *tx)
     .await?;
     entitlements::ensure_in(&mut tx, config, user_id, &entitlement, now).await?;
+    open_seat_in(
+        &mut tx,
+        &organization,
+        product,
+        &entitlement.tier,
+        user_id,
+        "assigned",
+        now,
+    )
+    .await?;
     audit_in(
         &mut tx,
         user_id,
@@ -1108,7 +1425,8 @@ pub async fn assign(
 }
 
 /// Takes the seat of `product` of organization `org_id` back from member `user_id`; writes
-/// `organization.seat_removed` on it. Returns whether it had one.
+/// `organization.seat_removed` on it and ends its period ([`SeatEnd::TakenBack`]). Returns
+/// whether it had one.
 pub async fn unassign(
     pool: &Pool,
     org_id: i64,
@@ -1131,6 +1449,16 @@ pub async fn unassign(
     .await?
     .rows_affected();
     if deleted > 0 {
+        end_seat_in(
+            &mut tx,
+            &organization,
+            product,
+            user_id,
+            SeatEnd::TakenBack,
+            now,
+            now,
+        )
+        .await?;
         audit_in(
             &mut tx,
             user_id,
@@ -1148,8 +1476,9 @@ pub async fn unassign(
 
 /// Frees the seats organizations assigned beyond the seats their entitlements have at `now`
 /// (add-on seats that ended, a tier with fewer seats): the latest assignments go first, each
-/// audited `organization.seat_removed` by the server. Assignments of an entitlement that lapsed
-/// stay, to count again when it is renewed. Returns how many seats were freed.
+/// audited `organization.seat_removed` by the server, its period ended as
+/// [`SeatEnd::Reduced`]. Assignments of an entitlement that lapsed stay, to count again when it
+/// is renewed ([`follow`]). Returns how many seats were freed.
 pub async fn trim(pool: &Pool, products: &Products, now: i64) -> Result<usize> {
     let groups: Vec<(i64, Text, i64)> = sqlx::query_as(
         "SELECT org_id, product, COUNT(*) FROM organization_seats GROUP BY org_id, product",
@@ -1196,6 +1525,16 @@ pub async fn trim(pool: &Pool, products: &Products, now: i64) -> Result<usize> {
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
+            end_seat_in(
+                &mut tx,
+                &organization,
+                &product.0,
+                user_id,
+                SeatEnd::Reduced,
+                now,
+                now,
+            )
+            .await?;
             audit_in(
                 &mut tx,
                 user_id,
@@ -1218,6 +1557,194 @@ pub async fn trim(pool: &Pool, products: &Products, now: i64) -> Result<usize> {
         .await?;
     tx.commit().await?;
     Ok(freed)
+}
+
+/// What [`follow`] changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Followed {
+    /// Seats whose period ended because their organization's entitlement is no longer active.
+    pub lapsed: usize,
+    /// Seats still assigned whose period started again because the entitlement is active again.
+    pub renewed: usize,
+}
+
+/// Keeps the history of seats in step with the organizations' entitlements at `now`: the
+/// running period of a seat whose organization's entitlement is no longer active ends
+/// ([`SeatEnd::Lapsed`], at the end of the time paid), and a seat still assigned whose
+/// entitlement is active again starts a new one (`seat.assigned` with `renewed`). A period
+/// follows a change of tier. Run with [`trim`] by the server's job of service grants.
+pub async fn follow(pool: &Pool, products: &Products, now: i64) -> Result<Followed> {
+    type Row = (i64, Text, i64, Option<i64>, Option<Text>);
+    /// The seats of one organization's product: each member with the tier of its running
+    /// period, if one runs.
+    type Group = ((i64, String), Vec<(i64, Option<String>)>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT s.org_id, s.product, s.user_id, h.id, h.tier FROM organization_seats s \
+         LEFT JOIN organization_seat_history h ON h.org_id = s.org_id \
+         AND h.product = s.product AND h.user_id = s.user_id AND h.ended_at IS NULL \
+         ORDER BY s.org_id, s.product, s.user_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut followed = Followed::default();
+    let mut groups: Vec<Group> = Vec::new();
+    for (org_id, product, user_id, open, tier) in rows {
+        let seat = (user_id, open.and(tier).map(|tier| tier.0));
+        match groups.last_mut() {
+            Some((key, seats)) if key.0 == org_id && key.1 == product.0 => seats.push(seat),
+            _ => groups.push(((org_id, product.0), vec![seat])),
+        }
+    }
+    for ((org_id, product), seats) in groups {
+        let Some(organization) = get(pool, org_id).await? else {
+            continue;
+        };
+        let entitlement =
+            entitlements::get(pool, products, organization.holder_id, &product, now).await?;
+        let active = entitlement
+            .as_ref()
+            .filter(|entitlement| entitlement.is_active(now, 0));
+        let changes = seats.iter().any(|(_, open)| match (open, active) {
+            (Some(tier), Some(active)) => *tier != active.tier,
+            (None, None) => false,
+            _ => true,
+        });
+        if !changes {
+            continue;
+        }
+        let mut tx = db::begin_immediate(pool).await?;
+        // Read again under the lock: a seat may have been taken back meanwhile.
+        let current: Vec<(i64, Option<i64>, Option<Text>)> = sqlx::query_as(
+            "SELECT s.user_id, h.id, h.tier FROM organization_seats s \
+             LEFT JOIN organization_seat_history h ON h.org_id = s.org_id \
+             AND h.product = s.product AND h.user_id = s.user_id AND h.ended_at IS NULL \
+             WHERE s.org_id = ? AND s.product = ? ORDER BY s.user_id",
+        )
+        .bind(org_id)
+        .bind(&product)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (user_id, open, tier) in current {
+            match (open.zip(tier), active) {
+                (Some((id, tier)), Some(active)) if tier.0 != active.tier => {
+                    sqlx::query("UPDATE organization_seat_history SET tier = ? WHERE id = ?")
+                        .bind(&active.tier)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                (Some(_), None) => {
+                    // It ended when the time paid did, as far as that is known.
+                    let at = entitlement
+                        .as_ref()
+                        .map_or(now, |entitlement| entitlement.paid_until.min(now));
+                    end_seat_in(
+                        &mut tx,
+                        &organization,
+                        &product,
+                        user_id,
+                        SeatEnd::Lapsed,
+                        at,
+                        now,
+                    )
+                    .await?;
+                    followed.lapsed += 1;
+                }
+                (None, Some(active)) => {
+                    open_seat_in(
+                        &mut tx,
+                        &organization,
+                        &product,
+                        &active.tier,
+                        user_id,
+                        "renewed",
+                        now,
+                    )
+                    .await?;
+                    followed.renewed += 1;
+                }
+                _ => {}
+            }
+        }
+        tx.commit().await?;
+    }
+    Ok(followed)
+}
+
+/// The history of the seats of organization `org_id`, the latest first, at most `limit`.
+pub async fn seat_history(pool: &Pool, org_id: i64, limit: i64) -> Result<Vec<SeatPeriod>> {
+    let rows: Vec<SeatPeriodRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PERIOD_COLUMNS} FROM organization_seat_history h \
+         JOIN users u ON u.id = h.user_id WHERE h.org_id = ? \
+         ORDER BY h.started_at DESC, h.id DESC LIMIT ?"
+    )))
+    .bind(org_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(SeatPeriod::from).collect())
+}
+
+/// The history of the seats account `user_id` held, in any organization, the latest first, at
+/// most `limit`.
+pub async fn seat_history_of(pool: &Pool, user_id: i64, limit: i64) -> Result<Vec<SeatPeriod>> {
+    let rows: Vec<SeatPeriodRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PERIOD_COLUMNS} FROM organization_seat_history h \
+         JOIN users u ON u.id = h.user_id WHERE h.user_id = ? \
+         ORDER BY h.started_at DESC, h.id DESC LIMIT ?"
+    )))
+    .bind(user_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(SeatPeriod::from).collect())
+}
+
+/// The seats that ended whose members are to be told by mail at `now`, the earliest first, at
+/// most `limit`: every [`SeatEnd`] but [`SeatEnd::Left`], within [`SEAT_NOTICE_SECS`] of its
+/// end. Older ones are dropped untold. [`seat_noticed`] records one once it was sent.
+pub async fn seat_notices(pool: &Pool, now: i64, limit: i64) -> Result<Vec<SeatNotice>> {
+    let mut tx = db::begin_immediate(pool).await?;
+    sqlx::query(
+        "UPDATE organization_seat_history SET notice_due = 0 \
+         WHERE notice_due = 1 AND ended_at < ?",
+    )
+    .bind(now.saturating_sub(SEAT_NOTICE_SECS))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let rows: Vec<SeatPeriodRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PERIOD_COLUMNS} FROM organization_seat_history h \
+         JOIN users u ON u.id = h.user_id WHERE h.notice_due = 1 \
+         ORDER BY h.ended_at, h.id LIMIT ?"
+    )))
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(SeatPeriod::from)
+        .filter_map(|period| {
+            let (ended_at, end) = period.ended?;
+            Some(SeatNotice {
+                period,
+                end,
+                ended_at,
+            })
+        })
+        .collect())
+}
+
+/// Records that the member of the seat period `id` was told that it ended (or that there is
+/// nobody to tell).
+pub async fn seat_noticed(pool: &Pool, id: i64) -> Result<()> {
+    let mut tx = db::begin_immediate(pool).await?;
+    sqlx::query("UPDATE organization_seat_history SET notice_due = 0 WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// The products organizations may hold, in the configuration's order.
