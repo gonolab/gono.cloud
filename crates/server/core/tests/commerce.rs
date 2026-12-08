@@ -662,6 +662,14 @@ async fn coupons_give_the_lowest_price_and_are_used_up() {
     );
     assert!(orders::close(&pool, held.id, NOW).await.unwrap());
     assert!(coupon_uses(&pool, held.id).await.is_empty());
+    // A payment reported after the closing opens the order again: it holds its use again.
+    assert!(orders::reopen(&pool, held.id, NOW).await.unwrap());
+    assert_eq!(coupon_uses(&pool, held.id).await, ["held"]);
+    assert_eq!(
+        place(&pool, alice, &five(Some("five-off")), NOW).await,
+        Err(Refusal::Coupon(coupons::Refusal::UsedByAccount))
+    );
+    assert!(orders::close(&pool, held.id, NOW).await.unwrap());
     let (paid, _) = buy(&pool, alice, &five(Some("five-off")), NOW).await;
     assert_eq!(coupon_uses(&pool, paid.id).await, ["used"]);
     buy(&pool, bob, &five(Some("five-off")), NOW).await;

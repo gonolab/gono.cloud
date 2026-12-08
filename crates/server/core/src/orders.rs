@@ -995,18 +995,42 @@ pub async fn checked(pool: &Pool, id: i64, next: i64) -> Result<()> {
 }
 
 /// Opens closed order `id` again, pending, because its channel reports a payment that came
-/// after it was closed: the money is taken, so the order is to be fulfilled after all. Returns
-/// `false` if it was not closed.
+/// after it was closed: the money is taken, so the order is to be fulfilled after all. The use
+/// of its coupon that closing released is held again, so that paying takes it. Returns `false`
+/// if it was not closed.
 pub async fn reopen(pool: &Pool, id: i64, now: i64) -> Result<bool> {
-    Ok(sqlx::query(
+    let mut tx = db::begin_immediate(pool).await?;
+    let Some(order) = get_in(&mut tx, id).await? else {
+        return Ok(false);
+    };
+    let opened = sqlx::query(
         "UPDATE orders SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'closed'",
     )
     .bind(now)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected()
-        == 1)
+        == 1;
+    if !opened {
+        return Ok(false);
+    }
+    if let Some(code) = &order.coupon {
+        coupons::release_in(&mut tx, id).await?;
+        coupons::hold_in(
+            &mut tx,
+            &order.product,
+            code,
+            order.user_id,
+            id,
+            order.list_amount - order.price,
+            &order.currency,
+            now,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// The orders of account `user_id`, newest first.

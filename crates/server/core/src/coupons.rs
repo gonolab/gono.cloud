@@ -12,7 +12,8 @@
 //!   kept price ([`crate::quotes`]); a coupon that does not give the lowest is not used.
 //! - **Uses.** Placing an order with a coupon holds a use (`coupon_uses`, `held`), which counts
 //!   against the limits so that orders waiting for their payment cannot overrun them; paying
-//!   the order takes it (`used`), closing the order unpaid releases it. Typing is forgiving:
+//!   the order takes it (`used`), closing the order unpaid releases it, and a payment reported
+//!   after the closing holds it again ([`crate::orders::reopen`]). Typing is forgiving:
 //!   case, spaces, hyphens and full-width characters do not matter ([`canonical`]).
 
 use std::collections::BTreeMap;
