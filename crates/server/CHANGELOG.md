@@ -417,17 +417,20 @@ compatible within a major version: released clients keep working with newer serv
   `billing_accounts`, `credit_entries`, `bills`, `usage_charges`, and `metered_services` per
   product and service). Rows written before it name none; the server gives them to its first
   product with meters, by slug, when it starts.
-- **Automatic payment of bills** (`docs/deployment.md`, "Automatic payment of bills"): a
-  postpaid account, or an organization's payer for the organization, signs a mandate of bills
-  on the Billing (or Organization) tab or in the mini program (`billing/autopay`), with its own
-  consent text and a cap per bill (the postpaid cap or lower), through a channel that charges
-  varying amounts; channels that cannot are not offered. A bill issued while it is active and
-  not above the cap is charged by the renewal job: the mail of the issued bill says so, and
+- **Automatic payment of bills** (`docs/deployment.md`, "Automatic payment of bills"): an
+  account postpaid for a product with meters, or an organization's payer for the organization,
+  signs a mandate of that product's bills (one for each product with meters) on the product's
+  Billing tab (or the Organization tab) or in the mini program (`billing/autopay`, with
+  `product`), with its own consent text and a cap per bill (the product's postpaid cap or
+  lower), through a channel of the product's sale that charges varying amounts; channels that
+  cannot are not offered. A bill of the product issued while it is active and not above the
+  cap is charged by the renewal job: the mail of the issued bill says so, and
   its page and the mini program take no payment meanwhile (`409 collecting`). A refused or
   failed charge is not tried again: the bill is left to its page and the overdue rules, with a
   mail; two bills in a row that could not be charged end it, with a mail. Cancelling, ends at
-  the channel, the deletion page (`automatic_bills`), the admin UI and `gono-cloud mandates`
-  work as for auto-renewal; a bill still waiting for its charge goes back to its page.
+  the channel, the deletion page (`automatic_bills`, with its `product`), the admin UI and
+  `gono-cloud mandates` work as for auto-renewal; a bill still waiting for its charge goes back
+  to its page.
 - **Organizations renew and try** (`docs/deployment.md`, "Auto-renewal" and "Organizations"):
   the payer signs auto-renewal of an organization's plan on the Organization tab's checkout or
   in the mini program (`organization` on `renewal`). Each period's price includes the add-on

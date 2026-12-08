@@ -596,10 +596,11 @@ one a payment channel of the sale charges, else the first of the configuration.
   the auto-renewal; the new payer signs again. A trial plan is tried once per organization and
   product, with `trial_mandate` as for an account. Credits and codes to give are not sold to
   organizations.
-- **Automatic payment of bills.** A postpaid account (or an organization's payer, for the
-  organization) may sign a mandate that pays each monthly bill when it is issued, up to a cap
-  per bill, through a channel that charges varying amounts (`docs/deployment.md`, "Automatic
-  payment of bills").
+- **Automatic payment of bills.** An account postpaid for a product with meters (or an
+  organization's payer, for the organization) may sign a mandate that pays each monthly bill of
+  that product when it is issued, up to a cap per bill, through a channel that charges varying
+  amounts; each product with meters has its own (`docs/deployment.md`, "Automatic payment of
+  bills").
 - **The product's plugin** (`docs/plugins.md`) may refuse a purchase or a trial with a reason
   the buyer reads (`may-buy`), and change the time and seats of every grant (`adjust-grant`).
 - **Refunds.** An admin refunds a paid order, in the admin UI or with the command line. An

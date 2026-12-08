@@ -591,7 +591,7 @@ plugins; a product without such a plugin gets none, and none are kept for it:
 | `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it; of a perpetual licence the update period ended, and the licence stays |
 | `device-registered`, `device-removed` | a device of the product joined or left the account |
 | `account-deleting`, `account-deleted` | the account asked to be deleted, or was (to every listening product) |
-| `mandate-created` | an auto-renewal of the product was signed, or automatic payment of bills (to the metered product, with `plan` `bills`) |
+| `mandate-created` | an auto-renewal of the product was signed, or automatic payment of bills (to the product with meters whose bills it pays, with `plan` `bills`) |
 | `mandate-cancelled` | a signed auto-renewal ended (cancelled by the account, at the channel, by the deletion of the account, or by the server) |
 | `mandate-charge-failed` | a renewal charge failed, with the channel's reason |
 | `credits-low` | the account's prepaid credits of the product run low (below a fifth of its last top-up), once until the next top-up; to the product with meters whose credits they are (`balance`) |

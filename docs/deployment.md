@@ -1964,17 +1964,21 @@ its `channels` charges.
 
 ### Automatic payment of bills
 
-A postpaid account ([Metered usage](#metered-usage)) may have each monthly bill charged as
-soon as it is issued, through a channel that signs mandates whose amounts vary (WeChat Pay
-with `bills_plan_id` in `[payments.wechat-pay.settings.papay]`, a 委托代扣 template of
-non-fixed amounts, [plugins.md](plugins.md#auto-renewal-委托代扣)). A channel that charges a
-fixed amount only is not offered. Nothing else needs configuring: the metered product's sale
-offers it in the account's currency through those of its `channels`.
+An account postpaid for a product with meters ([Metered usage](#metered-usage)) may have each
+monthly bill of that product charged as soon as it is issued, through a channel that signs
+mandates whose amounts vary (WeChat Pay with `bills_plan_id` in
+`[payments.wechat-pay.settings.papay]`, a 委托代扣 template of non-fixed amounts,
+[plugins.md](plugins.md#auto-renewal-委托代扣)). A channel that charges a fixed amount only is
+not offered. Nothing else needs configuring: the product's sale offers it in the currency of
+the account's bills of the product through those of its `channels`. Each product with meters
+has its own bills, so each has its own automatic payment, with its own cap and channel;
+signing, charging, failing or cancelling one leaves the others alone.
 
-- **Signing.** The Billing tab of a postpaid account (and the Organization tab, for the
-  organization's bills, to its payer) has an "Automatic payment of bills" panel: the channel,
-  a cap per bill (the postpaid cap, or a lower one; without a postpaid cap any amount above
-  zero) and a box to tick, unticked, to agree to its terms:
+- **Signing.** The Billing tab of a product an account is postpaid for (and the Organization
+  tab, for the organization's bills, to its payer: a panel for each such product) has an
+  "Automatic payment of bills" panel, named after the product when several have meters: the
+  channel, a cap per bill (the postpaid cap for the product, or a lower one; without a
+  postpaid cap any amount above zero) and a box to tick, unticked, to agree to its terms:
 
   > I agree that each monthly bill of this account is charged automatically through the
   > payment channel I choose, as soon as it is issued, if it is not above the cap I set here.
@@ -1987,9 +1991,9 @@ offers it in the account's currency through those of its `channels`.
   mini program, in WeChat's own browser or a phone's browser with H5; a computer's browser
   cannot sign it. It is active once the channel reports it signed or the signer comes back
   ("I have signed"); a signing not finished within a day is dropped. An account has one at
-  most.
-- **Collecting.** A bill issued while it is active is charged through it if its amount is
-  not above the cap: the mail of the issued bill says so (or that the bill is above the cap
+  most for each product with meters.
+- **Collecting.** A bill of its product issued while it is active is charged through it if
+  its amount is not above the cap: the mail of the issued bill says so (or that the bill is above the cap
   and is paid on its page), the bill's page says "Being charged automatically" and takes no
   payment meanwhile, and the renewal job (lease `mandates`) places the bill's order, tells
   the buyer through the channel where it asks for that and charges it. A paid charge pays the

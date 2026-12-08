@@ -904,8 +904,8 @@ confirmation screen before `account/delete`:
 `subscription`: time paid and not used, which ends without a refund; `kept_prices`: offer
 prices the account keeps, which are lost; `unredeemed_codes`: codes it bought to give, which
 stay valid; `auto_renewal`: an auto-renewal, which the deletion cancels at its channel too;
-`automatic_bills` (`channel`): automatic payment of bills, cancelled the same way;
-`records`: its orders, kept without the account for `years`; `credits`: prepaid
+`automatic_bills` (`product`, `channel`): automatic payment of a product's bills, cancelled
+the same way; `records`: its orders, kept without the account for `years`; `credits`: prepaid
 credits (`amount`, `currency`), forfeited; `unbilled_usage`: usage of the month not billed yet
 (`amount`, `currency`), not charged. `blockers` lists the codes of what refuses the deletion
 until it is dealt with, and `blocking` the same with their details: `unpaid_bill` (`number`,
@@ -988,19 +988,23 @@ but for the payer of an organization, which reads and pays the organization's bi
 
 ### Automatic payment of bills: `billing/autopay`
 
-A postpaid account may have each monthly bill charged as soon as it is issued, up to a cap per
-bill, through a channel that charges varying amounts (WeChat Pay with a 委托代扣 template of
-non-fixed amounts; `docs/deployment.md`, "Automatic payment of bills"). A bill above the cap,
-or one whose charge fails, is not charged again: it is paid on its page. Two bills in a row
-that could not be charged end it. Before the user signs, the mini program shows `consent`
-with a box to tick, unticked, the channel and the cap. Each call takes the session; with
-`organization=true` (`"organization": true`) the payer reads and signs automatic payment of
-the organization's bills, and `check` and `cancel` take its mandate as the payer's own.
+An account postpaid for a product with meters may have each monthly bill of that product
+charged as soon as it is issued, up to a cap per bill, through a channel that charges varying
+amounts (WeChat Pay with a 委托代扣 template of non-fixed amounts; `docs/deployment.md`,
+"Automatic payment of bills"). A bill above the cap, or one whose charge fails, is not charged
+again: it is paid on its page. Two bills in a row that could not be charged end it. Each
+product with meters has its own bills and its own automatic payment: `product` (`?product=`,
+`"product"`) is its slug, the first product with meters by default, as on `billing`. Before
+the user signs, the mini program shows `consent` with a box to tick, unticked, the channel and
+the cap. Each call takes the session; with `organization=true` (`"organization": true`) the
+payer reads and signs automatic payment of the organization's bills, and `check` and `cancel`
+take its mandate as the payer's own.
 
-**`GET /gono/v1/wechat/billing/autopay?organization=`**:
+**`GET /gono/v1/wechat/billing/autopay?product=&organization=`**:
 
 ```json
 {
+  "product": "example-app",
   "autopay": null,
   "postpaid": true,
   "currency": "CNY",
@@ -1010,14 +1014,16 @@ the organization's bills, and `check` and `cancel` take its mandate as the payer
 }
 ```
 
-`postpaid`: only a postpaid account signs. `cap`: the postpaid cap, the most a cap per bill may
-be (`null`: none). `channels`: the channels that sign it in `currency`; empty: it is not
-offered. `autopay`: the live mandate, as `renewal` has one, with `"kind": "bills"`, `plan`
-`"bills"` and `price` the cap per bill, or `null`. `404 not_found` while the server meters
+`postpaid`: only an account postpaid for the product signs. `cap`: its postpaid cap, the most
+a cap per bill may be (`null`: none). `channels`: the channels of the product's sale that sign
+it in `currency`; empty: it is not offered. `autopay`: the live mandate of the product's bills,
+as `renewal` has one, with `"kind": "bills"`, `product`, `plan` `"bills"` and `price` the cap
+per bill, or `null`. `404 not_found` for a product without meters, or while the server meters
 nothing.
 
-**`POST /gono/v1/wechat/billing/autopay`** `{"channel", "cap", "organization"}`: starts it
-through `channel` up to `cap` (minor units; the postpaid cap when left out). Nothing is paid.
+**`POST /gono/v1/wechat/billing/autopay`** `{"product", "channel", "cap", "organization"}`:
+starts it for the bills of `product` through `channel` up to `cap` (minor units; the postpaid
+cap when left out). Nothing is paid.
 `201 {"autopay", "call"}`: pass `call` (`{"navigateToMiniProgram": {...}}`) to
 `wx.navigateToMiniProgram`, WeChat's signing mini program, then call `billing/autopay/check`
 until it is `active`. A new try replaces one never signed. `409` with `not_postpaid`, `cap` (not
