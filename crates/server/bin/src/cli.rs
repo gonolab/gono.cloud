@@ -68,6 +68,14 @@ pub enum Command {
     #[command(subcommand)]
     Codes(CodesCommand),
 
+    /// Coupons: codes typed at checkout that take an amount or a percentage off.
+    #[command(subcommand)]
+    Coupons(CouponsCommand),
+
+    /// Orders of products on sale, and their refunds.
+    #[command(subcommand)]
+    Orders(OrdersCommand),
+
     /// Manage the S3 API: access keys and buckets.
     #[command(subcommand)]
     S3(S3Command),
@@ -571,6 +579,130 @@ pub enum CodesCommand {
     Enable {
         /// The batch's name.
         batch: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CouponsCommand {
+    /// Make a batch of coupons and print them as CSV: `coupon,product,batch`.
+    ///
+    /// Each coupon takes `--percent-off` or `--amount-off` off the list price of the product's
+    /// plans, upgrades and codes to give (never add-on seats). The buyer pays the lowest of the
+    /// coupon price, the offer price and a kept price, never combined. The coupons stay
+    /// readable: `coupons show <batch>` lists them again, the admin UI too.
+    Create {
+        /// The product on sale they are for, for example `example-app`.
+        #[arg(long)]
+        product: String,
+
+        /// A new name for the batch: 1 to 64 of a-z, 0-9, '.', '_' and '-'.
+        #[arg(long, value_name = "NAME")]
+        batch: String,
+
+        /// How many coupons (1 to 10000).
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        count: u32,
+
+        /// A percentage off, 1 to 100.
+        #[arg(
+            long,
+            value_name = "PERCENT",
+            conflicts_with = "amount_off",
+            required_unless_present = "amount_off"
+        )]
+        percent_off: Option<i64>,
+
+        /// An amount off, `5.00`, in the currency `--currency` names.
+        #[arg(long, value_name = "AMOUNT", requires = "currency")]
+        amount_off: Option<String>,
+
+        /// The currency they apply to, `CNY`; every currency when not given.
+        #[arg(long, value_name = "CODE")]
+        currency: Option<String>,
+
+        /// A plan they apply to; repeat for more. Every plan when not given.
+        #[arg(long = "plan", value_name = "PLAN")]
+        plans: Vec<String>,
+
+        /// How many orders may use each coupon in all.
+        #[arg(long, value_name = "N")]
+        uses: Option<i64>,
+
+        /// How many orders of one account may use each coupon.
+        #[arg(long, value_name = "N")]
+        per_account: Option<i64>,
+
+        /// When they start to apply: `2027-01-15T00:00:00+08:00`.
+        #[arg(long, value_name = "DATETIME")]
+        starts: Option<String>,
+
+        /// When they stop: `2027-01-31T23:59:59+08:00`.
+        #[arg(long, value_name = "DATETIME")]
+        ends: Option<String>,
+    },
+
+    /// List the batches with their terms and uses, and the coupons of the configuration.
+    List,
+
+    /// Print the coupons of a batch as CSV, with how often each was used.
+    Show {
+        /// The batch's name.
+        batch: String,
+    },
+
+    /// Disable a batch: its coupons no longer apply. Orders that used them keep their price.
+    Disable {
+        /// The batch's name.
+        batch: String,
+    },
+
+    /// Enable a disabled batch again.
+    Enable {
+        /// The batch's name.
+        batch: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OrdersCommand {
+    /// List the latest orders, newest first.
+    List {
+        /// Only orders of this status: `pending`, `paid`, `refunded` or `closed`.
+        #[arg(long, value_name = "STATUS")]
+        status: Option<String>,
+
+        /// How many (1 to 1000).
+        #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..=1000))]
+        limit: i64,
+    },
+
+    /// Show an order with its refunds.
+    Show {
+        /// The order's number.
+        id: i64,
+    },
+
+    /// Record a refund of a paid order. It moves no money: give it back through the payment
+    /// channel or by hand.
+    ///
+    /// `--effect full` takes back what the order gave (its time, add-on seats, kept price,
+    /// unredeemed codes; refunding an upgrade gives the lower tier's time back), `keep` leaves
+    /// it, `shrink` shortens a plan or upgrade in proportion to the money given back.
+    Refund {
+        /// The order's number.
+        id: i64,
+
+        /// The money given back, `9.90`; all that the payment has left when not given.
+        #[arg(long, value_name = "AMOUNT")]
+        amount: Option<String>,
+
+        /// `full`, `keep` or `shrink`.
+        #[arg(long, value_name = "EFFECT")]
+        effect: String,
+
+        /// Why, for the books (at most 255 bytes).
+        #[arg(long, value_name = "TEXT")]
+        reason: String,
     },
 }
 

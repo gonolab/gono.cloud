@@ -14,11 +14,14 @@
 //! | `POST /gono/v1/wechat/devices/<endpoint id>/revoke` | Revokes the device and the introduced devices ticked with it (protocol 9.1, 9.2), with a fresh code. |
 //! | `GET /gono/v1/wechat/products/<product>` | A licence-only product of the session's account: its entitlement, seats and registered devices (`GET /gono/v1/wechat/account` has a summary of each in `products`). |
 //! | `POST /gono/v1/wechat/products/<product>/devices/<endpoint id>/remove` | Signs out a device of the product, freeing its seat, with a fresh code. |
+//! | `GET /gono/v1/wechat/products/<product>/prices`, `.../quote`, `POST .../trial` | Prices, one quote, the free trial ([`commerce`]). |
+//! | `GET /gono/v1/wechat/orders`, `GET /gono/v1/wechat/orders/<id>` | The account's orders ([`commerce`]). |
+//! | `GET /gono/v1/wechat/account/deletion` | What deleting the account would end, and what stops it ([`commerce`]). |
 //! | `POST /gono/v1/wechat/codes/redeem` | Redeems an activation code for the session's account, with the session alone ([`crate::codes`]). |
 //! | `POST /gono/v1/wechat/unbind` | Unbinds the WeChat from the account (every session of it ends), with a fresh code; never its last way in. |
 //! | `POST /gono/v1/wechat/signup` | With `[wechat] allow_signup`: creates an account (no service, no password, a generated username) for the WeChat of a signup token, and opens a session. |
 //! | `POST /gono/v1/wechat/account` | Changes the display name, and the username of an account made by a sign-up until a device or app signed in to it. |
-//! | `POST /gono/v1/wechat/account/delete` | An account without a web password asks for its deletion (a fresh code of its WeChat): disabled at once, deleted after 7 days. |
+//! | `POST /gono/v1/wechat/account/delete` | An account without a web password asks for its deletion (a fresh code of its WeChat): disabled at once, deleted after 7 days; `409 deletion_blocked` while something refuses it (`GET account/deletion`). |
 //! | `POST /gono/v1/wechat/account/restore` | Undoes that within the 7 days (a fresh code names the WeChat), and opens a session. |
 //! | `GET /gono/v1/wechat/subscriptions` | The subscription messages this server sends (`[wechat.templates]`): each one's template and the sends of it the session's WeChat has left. |
 //! | `POST /gono/v1/wechat/subscriptions` | Counts the templates the user accepted in `wx.requestSubscribeMessage`: one send each ([`messages`]). |
@@ -83,6 +86,7 @@
 
 pub mod api;
 pub mod app_login;
+pub mod commerce;
 pub mod messages;
 pub mod sign_in;
 
@@ -622,6 +626,30 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
             .route(
                 &format!("{API_PATH}/products/{{product}}/devices/{{endpoint_id}}/remove"),
                 post(remove_product_device).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/prices"),
+                get(commerce::prices).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/quote"),
+                get(commerce::quote).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/trial"),
+                post(commerce::start_trial).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/orders"),
+                get(commerce::list_orders).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/orders/{{id}}"),
+                get(commerce::show_order).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/account/deletion"),
+                get(commerce::deletion_review).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/codes/redeem"),
@@ -2523,6 +2551,20 @@ pub async fn delete_account(
         };
         if identity.user_id != account.user_id {
             return error(StatusCode::FORBIDDEN, "not_permitted");
+        }
+        // What refuses its own deletion (`GET account/deletion` lists it).
+        match gono_server_core::deletion::review(
+            &state.db,
+            &state.products,
+            account.user_id,
+            state.billing_retention_years,
+            now,
+        )
+        .await
+        {
+            Ok(review) if review.blockers.is_empty() => {}
+            Ok(_) => return error(StatusCode::CONFLICT, "deletion_blocked"),
+            Err(err) => return failed(&err),
         }
         match users::request_deletion(
             &state.db,

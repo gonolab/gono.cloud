@@ -503,6 +503,7 @@ mod tests {
             code_attempts: Default::default(),
             products: Arc::new(gono_server_core::products::testing()),
             pages: None,
+            billing_retention_years: 10,
             licences: None,
         };
         let app = crate::app::router(state.clone());
@@ -992,20 +993,19 @@ mod tests {
         entitlements::grant(
             &f.state.db,
             f.alice,
-            &NewGrant {
-                product: f.state.products.find("example-app").unwrap(),
-                plan: f.state.products.plan("example-app", "month").unwrap().1,
-                source: Source::Admin,
-                source_ref: "",
-                actor: Actor::Cli,
-                client_ip: None,
-            },
+            &NewGrant::of(
+                f.state.products.find("example-app").unwrap(),
+                f.state.products.plan("example-app", "month").unwrap().1,
+                Source::Admin,
+                Actor::Cli,
+            ),
             db::unix_now(),
         )
         .await
         .unwrap();
         entitlements::set_seats(
             &f.state.db,
+            &f.state.products,
             f.alice,
             "example-app",
             1,

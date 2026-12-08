@@ -131,6 +131,7 @@ async fn fixture() -> Fixture {
         code_attempts: Default::default(),
         products: Arc::new(gono_server_core::products::testing()),
         pages: None,
+        billing_retention_years: 10,
         licences: None,
     };
     Fixture {
@@ -414,6 +415,10 @@ async fn pages_have_unique_ids_and_the_security_headers() {
         "/users/nobody",
         "/created",
         "/codes",
+        "/orders",
+        "/orders/1",
+        "/coupons",
+        "/coupons/nothing",
     ] {
         pages.push((page.to_owned(), browser.get(&path(page)).await));
     }
@@ -2167,10 +2172,16 @@ async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
     assert_eq!(early.status, StatusCode::CONFLICT);
     assert!(early.body.contains("grant a plan first"), "{}", early.body);
     assert!(
-        entitlements::get(&f.state.db, f.alice, "example-app")
-            .await
-            .unwrap()
-            .is_none()
+        entitlements::get(
+            &f.state.db,
+            &f.state.products,
+            f.alice,
+            "example-app",
+            db::unix_now()
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
 
     // A year, then two seats.
@@ -2183,10 +2194,16 @@ async fn admins_grant_plans_and_set_seats_while_the_server_issues_licences() {
     assert!(page.body.contains("Yearly, paid until"), "{}", page.body);
     assert!(page.body.contains("Granted "), "{}", page.body);
     assert!(page.body.contains(&seats), "{}", page.body);
-    let entitlement = entitlements::get(&f.state.db, f.alice, "example-app")
-        .await
-        .unwrap()
-        .unwrap();
+    let entitlement = entitlements::get(
+        &f.state.db,
+        &f.state.products,
+        f.alice,
+        "example-app",
+        db::unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(entitlement.plan, "year");
     let records = audit::list(&f.state.db, Some(f.alice), None, 10)
         .await
@@ -2355,4 +2372,347 @@ async fn admins_look_codes_up_and_disable_their_batches() {
             .disabled_at
             .is_none()
     );
+}
+
+/// `example-app` in two tiers on sale in CNY, with a coupon in the configuration.
+const SELLING: &str = r#"
+[products.example-app]
+name = "Example App"
+class = "licence-only"
+
+[products.example-app.tiers.basic]
+rank = 1
+
+[products.example-app.tiers.pro]
+rank = 2
+
+[products.example-app.plans.month]
+tier = "basic"
+months = 1
+name = "Monthly"
+
+[products.example-app.plans.pro-month]
+tier = "pro"
+months = 1
+name = "Pro monthly"
+
+[products.example-app.sale.prices.CNY]
+month = "10"
+pro-month = "30"
+
+[products.example-app.coupons.spring]
+percent_off = 20
+"#;
+
+/// A paid order of alice.
+async fn paid_order(f: &Fixture, kind: gono_server_core::orders::Kind, plan: &str) -> i64 {
+    use gono_server_core::orders::{self, Fulfilment, NewOrder};
+
+    let now = db::unix_now();
+    let order = orders::create(
+        &f.state.db,
+        &f.state.products,
+        &NewOrder {
+            user_id: f.alice,
+            product: "example-app",
+            kind,
+            plan,
+            quantity: 1,
+            currency: "CNY",
+            coupon: None,
+            channel: "example-pay",
+        },
+        now,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let paid = orders::fulfil(
+        &f.state.db,
+        &f.state.products,
+        order.id,
+        &format!("tx-{}", order.id),
+        None,
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(paid, Fulfilment::Paid { .. }), "{paid:?}");
+    order.id
+}
+
+#[tokio::test]
+async fn admins_list_orders_and_record_refunds() {
+    use gono_server_core::{entitlements, orders::Kind};
+
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    // Nothing on sale: no sales tab.
+    let mut browser = Browser::new(&f.state);
+    browser.root().await;
+    let page = browser.get(&path("/")).await;
+    assert!(!page.body.contains(&format!("href=\"{PREFIX}/orders\"")));
+
+    f.state.products = Arc::new(gono_server_core::products::Products::from_toml(SELLING).unwrap());
+    let month = paid_order(&f, Kind::Plan, "month").await;
+    let upgrade = paid_order(&f, Kind::Upgrade, "pro-month").await;
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let page = browser.get(&path("/orders")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_unique_ids("/orders", &page.body);
+    for shown in [
+        format!("href=\"{PREFIX}/orders\" aria-current=\"page\""),
+        format!("href=\"{PREFIX}/orders/{month}\""),
+        format!("href=\"{PREFIX}/users/alice\""),
+        "Example App · Monthly".to_owned(),
+        "Example App · Upgrade to Pro monthly".to_owned(),
+        "¥10.00".to_owned(),
+    ] {
+        assert!(
+            page.body.contains(&shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
+    let refunded = browser.get(&path("/orders?status=refunded")).await;
+    assert!(refunded.body.contains("No orders."), "{}", refunded.body);
+
+    // The month's time was taken over by the upgrade: refund the upgrade first.
+    let order = path(&format!("/orders/{month}"));
+    let refund = path(&format!("/orders/{month}/refund"));
+    let page = browser.get(&order).await;
+    assert_unique_ids("/orders/<id>", &page.body);
+    assert!(page.body.contains("Record a refund"), "{}", page.body);
+    let refused = browser
+        .post(
+            &refund,
+            &[("csrf", &csrf), ("effect", "full"), ("reason", "asked")],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(
+        refused
+            .body
+            .contains(&format!("Order #{upgrade} upgraded the time of this one")),
+        "{}",
+        refused.body
+    );
+    // Wrong forms.
+    for (fields, error) in [
+        (vec![("effect", "full"), ("reason", "")], "Give a reason"),
+        (
+            vec![("effect", "all"), ("reason", "asked")],
+            "Choose what happens",
+        ),
+        (
+            vec![("effect", "keep"), ("reason", "asked"), ("amount", "99.00")],
+            "The amount must be more than 0",
+        ),
+    ] {
+        let mut form = vec![("csrf", csrf.as_str())];
+        form.extend(fields);
+        let wrong = browser.post(&refund, &form).await;
+        assert!(wrong.status.is_client_error(), "{}", wrong.status);
+        assert!(
+            wrong.body.contains(error),
+            "{error} is missing: {}",
+            wrong.body
+        );
+    }
+
+    // Refunding the upgrade in full gives the basic month back.
+    let up = browser
+        .post(
+            &path(&format!("/orders/{upgrade}/refund")),
+            &[
+                ("csrf", &csrf),
+                ("effect", "full"),
+                ("reason", "changed their mind"),
+            ],
+        )
+        .await;
+    assert_eq!(up.status, StatusCode::SEE_OTHER, "{}", up.body);
+    assert_eq!(
+        up.location(),
+        path(&format!("/orders/{upgrade}?done=refunded"))
+    );
+    let page = browser.get(up.location()).await;
+    for shown in [
+        "The refund is recorded.",
+        "Refunded in full, the time taken back",
+        "changed their mind",
+        "admin",
+    ] {
+        assert!(
+            page.body.contains(shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
+    assert!(!page.body.contains("Record a refund"), "{}", page.body);
+    let now = db::unix_now();
+    let entitlement =
+        entitlements::get(&f.state.db, &f.state.products, f.alice, "example-app", now)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(entitlement.tier, "basic");
+
+    // Part of the month back, the time kept.
+    let kept = browser
+        .post(
+            &refund,
+            &[
+                ("csrf", &csrf),
+                ("effect", "keep"),
+                ("amount", "2.50"),
+                ("reason", "goodwill"),
+            ],
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::SEE_OTHER, "{}", kept.body);
+    let page = browser.get(&order).await;
+    assert!(page.body.contains("¥2.50"), "{}", page.body);
+    assert!(
+        page.body.contains("Money given back, the time kept"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("placeholder=\"¥7.50\""), "{}", page.body);
+    assert_eq!(
+        browser.get(&path("/orders/999999")).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn admins_make_disable_and_list_coupons() {
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    f.state.products = Arc::new(gono_server_core::products::Products::from_toml(SELLING).unwrap());
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let page = browser.get(&path("/coupons")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_unique_ids("/coupons", &page.body);
+    for shown in ["spring", "20% off", "No batches yet."] {
+        assert!(
+            page.body.contains(shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
+
+    let made = browser
+        .post(
+            &path("/coupons"),
+            &[
+                ("csrf", &csrf),
+                ("product", "example-app"),
+                ("batch", "spring-mail"),
+                ("count", "3"),
+                ("off", "5.00"),
+                ("currency", "cny"),
+                ("plans", "pro-month"),
+                ("uses", "1"),
+                ("per_account", "1"),
+                ("ends", "2099-01-01T00:00:00+08:00"),
+            ],
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::SEE_OTHER, "{}", made.body);
+    assert_eq!(made.location(), path("/coupons/spring-mail?done=created"));
+    let page = browser.get(made.location()).await;
+    assert_unique_ids("/coupons/<batch>", &page.body);
+    let codes = gono_server_core::coupons::codes_of(&f.state.db, "spring-mail")
+        .await
+        .unwrap();
+    assert_eq!(codes.len(), 3);
+    for shown in [
+        "Made 3 coupons.".to_owned(),
+        gono_server_core::coupons::grouped(&codes[0].0),
+        "¥5.00 off · pro-month · CNY".to_owned(),
+        "Uses: 0 · coupons: 3".to_owned(),
+    ] {
+        assert!(
+            page.body.contains(&shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
+
+    // Wrong forms say why.
+    for (off, ends, error) in [
+        ("five", "", "Write the discount"),
+        ("20%", "2099-01-01", "Write the end as a date"),
+        (
+            "200%",
+            "",
+            "The batch was not made: a percentage is 1 to 100.",
+        ),
+    ] {
+        let wrong = browser
+            .post(
+                &path("/coupons"),
+                &[
+                    ("csrf", &csrf),
+                    ("product", "example-app"),
+                    ("batch", "other"),
+                    ("count", "1"),
+                    ("off", off),
+                    ("ends", ends),
+                ],
+            )
+            .await;
+        assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+        assert!(
+            wrong.body.contains(error),
+            "{error} is missing: {}",
+            wrong.body
+        );
+    }
+
+    let disabled = browser
+        .post(&path("/coupons/spring-mail/disable"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(disabled.location(), path("/coupons?done=disabled"));
+    let page = browser.get(disabled.location()).await;
+    assert!(
+        page.body.contains("/coupons/spring-mail/enable"),
+        "{}",
+        page.body
+    );
+    let enabled = browser
+        .post(&path("/coupons/spring-mail/enable"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(enabled.location(), path("/coupons?done=enabled"));
+    let missing = browser
+        .post(&path("/coupons/nothing/disable"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_delete_page_says_what_deleting_ends() {
+    use gono_server_core::orders::Kind;
+
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    f.state.products = Arc::new(gono_server_core::products::Products::from_toml(SELLING).unwrap());
+    paid_order(&f, Kind::Plan, "month").await;
+    let mut browser = Browser::new(&f.state);
+    browser.root().await;
+    let page = browser.get(&path("/users/alice/delete")).await;
+    for shown in [
+        "Example App: the time paid until",
+        "ends with the account, without a refund.",
+        "Its orders (1) are kept for the books, without the account, for 10 years, then deleted.",
+    ] {
+        assert!(
+            page.body.contains(shown),
+            "{shown} is missing: {}",
+            page.body
+        );
+    }
 }

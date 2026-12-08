@@ -25,6 +25,9 @@ page!(
     RevokeDevicePage,
     RelayPage,
     CodesPage,
+    OrdersPage,
+    OrderPage,
+    CouponsPage,
 );
 
 /// What every page of the signed-in admin UI shows around its content.
@@ -44,6 +47,10 @@ pub struct Frame {
     pub codes_tab: bool,
     /// Highlight "Codes" in the navigation.
     pub on_codes: bool,
+    /// Show "Sales" in the navigation: some product is on sale ([`super::sales::offered`]).
+    pub sales_tab: bool,
+    /// Highlight "Sales" in the navigation.
+    pub on_sales: bool,
     /// CSRF token of the session, for every form.
     pub csrf: String,
     /// Server version.
@@ -433,6 +440,63 @@ pub struct CodesPage {
     pub looked_up: Option<super::codes::LookedUp>,
 }
 
+/// `admin/orders.html`.
+#[derive(Template)]
+#[template(path = "admin/orders.html")]
+pub struct OrdersPage {
+    pub chrome: Chrome,
+    pub frame: Frame,
+    /// Some product is on sale.
+    pub offered: bool,
+    pub statuses: Vec<super::sales::StatusLink>,
+    pub orders: Vec<super::sales::OrderRow>,
+    /// The next page, while this one is full.
+    pub older: Option<String>,
+}
+
+/// `admin/order.html`.
+#[derive(Template)]
+#[template(path = "admin/order.html")]
+pub struct OrderPage {
+    pub chrome: Chrome,
+    pub frame: Frame,
+    pub title: String,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    /// The account's name and page, while it exists.
+    pub account: Option<(String, String)>,
+    pub account_deleted: bool,
+    pub facts: Vec<(&'static str, String)>,
+    pub refunds: Vec<super::sales::RefundRow>,
+    /// The codes it bought to give, with what became of each.
+    pub codes: Vec<(String, String)>,
+    pub codes_disabled: bool,
+    /// It is paid: the refund form is shown.
+    pub refundable: bool,
+    /// What the payment has left after its refunds.
+    pub left: String,
+    /// It bought a plan or an upgrade, which a refund may shorten.
+    pub shrinkable: bool,
+    /// Where the refund form posts.
+    pub action: String,
+}
+
+/// `admin/coupons.html`.
+#[derive(Template)]
+#[template(path = "admin/coupons.html")]
+pub struct CouponsPage {
+    pub chrome: Chrome,
+    pub frame: Frame,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    pub configured: Vec<super::sales::ConfigCouponRow>,
+    pub batches: Vec<super::sales::CouponBatchRow>,
+    /// The batch whose coupons are shown.
+    pub batch: Option<super::sales::BatchCodes>,
+    /// The products on sale, slug and name, for the form.
+    pub products: Vec<(String, String)>,
+}
+
 /// `admin/delete.html`.
 #[derive(Template)]
 #[template(path = "admin/delete.html")]
@@ -444,6 +508,9 @@ pub struct DeletePage {
     pub title: String,
     /// What deleting removes.
     pub effect: String,
+    /// What else it ends ([`gono_server_core::deletion::review`]), and what would refuse the
+    /// account's own deletion, which does not stop an admin.
+    pub endings: Vec<String>,
     pub error: Option<String>,
 }
 

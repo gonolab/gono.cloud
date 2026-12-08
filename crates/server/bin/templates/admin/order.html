@@ -1,0 +1,69 @@
+{%- extends "admin/frame.html" -%}
+{%- block title %}{{ title }}{% endblock -%}
+{%- block content %}
+<div class="crumbs"><a href="{{ frame.prefix }}/orders">{{ chrome.t.a_orders_title }}</a> / {{ title }}</div>
+{%- if let Some(notice) = notice %}
+<div class="flash ok" role="status">{{ notice }}</div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="flash bad" role="alert">{{ error }}</div>
+{%- endif %}
+<div class="grid">
+  <div class="stack">
+    <div class="panel"><div class="panel-body">
+      <h1>{{ title }}</h1>
+      <dl class="facts mt-18">
+        <dt>{{ chrome.t.a_user }}</dt><dd>{% if let Some(account) = account %}<a class="mono" href="{{ account.1 }}">{{ account.0 }}</a>{% else if account_deleted %}<span class="muted">{{ chrome.t.a_order_account_deleted }}</span>{% else %}<span class="muted">-</span>{% endif %}</dd>
+        {%- for (label, value) in facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+    </div></div>
+    {%- if !refunds.is_empty() %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.order_refunds }}</h2></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.order_when }}</th><th class="num">{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_effect }}</th></tr></thead>
+        <tbody>
+        {%- for refund in refunds %}
+          <tr><td class="nowrap">{{ refund.when }}<div class="muted small">{{ refund.actor }}</div></td><td class="num">{{ refund.amount }}</td><td>{{ refund.effect }}<div class="muted small">{{ refund.reason }}</div></td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
+    {%- if !codes.is_empty() %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.order_codes }}</h2>{% if codes_disabled %}<p class="muted small">{{ chrome.t.order_codes_disabled }}</p>{% endif %}</div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.order_code }}</th><th>{{ chrome.t.a_status }}</th></tr></thead>
+        <tbody>
+        {%- for (code, state) in codes %}
+          <tr><td class="mono">{{ code }}</td><td>{{ state }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
+  </div>
+  <div class="stack">
+    {%- if refundable %}
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.a_refund_title }}</h2>
+      <p class="muted small">{{ chrome.t.a_refund_note }}</p>
+      <form method="post" action="{{ action }}">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <label class="field" for="refund-amount"><span>{{ chrome.t.a_refund_amount }}</span><input id="refund-amount" name="amount" inputmode="decimal" autocomplete="off" placeholder="{{ left }}"></label>
+        <label class="field" for="refund-effect"><span>{{ chrome.t.order_effect }}</span><select id="refund-effect" name="effect">
+          <option value="full">{{ chrome.t.refund_full }}</option>
+          <option value="keep">{{ chrome.t.refund_keep }}</option>
+          {%- if shrinkable %}
+          <option value="shrink">{{ chrome.t.refund_shrink }}</option>
+          {%- endif %}
+        </select></label>
+        <label class="field" for="refund-reason"><span>{{ chrome.t.a_refund_reason }}</span><input id="refund-reason" name="reason" required maxlength="255" autocomplete="off"></label>
+        <button class="btn danger block" type="submit">{{ chrome.t.a_refund_button }}</button>
+      </form>
+    </div></div>
+    {%- endif %}
+  </div>
+</div>
+{%- endblock %}

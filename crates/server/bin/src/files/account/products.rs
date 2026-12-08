@@ -136,16 +136,21 @@ pub(super) async fn view(
             entitlements::product_view(&state.db, &state.products, visitor.user.user_id, slug, now)
                 .await?;
         let (plan, active) = match &view.entitlement {
-            Some(entitlement) if entitlement.is_active(now, grace) => (
-                fill(
-                    t.product_paid_until,
-                    &[
-                        &plan_name_of(state, t, lang, slug, &entitlement.plan),
-                        &when(lang, now, entitlement.paid_until).0,
-                    ],
-                ),
-                true,
-            ),
+            Some(entitlement) if entitlement.is_active(now, grace) => {
+                let name = plan_name_of(state, t, lang, slug, &entitlement.plan);
+                let name = if entitlement.trial {
+                    fill(t.product_trial, &[&name])
+                } else {
+                    name
+                };
+                (
+                    fill(
+                        t.product_paid_until,
+                        &[&name, &when(lang, now, entitlement.paid_until).0],
+                    ),
+                    true,
+                )
+            }
             Some(entitlement) => (
                 fill(
                     t.product_lapsed,
@@ -155,6 +160,10 @@ pub(super) async fn view(
             ),
             None => (t.product_none.to_owned(), false),
         };
+        let seats = fill(
+            t.product_seats,
+            &[&view.seats_taken.to_string(), &view.seats_limit.to_string()],
+        );
         let devices = view
             .devices
             .iter()
@@ -165,10 +174,8 @@ pub(super) async fn view(
             name: product.name(lang == Lang::Zh).to_owned(),
             plan,
             active,
-            seats: fill(
-                t.product_seats,
-                &[&view.seats_taken.to_string(), &view.seats_limit.to_string()],
-            ),
+            seats: extra_seats(t, lang, view.entitlement.as_ref(), now)
+                .map_or_else(|| seats.clone(), |extra| format!("{seats} · {extra}")),
             devices,
             purchase: super::purchase::on_sale(state, slug)
                 .map(|_| format!("{}/purchase/{slug}", super::ACCOUNT)),
@@ -179,6 +186,26 @@ pub(super) async fn view(
         });
     }
     Ok(Some(blocks))
+}
+
+/// The add-on seats of an entitlement, while it has any: "2 add-on seats until …".
+fn extra_seats(
+    t: &Text,
+    lang: Lang,
+    entitlement: Option<&entitlements::Entitlement>,
+    now: i64,
+) -> Option<String> {
+    let entitlement = entitlement?;
+    let until = entitlement.extra_seats_until?;
+    (entitlement.extra_seats > 0 && until > now).then(|| {
+        fill(
+            t.product_extra_seats,
+            &[
+                &entitlement.extra_seats.to_string(),
+                &when(lang, now, until).0,
+            ],
+        )
+    })
 }
 
 /// The notice that a subscription paid until `paid_until` ends within

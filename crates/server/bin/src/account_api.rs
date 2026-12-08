@@ -134,9 +134,19 @@ fn wire_id(key: EndpointId) -> DeviceId {
 
 /// The seats of a view.
 pub fn seats(view: &ProductView) -> Seats {
+    let extra = view
+        .entitlement
+        .as_ref()
+        .map_or(0, |entitlement| entitlement.extra_seats);
     Seats {
         taken: u32::try_from(view.seats_taken).unwrap_or(u32::MAX),
         limit: u32::try_from(view.seats_limit).unwrap_or(u32::MAX),
+        extra: u32::try_from(extra).unwrap_or(0),
+        extra_until: view
+            .entitlement
+            .as_ref()
+            .filter(|_| extra > 0)
+            .and_then(|entitlement| entitlement.extra_seats_until),
     }
 }
 
@@ -147,6 +157,9 @@ pub fn entitlement(entitlement: &entitlements::Entitlement, grace: i64, now: i64
         tier: entitlement.tier.clone(),
         paid_until: entitlement.paid_until,
         active: entitlement.is_active(now, grace),
+        tier_until: Some(entitlement.tier_until),
+        next_tier: entitlement.next_tier.clone(),
+        trial: entitlement.trial,
     }
 }
 

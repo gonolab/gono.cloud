@@ -261,13 +261,22 @@ pub(crate) fn offset_datetime<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<i64, D::Error> {
     let value = toml::value::Datetime::deserialize(deserializer)?;
-    let wrong = || {
+    moment(&value).ok_or_else(|| {
         D::Error::custom(format!(
             "must be a date and time with its offset, like 2027-01-15T00:00:00+08:00, got {value}"
         ))
-    };
+    })
+}
+
+/// A date and time with its offset (`2027-01-15T00:00:00+08:00`, RFC 3339) as UNIX seconds,
+/// for the command line and forms; `None` for anything else, a local one included.
+pub fn parse_moment(text: &str) -> Option<i64> {
+    moment(&text.trim().parse().ok()?)
+}
+
+fn moment(value: &toml::value::Datetime) -> Option<i64> {
     let (Some(date), Some(time), Some(offset)) = (value.date, value.time, value.offset) else {
-        return Err(wrong());
+        return None;
     };
     let offset_minutes = match offset {
         toml::value::Offset::Z => 0,
@@ -278,11 +287,13 @@ pub(crate) fn offset_datetime<'de, D: Deserializer<'de>>(
         u32::from(date.month),
         u32::from(date.day),
     );
-    Ok(days * 86_400
-        + i64::from(time.hour) * 3600
-        + i64::from(time.minute) * 60
-        + i64::from(time.second.unwrap_or(0))
-        - offset_minutes * 60)
+    Some(
+        days * 86_400
+            + i64::from(time.hour) * 3600
+            + i64::from(time.minute) * 60
+            + i64::from(time.second.unwrap_or(0))
+            - offset_minutes * 60,
+    )
 }
 
 /// Whether `currency` is an ISO 4217 code: three upper-case letters.

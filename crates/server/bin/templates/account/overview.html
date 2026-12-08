@@ -169,8 +169,14 @@
     {%- if deletable %}
     <section class="panel danger" id="delete"><div class="panel-body">
       <h2>{{ chrome.t.account_delete_title }}</h2>
-      <p class="muted small">{{ chrome.t.delete_note }}</p>
-      {%- if !confirm.needs_sign_in() %}
+      <p class="muted small">{{ delete_note }}</p>
+      {%- if !endings.is_empty() %}
+      <p class="small">{{ chrome.t.delete_endings }}</p>
+      <ul class="small bullets">{% for ending in endings %}<li>{{ ending }}</li>{% endfor %}</ul>
+      {%- endif %}
+      {%- if !blockers.is_empty() %}
+      <div class="flash warn" role="status">{{ chrome.t.delete_blocked }}<ul class="small bullets">{% for blocker in blockers %}<li>{{ blocker }}</li>{% endfor %}</ul></div>
+      {%- else if !confirm.needs_sign_in() %}
       <form method="post" action="/account/delete">
         <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
         <input type="text" name="username" value="{{ frame.username }}" autocomplete="username" hidden>

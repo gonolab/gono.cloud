@@ -171,6 +171,14 @@ pub fn routes() -> Router<AppState> {
             get(account::purchase::page),
         )
         .route(&format!("{ACCOUNT}/redeem"), get(account::purchase::redeem))
+        .route(
+            &format!("{ACCOUNT}/orders/{{id}}"),
+            get(account::orders::page),
+        )
+        .route(
+            &format!("{ACCOUNT}/purchase/{{product}}/trial"),
+            post(account::purchase::start_trial),
+        )
         .route(&format!("{}/{{product}}", pages::PREFIX), get(pages::home))
         .route(
             &format!("{}/{{product}}/{{page}}", pages::PREFIX),

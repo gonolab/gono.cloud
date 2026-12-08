@@ -71,6 +71,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Device(command) => commands::device::run(config, command).await,
         Command::Licence(command) => commands::licence::run(config, command),
         Command::Codes(command) => commands::codes::run(config, command).await,
+        Command::Coupons(command) => commands::coupons::run(config, command).await,
+        Command::Orders(command) => commands::orders::run(config, command).await,
         Command::S3(command) => commands::s3::run(config, command).await,
         Command::Rescan(args) => commands::rescan::run(config, args).await,
     }

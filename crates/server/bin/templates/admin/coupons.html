@@ -1,0 +1,83 @@
+{%- extends "admin/frame.html" -%}
+{%- block title %}{{ chrome.t.a_coupons_title }}{% endblock -%}
+{%- block content %}
+<div class="crumbs"><a href="{{ frame.prefix }}/orders">{{ chrome.t.a_orders_title }}</a> / {{ chrome.t.a_coupons_title }}</div>
+{%- if let Some(notice) = notice %}
+<div class="flash ok" role="status">{{ notice }}</div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="flash bad" role="alert">{{ error }}</div>
+{%- endif %}
+<div class="page-head">
+  <div><h1>{{ chrome.t.a_coupons_title }}</h1><p class="sub">{{ chrome.t.a_coupons_lead }}</p></div>
+</div>
+<div class="grid">
+  <div class="stack">
+    {%- if let Some(batch) = batch %}
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="mono">{{ batch.name }}</h2><p class="muted small">{{ chrome.t.a_coupon_codes_note }}</p></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.order_coupon }}</th><th class="num">{{ chrome.t.a_coupon_used }}</th></tr></thead>
+        <tbody>
+        {%- for (code, uses) in batch.codes %}
+          <tr><td class="mono">{{ code }}</td><td class="num">{{ uses }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
+    {%- if !configured.is_empty() %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.a_coupons_configured }}</h2><p class="muted small">{{ chrome.t.a_coupons_configured_note }}</p></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.order_coupon }}</th><th>{{ chrome.t.a_coupon_terms }}</th><th class="num">{{ chrome.t.a_coupon_used }}</th></tr></thead>
+        <tbody>
+        {%- for coupon in configured %}
+          <tr><td><b class="mono">{{ coupon.code }}</b><div class="muted small nowrap">{{ coupon.product }}</div></td><td>{{ coupon.terms }}</td><td class="num">{{ coupon.uses }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.a_batches }}</h2><p class="muted small">{{ chrome.t.a_coupon_batches_note }}</p></div></div>
+      {%- if batches.is_empty() %}
+      <div class="empty">{{ chrome.t.a_batches_none }}</div>
+      {%- else %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.a_batch }}</th><th>{{ chrome.t.a_coupon_terms }}</th><th>{{ chrome.t.a_status }}</th><th class="end"></th></tr></thead>
+        <tbody>
+        {%- for batch in batches %}
+          <tr><td><a class="mono" href="{{ frame.prefix }}/coupons/{{ batch.name }}"><b>{{ batch.name }}</b></a><div class="muted small nowrap">{{ batch.product }}</div><div class="muted small nowrap">{{ batch.made }}</div></td>
+            <td>{{ batch.terms }}<div class="muted small">{{ batch.uses }}</div></td>
+            <td>{% if let Some(disabled) = batch.disabled %}<span class="badge off dot">{{ disabled }}</span>{% else %}<span class="badge ok dot">{{ chrome.t.a_batch_active }}</span>{% endif %}</td>
+            <td class="end">{% if batch.disabled.is_some() %}<form method="post" action="{{ frame.prefix }}/coupons/{{ batch.name }}/enable"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn sm" type="submit">{{ chrome.t.a_batch_enable }}</button></form>{% else %}<form method="post" action="{{ frame.prefix }}/coupons/{{ batch.name }}/disable"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn danger sm" type="submit">{{ chrome.t.a_batch_disable }}</button></form>{% endif %}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+    </div>
+  </div>
+  <div class="stack">
+    {%- if !products.is_empty() %}
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.a_coupons_create }}</h2>
+      <p class="muted small">{{ chrome.t.a_coupons_create_note }}</p>
+      <form method="post" action="{{ frame.prefix }}/coupons">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <label class="field" for="coupon-product"><span>{{ chrome.t.a_coupon_product }}</span><select id="coupon-product" name="product">{% for (slug, name) in products %}<option value="{{ slug }}">{{ name }}</option>{% endfor %}</select></label>
+        <label class="field" for="coupon-batch"><span>{{ chrome.t.a_batch }}</span><input id="coupon-batch" name="batch" class="mono" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="2027-spring"></label>
+        <label class="field" for="coupon-count"><span>{{ chrome.t.a_coupon_count }}</span><input id="coupon-count" name="count" inputmode="numeric" required value="100"></label>
+        <label class="field" for="coupon-off"><span>{{ chrome.t.a_coupon_off }}</span><input id="coupon-off" name="off" required autocomplete="off" placeholder="20%"></label>
+        <label class="field" for="coupon-currency"><span>{{ chrome.t.a_coupon_currency }}</span><input id="coupon-currency" name="currency" class="mono" maxlength="3" autocomplete="off" placeholder="CNY"></label>
+        <label class="field" for="coupon-plans"><span>{{ chrome.t.a_coupon_plans }}</span><input id="coupon-plans" name="plans" class="mono" autocomplete="off" placeholder="year"></label>
+        <label class="field" for="coupon-uses"><span>{{ chrome.t.a_coupon_uses_label }}</span><input id="coupon-uses" name="uses" inputmode="numeric" autocomplete="off"></label>
+        <label class="field" for="coupon-per-account"><span>{{ chrome.t.a_coupon_per_account_label }}</span><input id="coupon-per-account" name="per_account" inputmode="numeric" autocomplete="off" value="1"></label>
+        <label class="field" for="coupon-ends"><span>{{ chrome.t.a_coupon_ends }}</span><input id="coupon-ends" name="ends" class="mono" autocomplete="off" placeholder="2027-01-31T23:59:59+08:00"></label>
+        <button class="btn primary block" type="submit">{{ chrome.t.a_coupons_create_button }}</button>
+      </form>
+    </div></div>
+    {%- endif %}
+  </div>
+</div>
+{%- endblock %}

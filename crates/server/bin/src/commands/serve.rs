@@ -351,6 +351,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         s3: s3.as_ref().map(|(state, _)| state.clone()),
         layout: dav.fs().layout().clone(),
         deleted_retention_secs: config.storage.deleted_retention_secs(),
+        billing_retention_years: config.billing.retention_years,
         // The reminders link to the purchase page, which needs licences; they carry no code,
         // so they do not wait for two_factor.key_file like the other mail.
         reminders: mailer
@@ -459,6 +460,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         code_attempts: Default::default(),
         products,
         pages: config.pages.dir.clone().map(Arc::new),
+        billing_retention_years: config.billing.retention_years,
         licences,
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));

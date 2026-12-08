@@ -19,7 +19,10 @@
 //!   licences their devices hold.
 //! - [`licence`]: the server's licence key and the tokens it signs.
 //! - [`codes`]: activation codes, in batches, each granting a plan of a product once.
-//! - [`orders`]: what accounts bought, kept three years after the account is deleted.
+//! - [`orders`]: what accounts bought, kept anonymized `[billing] retention_years` after the
+//!   account is deleted; [`quotes`] prices a purchase, [`timeline`] lays out its time,
+//!   [`coupons`], [`trials`] and [`refunds`] are the rest of selling, and [`deletion`] says
+//!   what deleting an account ends.
 //! - [`two_factor`]: two-step verification of accounts.
 //! - [`locks`]: persistent WebDAV locks.
 //! - [`uploads`]: chunked upload sessions.

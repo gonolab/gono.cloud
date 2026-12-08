@@ -1,0 +1,47 @@
+{%- extends "account/frame.html" -%}
+{%- block title %}{{ title }}{% endblock -%}
+{%- block content %}
+<div class="stack">
+  <section class="panel" aria-labelledby="order-title">
+    <div class="panel-head"><div><h2 id="order-title">{{ title }}</h2></div><a class="btn sm ghost" href="/account/products#orders">{{ chrome.t.orders_title }}</a></div>
+    <div class="panel-body">
+      <dl class="facts">
+      {%- for (label, value) in facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+    </div>
+  </section>
+  {%- if !refunds.is_empty() %}
+  <section class="panel" aria-labelledby="refunds-title">
+    <div class="panel-head"><div><h2 id="refunds-title">{{ chrome.t.order_refunds }}</h2></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.order_when }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_effect }}</th></tr></thead>
+      <tbody>
+      {%- for refund in refunds %}
+        <tr><td>{{ refund.when }}</td><td>{{ refund.amount }}</td><td>{{ refund.effect }}{% if !refund.reason.is_empty() %}<div class="muted small">{{ refund.reason }}</div>{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  {%- endif %}
+  {%- if gift %}
+  <section class="panel" aria-labelledby="codes-title">
+    <div class="panel-head"><div><h2 id="codes-title">{{ chrome.t.order_codes }}</h2><p class="muted small">{{ chrome.t.order_codes_note }}</p></div></div>
+    {%- if codes_disabled %}
+    <div class="panel-body"><div class="flash warn" role="status">{{ chrome.t.order_codes_disabled }}</div></div>
+    {%- endif %}
+    {%- if codes.is_empty() %}
+    <div class="empty">{{ chrome.t.order_codes_none }}</div>
+    {%- else %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.order_code }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
+      <tbody>
+      {%- for code in codes %}
+        <tr><td class="mono">{% if code.redeemed %}<s class="muted">{{ code.code }}</s>{% else %}{{ code.code }}{% endif %}</td><td>{% if code.redeemed %}<span class="muted">{{ code.state }}</span>{% else %}{{ code.state }}{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    {%- endif %}
+  </section>
+  {%- endif %}
+</div>
+{%- endblock %}

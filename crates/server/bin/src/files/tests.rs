@@ -102,6 +102,7 @@ async fn fixture_with(files: bool) -> Fixture {
         code_attempts: Default::default(),
         products: Arc::new(gono_server_core::products::testing()),
         pages: None,
+        billing_retention_years: 10,
         licences: None,
     };
     Fixture {
@@ -1443,14 +1444,12 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     entitlements::grant(
         &f.state.db,
         alice,
-        &NewGrant {
-            product: f.state.products.find("example-app").unwrap(),
-            plan: f.state.products.plan("example-app", "year").unwrap().1,
-            source: Source::Admin,
-            source_ref: "",
-            actor: Actor::Cli,
-            client_ip: None,
-        },
+        &NewGrant::of(
+            f.state.products.find("example-app").unwrap(),
+            f.state.products.plan("example-app", "year").unwrap().1,
+            Source::Admin,
+            Actor::Cli,
+        ),
         now,
     )
     .await
@@ -3973,6 +3972,7 @@ async fn a_device_that_needs_two_step_verification_is_sent_to_the_overview_and_b
 }
 
 mod code_sign_in;
+mod commerce;
 mod email;
 mod oauth;
 mod pages;
