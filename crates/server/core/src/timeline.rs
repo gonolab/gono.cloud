@@ -107,12 +107,7 @@ fn run(buckets: &[Bucket], until: Option<i64>) -> (Vec<Period>, Left) {
 
 /// Spends the pool's time from `now` until `target`, highest rank first and oldest first, and
 /// records the periods. Time no bucket covers is skipped.
-fn advance<'a>(
-    pool: &mut [(&'a Bucket, i64)],
-    periods: &mut Vec<Period>,
-    now: &mut i64,
-    target: i64,
-) {
+fn advance(pool: &mut [(&Bucket, i64)], periods: &mut Vec<Period>, now: &mut i64, target: i64) {
     while *now < target {
         let Some((bucket, left)) = pool
             .iter_mut()

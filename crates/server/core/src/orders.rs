@@ -365,7 +365,7 @@ pub enum Fulfilment {
         order: Order,
         /// The account's entitlement afterwards; none for codes bought by an account without
         /// one.
-        entitlement: Option<Entitlement>,
+        entitlement: Option<Box<Entitlement>>,
         /// Paying it kept its price for the account and the plan.
         locked: bool,
     },
@@ -526,7 +526,7 @@ pub async fn fulfil(
     tx.commit().await?;
     Ok(Fulfilment::Paid {
         order,
-        entitlement,
+        entitlement: entitlement.map(Box::new),
         locked,
     })
 }

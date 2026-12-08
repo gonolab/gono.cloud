@@ -93,7 +93,7 @@ pub enum Outcome {
         /// The plan the code granted.
         plan: String,
         /// The product's entitlement afterwards.
-        entitlement: Entitlement,
+        entitlement: Box<Entitlement>,
     },
     /// No such code, a malformed one, or one of a disabled batch.
     Invalid,
@@ -151,7 +151,7 @@ pub async fn redeem(
             );
             Outcome::Redeemed {
                 plan: grant.plan,
-                entitlement: *entitlement,
+                entitlement,
             }
         }
         Redeemed::Unknown | Redeemed::Disabled => {

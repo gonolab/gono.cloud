@@ -180,7 +180,7 @@ async fn pay(pool: &Pool, order: &Order, at: i64) -> (Order, Option<Entitlement>
     {
         Fulfilment::Paid {
             order, entitlement, ..
-        } => (order, entitlement),
+        } => (order, entitlement.map(|entitlement| *entitlement)),
         other => panic!("order {} not paid: {other:?}", order.id),
     }
 }
