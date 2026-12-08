@@ -1806,6 +1806,106 @@ async fn auto_renewals_are_listed_shown_and_cancelled() {
 }
 
 #[test]
+fn billing_accounts_are_listed_across_products() {
+    let instance = Instance::new();
+    assert!(instance.init().status.success());
+    let shown = |args: &[&str]| {
+        let output = run(&mut instance.command(args));
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let mut config = std::fs::read_to_string(instance.config()).unwrap();
+    config.push_str(
+        r#"
+[licence]
+key_id = "test-1"
+
+[products.drive]
+name = "Drive"
+class = "licence-only"
+services = ["files", "webdav", "s3"]
+
+[products.drive.plans.credits-50]
+credits = true
+
+[products.drive.sale.prices.CNY]
+credits-50 = "50"
+
+[products.drive.meters.download_bytes]
+unit = "1 GB"
+prices.CNY = "0.50"
+
+[products.relay-pack]
+name = "Relay pack"
+class = "licence-only"
+services = ["relay"]
+
+[products.relay-pack.plans.credits-10]
+credits = true
+
+[products.relay-pack.sale.prices.USD]
+credits-10 = "10"
+
+[products.relay-pack.meters.relay_bytes]
+unit = "1 GB"
+prices.USD = "1"
+"#,
+    );
+    std::fs::write(instance.config(), config).unwrap();
+
+    assert!(shown(&["user", "billing", "admin"]).contains("admin has no billing account."));
+    let created = shown(&["org", "create", "Acme", "--payer", "admin"]);
+    let holder = created
+        .trim_end()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .trim_end_matches('.')
+        .to_owned();
+    shown(&[
+        "org",
+        "billing",
+        "Acme",
+        "--product",
+        "drive",
+        "--currency",
+        "CNY",
+        "--postpaid",
+        "on",
+        "--cap",
+        "500",
+    ]);
+    shown(&[
+        "org",
+        "billing",
+        "Acme",
+        "--product",
+        "relay-pack",
+        "--currency",
+        "USD",
+    ]);
+    // Each product's billing account, in its own currency and on its own terms.
+    let listed = shown(&["user", "billing", &holder]);
+    let line = |product: &str| {
+        listed
+            .lines()
+            .find(|line| line.starts_with(product))
+            .unwrap_or_else(|| panic!("{product} in {listed}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+    };
+    assert!(listed.starts_with("PRODUCT"), "{listed}");
+    assert_eq!(
+        line("drive"),
+        ["drive", "CNY", "0.00", "postpaid", "500.00", "-", "-"]
+    );
+    assert_eq!(
+        line("relay-pack"),
+        ["relay-pack", "USD", "0.00", "prepaid", "-", "-", "-"]
+    );
+}
+
+#[test]
 fn organizations_are_managed_from_the_command_line() {
     let instance = Instance::new();
     assert!(instance.init().status.success());

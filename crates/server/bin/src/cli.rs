@@ -276,6 +276,15 @@ pub enum UserCommand {
         seats: Option<i64>,
     },
 
+    /// List a user's billing accounts of metered usage, one per product with meters it was
+    /// charged for or an admin opened (D45): currency, credits, prepaid or postpaid with its
+    /// cap, whether its metered services are limited, and its bills to be paid. An
+    /// organization's holder account lists the organization's.
+    Billing {
+        /// Account whose billing accounts are listed.
+        username: Username,
+    },
+
     /// Change the name clients show for a user.
     SetDisplayName {
         /// Account whose display name changes.

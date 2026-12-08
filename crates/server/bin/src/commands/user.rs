@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use gono_server_core::{
     audit::Actor,
-    db,
+    bills, credits, db,
     entitlements::{self, NewGrant, Source},
     identities::{self, How, Unbound, Which},
     password,
@@ -176,6 +176,7 @@ pub async fn run(config_path: &Path, command: UserCommand) -> anyhow::Result<()>
             enable,
             disable,
         } => services(&pool, &username, enable, disable).await,
+        UserCommand::Billing { username } => billing(&pool, &username).await,
         UserCommand::Identities { username } => {
             let user = users::get(&pool, &username).await?;
             let rows: Vec<Vec<String>> = identities::list(&pool, user.id)
@@ -265,6 +266,67 @@ async fn read_password_hash(
     tokio::task::spawn_blocking(move || password::hash(&password))
         .await?
         .context("hash the password")
+}
+
+/// `user billing`: the billing accounts of `username`, by product, with the bills it is to pay.
+async fn billing(pool: &db::Pool, username: &gono_server_core::Username) -> anyhow::Result<()> {
+    let user = users::get(pool, username).await?;
+    let accounts = credits::of_user(pool, user.id).await?;
+    if accounts.is_empty() {
+        println!("{username} has no billing account.");
+        return Ok(());
+    }
+    let unpaid = bills::unpaid(pool, user.id).await?;
+    let rows: Vec<Vec<String>> = accounts
+        .iter()
+        .map(|account| {
+            let bills: Vec<&bills::Bill> = unpaid
+                .iter()
+                .filter(|bill| bill.product == account.product)
+                .collect();
+            vec![
+                account.product.clone(),
+                account.currency.clone(),
+                gono_server_core::sales::decimal(account.balance),
+                if account.postpaid {
+                    "postpaid".to_owned()
+                } else {
+                    "prepaid".to_owned()
+                },
+                account
+                    .cap
+                    .filter(|_| account.postpaid)
+                    .map_or_else(|| "-".to_owned(), gono_server_core::sales::decimal),
+                account.limited.map_or_else(
+                    || "-".to_owned(),
+                    |(since, limit)| format!("{} since {}", limit.as_str(), format_time(since)),
+                ),
+                if bills.is_empty() {
+                    "-".to_owned()
+                } else {
+                    bills
+                        .iter()
+                        .map(|bill| {
+                            format!(
+                                "{} {} ({})",
+                                bill.number,
+                                gono_server_core::sales::decimal(bill.amount),
+                                bill.state.as_str()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            ]
+        })
+        .collect();
+    print_table(
+        &[
+            "PRODUCT", "CURRENCY", "CREDITS", "TERMS", "CAP", "LIMITED", "TO PAY",
+        ],
+        &rows,
+    );
+    Ok(())
 }
 
 fn yes_no(value: bool) -> String {
