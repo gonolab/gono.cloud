@@ -656,7 +656,9 @@ that.
 With a mail server, users can add an email address to their account and reset a forgotten web
 login password with a code mailed to it. Without one (the default) neither exists: the account
 page says that the server cannot send mail, and the sign-in page has no "Forgot your
-password?" link. Mail is sent only for this; the server sends no newsletters or other notices.
+password?" link. Beside these codes the server mails only what concerns the account: renewal
+reminders and auto-renewal notices, quota and grace-period notices, low credits, bills,
+postponed deletions and the like, each where its section says. It sends no newsletters.
 
 The codes are stored only as digests keyed with the key file of two-step verification,
 `two_factor.key_file` ("Two-step verification" above; `serve` creates it when it is missing).
