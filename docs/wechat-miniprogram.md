@@ -308,7 +308,9 @@ The session's account. `Authorization: Bearer <session>`.
   (`[products.<slug>.plans.<id>]`) and `tier` its tier; `plan_name` is the plan's name for
   people, in Chinese: the configuration's, or one made from its length, such as "按月" or
   "7 天" (the ID itself once the configuration no longer names the plan); `active` is true
-  while `paid_until` and the server's grace period have not passed. It lists every product the
+  while `paid_until` and the server's grace period have not passed. `tier_until`, `next_tier`
+  and `trial` in `entitlement`, and `extra` and `extra_until` in `seats` (the add-on seats),
+  are as in [account-api.md](account-api.md) 2.1, left out when they do not apply. It lists every product the
   configuration declares with `class = "licence-only"`, whether the account has an entitlement
   or not; [Products](#get-gonov1wechatproductsproduct) has the devices. `POST account` answers
   it too; the `account` of the answers that hand over a session (`session`, `bind`, `signup`,
@@ -594,6 +596,102 @@ account redeemed itself does not count. Other errors as in `account`; a body tha
 `{"code"}` or is larger than 4096 bytes answers `bad_request`. The audit log names the actor
 `mini_program`.
 
+### Buying: `prices`, `quote`, `trial`, `orders`
+
+What the mini program shows of buying a product on sale ([account-api.md](account-api.md) 8).
+Paying goes through payment channels, which come with later releases. Each call takes
+`Authorization: Bearer <session>`; a product that is not on sale (not licence-only, no
+`[products.<slug>.sale]`, or a server without licences) answers `404 not_found`. Amounts are in
+the currency's minor unit (fen), times in UNIX seconds.
+
+**`GET /gono/v1/wechat/products/<product>/prices?coupon=<typed>`**: what the account pays now,
+in the sale's first currency.
+
+```json
+{
+  "product": "example-app",
+  "currency": "CNY",
+  "plans": [
+    {
+      "kind": "plan", "plan": "pro-year", "tier": "pro", "currency": "CNY", "quantity": 1,
+      "list": 19880, "offer": 9880, "kept": null, "coupon_price": 15904, "coupon": "SPRING",
+      "basis": "offer", "price": 9880, "subtotal": 9880, "credit": 0, "amount": 9880,
+      "secs": 31556952, "until": 1830297600
+    }
+  ],
+  "upgrades": [],
+  "seat": null,
+  "seat_month": null,
+  "trial": { "plan": "trial", "days": 7 },
+  "coupon_refused": null
+}
+```
+
+- Each quote: `list` is the list price of one; `offer`, `kept` and `coupon_price` the other
+  prices of one, where they apply; `basis` says which is paid (`list`, `offer`, `kept`,
+  `coupon`; never two at once) and `coupon` is set only when the coupon is used; `subtotal` is
+  the price times the quantity, `credit` what an upgrade's lower tier is worth, `amount` what is
+  paid; `secs` is the time it adds and `until` the end of the tier it buys if bought now.
+- `upgrades`: a quote (`kind` `upgrade`) of each plan of a higher tier, while the account has
+  time of a lower one. `seat`: one add-on seat (`kind` `seats`) until the current tier ends,
+  `seat_month` its price per month, while the tier sells seats. `trial`: the free trial on
+  offer (`plan`, `days`), `null` once the account had it.
+- `coupon_refused`: why the coupon typed applies to no plan: `coupon_unknown`,
+  `coupon_disabled`, `coupon_not_yet`, `coupon_ended`, `coupon_not_for_plan`,
+  `coupon_not_for_currency`, `coupon_not_for_kind`, `coupon_used_up`,
+  `coupon_used_by_account`. `null` while it applies, or when it applies but gives no lower
+  price.
+
+**`GET /gono/v1/wechat/products/<product>/quote?kind=&plan=&quantity=&currency=&coupon=`**: one
+quote as above. `kind` is `plan`, `upgrade`, `seats` (`quantity` seats) or `codes`
+(`quantity` codes of `plan` to give, at most 100); `currency` defaults to the sale's first.
+`409` with the reason: `not_sold` (no price for that plan or currency, a trial plan),
+`nothing_to_upgrade` (no time of a lower tier), `no_seats` (no time, or the tier sells no
+seats), `bad_quantity`, or one of the coupon codes above. `400 bad_kind` for another `kind`.
+
+**`POST /gono/v1/wechat/products/<product>/trial`** `{"plan"}`: starts the free trial, once per
+account and product. `200` with the product as `products/<product>` shows it afterwards
+(`entitlement.trial` is `true`); `409 trial_used` once the account had it; `404 no_trial` for a
+plan that is not a trial on offer. The session alone is enough, as for `codes/redeem`.
+
+**`GET /gono/v1/wechat/orders`**: `{"orders": [...]}`, the account's orders, newest first:
+
+```json
+{
+  "id": 42, "product": "example-app", "kind": "codes", "plan": "pro-year", "quantity": 2,
+  "channel": "wechat-pay", "amount": 39760, "list_amount": 39760, "price": 39760,
+  "credit": 0, "currency": "CNY", "coupon": null, "ends_at": null, "status": "paid",
+  "created_at": 1796428800, "updated_at": 1796428860
+}
+```
+
+`status` is `pending`, `paid`, `refunded` (in full) or `closed` (not paid).
+**`GET /gono/v1/wechat/orders/<id>`** is one of them with `refunds` (`amount`, `effect`:
+`full`, `keep` or `shrink`, `created_at`) and, for codes bought to give, `codes` (`code`,
+`redeemed_at`) and `codes_disabled` (a refund disabled the unredeemed ones). Another account's
+order is `404 not_found`.
+
+**`GET /gono/v1/wechat/account/deletion`**: what deleting the account would end, for the
+confirmation screen before `account/delete`:
+
+```json
+{
+  "blockers": [],
+  "endings": [
+    { "kind": "subscription", "product": "example-app", "paid_until": 1830297600 },
+    { "kind": "kept_prices", "product": "example-app", "count": 1 },
+    { "kind": "unredeemed_codes", "product": "example-app", "count": 2 },
+    { "kind": "records", "orders": 3, "years": 10 }
+  ]
+}
+```
+
+`subscription`: time paid and not used, which ends without a refund; `kept_prices`: offer
+prices the account keeps, which are lost; `unredeemed_codes`: codes it bought to give, which
+stay valid; `records`: its orders, kept without the account for `years`. `blockers` lists what
+refuses the deletion until it is dealt with (later releases add theirs); while it is not empty,
+`account/delete` answers `409 deletion_blocked`.
+
 ### `POST /gono/v1/wechat/unbind`
 
 Unbinds the session's WeChat from its account (解除绑定). `Authorization: Bearer <session>`, body
@@ -632,9 +730,11 @@ With `wechat.allow_signup` (off by default), `session` answers a WeChat bound to
   `can_delete` is true: `204`. The account is disabled at once, its sessions end, and the server
   deletes it 7 days later. Until then `session` answers `409 {"error": "deletion_pending",
   "until"}`. `not_permitted` (403) for an account whose `can_delete` is false, or another WeChat's
-  code. Deleting it deletes its devices, entitlements and files (these after
-  `storage.deleted_retention_days`); its audit records stay 180 days and its orders three years,
-  as the law asks (`docs/deployment.md`, "Deleted accounts").
+  code; `409 deletion_blocked` while `account/deletion` lists blockers. Deleting it deletes its
+  devices, entitlements and files (these after `storage.deleted_retention_days`); its audit
+  records stay 180 days and its orders, without the account, `[billing] retention_years` (10 by
+  default), as the law asks (`docs/deployment.md`, "Deleted accounts"). Show what
+  `account/deletion` lists before asking to confirm.
 - `POST /gono/v1/wechat/account/restore {"code", "platform"}` (no session: the code names the
   WeChat) undoes it within the 7 days and opens a session: `{"session", "expires_at",
   "account"}`; `not_pending` (409) when nothing waits.
@@ -791,6 +891,11 @@ are limited like `bind`.
 | `username_taken` | 409 | The username is in use or retired. |
 | `username_locked` | 409 | The username can no longer change: an app password or a device uses it. |
 | `not_pending` | 409 | `account/restore`: the account waits for no deletion. |
+| `deletion_blocked` | 409 | `account/delete`: something refuses the deletion for now (`account/deletion` lists it). |
+| `trial_used` | 409 | `products/<product>/trial`: the account had its free trial of the product. |
+| `no_trial` | 404 | `products/<product>/trial`: the plan is not a free trial on offer. |
+| `not_sold`, `nothing_to_upgrade`, `no_seats`, `bad_quantity`, `coupon_*` | 409 | `products/<product>/quote`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)). |
+| `bad_kind` | 400 | `products/<product>/quote`: `kind` is none of `plan`, `upgrade`, `seats`, `codes`. |
 | `signup_limited` | 429 | Too many accounts were made today, from this network or on the server. |
 | `deletion_pending` | 409 | The account waits for its deletion (`until`). |
 | `bind_failed` | 409 | The account has another WeChat of this AppID. |

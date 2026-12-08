@@ -357,7 +357,7 @@ administrator would. What goes and what stays:
 | The account, its sessions, app passwords, identities, email address, devices, entitlements, licences and file metadata | With the account. |
 | Its files | Moved to `data/deleted/<id>-<username>-<time>/` with the account, erased after `storage.deleted_retention_days` (7 by default, at most 3650; 0 erases them at the next cleanup pass, within 10 minutes). |
 | Its audit records | 180 days after each was written, as for any account: network logs must be kept for six months (Cybersecurity Law of the PRC, art. 21). `account.deleted` records the username they belonged to and how the account was made. |
-| Its orders | Three years after their last change: transaction records must be kept that long (E-Commerce Law of the PRC, art. 31). |
+| Its orders, their refunds and coupon uses | Kept without the account, under a random negative ID, for `[billing] retention_years` after their last change (10 by default, 1 to 30): transaction records must be kept at least three years (E-Commerce Law of the PRC, art. 31), and the books longer. |
 | Its username | Never given to another account if it registered devices for remote access, free otherwise. Revoked device keys stay revoked. |
 
 ```toml
@@ -365,6 +365,16 @@ administrator would. What goes and what stays:
 data_dir = "/var/lib/gono-cloud/data"
 deleted_retention_days = 7
 ```
+
+```toml
+[billing]
+retention_years = 10
+```
+
+Before the account asks for its deletion, the account page (and the mini program) lists what
+the deletion ends: the time paid and not used, without a refund; the offer prices it keeps;
+codes it bought to give that nobody redeemed, which stay valid; and its orders, kept for the
+books. The admin UI's deletion page lists the same.
 
 Backups made before keep what they held until they expire themselves, and the journal and the
 reverse proxy keep their logs for as long as they are set to ("Logs").
@@ -1171,8 +1181,12 @@ name = "Example Remote"
   (`a-z`, `0-9` and `-`, at most 32 characters) are what the admin UI, the CLI, activation codes
   and orders name; their names are made from their length ("Monthly", "7 days") unless `name`
   and `name_zh` say otherwise. A licence-only product without plans can be granted nothing, and
-  `config check` warns of it. `trial`, `trial_mandate` and `converts_to` are read and kept for
-  later releases.
+  `config check` warns of it.
+- **Free trials.** `trial = true` makes a plan a free trial: each account may start it once
+  per product, from the purchase page or the mini program, while the product is on sale; it
+  has no price. A trial with `trial_mandate = true` (and `converts_to`, the plan it turns into)
+  needs a signed automatic renewal, which comes with a later release: until then it is not
+  offered, and `config check` says so.
 - **Plugins.** `plugin` names the product's plugin, `builtin:<name>` or a component file whose
   SHA-256 `plugin_sha256` gives; `allow_grant` lets it grant its own product. They are read and
   checked; the plugin host comes with a later release.
@@ -1277,8 +1291,68 @@ sudo systemctl restart gono-cloud
   `/account/redeem` leads to that form too. A product page part, `_purchase.md` (see
   [Product pages](#product-pages)), adds text of the operator's to the purchase page, such as
   the refund rules.
-- **Renewal reminders.** Five days before a subscription to a product on sale ends, its
-  account is told once per end: the products tab and the purchase page say so, and the server
+- **Tiers on the time line.** An account's time is a line of grants: the highest tier runs
+  first, and lower ones resume after it. Buying a plan of a higher tier starts it at once and
+  moves the rest after it; a lower tier starts when the higher one ends (a downgrade at the end
+  of the period). The purchase page also offers each plan of a higher tier as an **upgrade**:
+  what is left of the time paid for, in the same currency, is worth what it cost per day and
+  is taken off the price ("credit"); time that cost nothing (codes, admin grants, trials) or
+  was paid in another currency moves to the new tier, shortened by the ratio of the tiers'
+  prices. Tokens end when the tier does, so devices take the next tier's at once.
+- **Add-on seats.** `seat_prices` per currency and tier puts seats on sale on top of the
+  tier's, per seat and month, prorated to the day until the current tier ends; they end then
+  (or are extended by buying more), and devices may hold that many more licences. An account
+  has at most 50 seats in all.
+
+  ```toml
+  [products.example-app.sale.seat_prices.CNY]
+  basic = "3.00"
+  pro = "6.00"
+  ```
+- **Coupons** take an amount or a percentage off the list price of plans, upgrades and codes to
+  give (never add-on seats). The buyer pays the lowest of the coupon price, the offer price and
+  a kept price, never two at once; a coupon that does not give the lowest is not used. Typing is
+  forgiving (case, spaces, hyphens). A coupon is held while its order waits for payment, used
+  when it is paid, and given back when it is not. Name them in the configuration, typed as
+  their name:
+
+  ```toml
+  [products.example-app.coupons.spring]
+  percent_off = 20                          # or amount_off = "5.00" with one currency
+  plans = ["pro-year"]                      # optional: every plan when not given
+  currencies = ["CNY"]                      # optional
+  uses = 500                                # optional: orders in all
+  per_account = 1                           # optional: orders per account
+  starts = 2027-03-01T00:00:00+08:00        # optional
+  ends = 2027-03-31T23:59:59+08:00          # optional
+  ```
+
+  or make random ones in batches, with the CLI or on the admin UI's Coupons page, which lists
+  their uses and disables a batch:
+
+  ```sh
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml coupons create --product example-app --batch spring-mail --count 500 --percent-off 20 --per-account 1 --ends 2027-03-31T23:59:59+08:00 > spring-mail.csv
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml coupons list
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml coupons disable spring-mail
+  ```
+- **Codes to give.** An order may buy activation codes of a plan (up to 100) instead of time:
+  once paid, the codes are on the order's page (`/account/orders/<id>`) for the buyer to hand
+  out, and redeem as any code.
+- **Orders and refunds.** The products tab lists the account's orders, each with its page.
+  The admin UI's Sales tab lists every order and records a refund on an order's page; so does
+  the CLI. Recording a refund moves no money (the payment channel or the operator gives it
+  back): `full` takes back what the order gave (its time, its seats, the price it kept, its
+  unredeemed codes; refunding an upgrade gives the lower tier's time back, and an order whose
+  time a later upgrade took over is refunded after that upgrade), `keep` leaves it,
+  `shrink` shortens a plan or an upgrade in proportion to the money given back:
+
+  ```sh
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml orders list --status paid
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml orders show 42
+  sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml orders refund 42 --effect full --reason "asked within 7 days"
+  ```
+- **Renewal reminders.** Five days before a subscription to a product on sale ends (a free
+  trial too, which the mail names as such), its account is told once per end: the products tab and the purchase page say so, and the server
   mails the account's address (in Chinese and English, the end given in the sale's
   `utc_offset`, with the link to the purchase page). The mail needs `[smtp]` and is sent by the
   background cleanup, at most 100 messages every ten minutes; a message that cannot be sent is
