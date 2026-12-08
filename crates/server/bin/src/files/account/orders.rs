@@ -505,6 +505,9 @@ pub(crate) fn ending_line(state: &AppState, t: &Text, lang: Lang, ending: &Endin
         Ending::Records { orders, years } => {
             fill(t.ending_records, &[&orders.to_string(), &years.to_string()])
         }
+        Ending::AutoRenewal { product, channel } => {
+            fill(t.ending_auto_renewal, &[&name(product), channel])
+        }
         _ => String::new(),
     }
 }

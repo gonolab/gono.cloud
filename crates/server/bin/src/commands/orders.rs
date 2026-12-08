@@ -217,6 +217,7 @@ async fn engine(config: &Config, pool: &db::Pool, record_only: bool) -> anyhow::
         products,
         plugins: Arc::new(gono_server_plugins::Plugins::new(set)),
         base_url: Arc::new(config.server.base_url.clone()),
+        mailer: None,
     })
 }
 

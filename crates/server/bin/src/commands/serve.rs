@@ -107,8 +107,17 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         )));
         Arc::new(products)
     };
-    let plugins_task =
-        crate::plugins::start(&config, config_path.clone(), &pool, &plugins, &products).await?;
+    // The `wechat` import of payment plugins, served once the mini program is set up.
+    let plugin_wechat = Arc::new(crate::wechat::pay::PluginWeChat::default());
+    let plugins_task = crate::plugins::start(
+        &config,
+        config_path.clone(),
+        &pool,
+        &plugins,
+        &products,
+        Arc::clone(&plugin_wechat),
+    )
+    .await?;
     let purged = LockStore::new(pool.clone())
         .purge_expired(db::unix_now())
         .await?;
@@ -315,6 +324,12 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     .await?;
     let uploads = ChunkedUploads::new(dav.fs().clone(), LockStore::new(pool.clone()));
     let sealing_key = two_factor_key(&config, &pool).await?;
+    // Payment plugins with `wechat = true` sign with the mini program's session keys.
+    if let Some(wechat) = &wechat
+        && config.payments.values().any(|payment| payment.wechat)
+    {
+        plugin_wechat.serve(pool.clone(), Arc::clone(wechat), sealing_key.clone());
+    }
 
     // The S3 API on a listener of its own: a host name of its own, behind the reverse proxy.
     let s3 = if config.s3.enabled {
@@ -373,6 +388,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
                 mailer: mailer.clone(),
                 base_url: config.server.base_url.clone(),
                 products: Arc::clone(&products),
+                plugins: Arc::clone(&plugins),
             }),
     }
     .spawn();
@@ -487,6 +503,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         engine: crate::payments::Engine::of(&state),
     }
     .spawn();
+    // Auto-renewal: mandates to charge, sign and cancel at the channels (`crate::renewals`).
+    let renewals_task = crate::renewals::Renewer {
+        engine: crate::payments::Engine::of(&state),
+    }
+    .spawn();
     // The mini program's subscription messages, while a template is configured.
     let messages_task = state.wechat.as_ref().and_then(|wechat| {
         let api = wechat.message_api()?;
@@ -546,6 +567,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     }
     janitor.abort();
     payments_task.abort();
+    renewals_task.abort();
     delivery.abort();
     plugins_task.abort();
     pool.close().await;

@@ -132,6 +132,9 @@ pub struct Reminders {
     /// `[products.*]`: those on sale are the products whose subscriptions are reminded of,
     /// and their sale has the offset from UTC their messages give times in.
     pub products: Arc<Products>,
+    /// The payment channels: a subscription that renews automatically gets the reminder of
+    /// what its channel charges instead ([`crate::renewals::reminder`]).
+    pub plugins: Arc<Plugins>,
 }
 
 impl Janitor {
@@ -309,14 +312,38 @@ impl Janitor {
             let product = reminders.products.find(&due.product);
             if let (Some(address), Some(product)) = (&due.email, product) {
                 let utc_offset = product.sale.as_ref().map_or(0, |sale| sale.utc_offset);
-                let message = mail::subscription_ending(
-                    &reminders.base_url,
-                    &due.username,
+                let renewal = mail::Renewal {
+                    base_url: &reminders.base_url,
+                    username: &due.username,
                     product,
-                    due.paid_until,
+                    paid_until: due.paid_until,
                     utc_offset,
-                    due.trial,
-                );
+                };
+                let renewing = match crate::renewals::reminder(
+                    &self.db,
+                    &reminders.plugins,
+                    &renewal,
+                    due.user_id,
+                )
+                .await
+                {
+                    Ok(renewing) => renewing,
+                    Err(err) => {
+                        tracing::warn!(user = %due.username, product = %due.product, error = %err, "cannot look for an auto-renewal");
+                        failed += 1;
+                        continue;
+                    }
+                };
+                let message = renewing.unwrap_or_else(|| {
+                    mail::subscription_ending(
+                        &reminders.base_url,
+                        &due.username,
+                        product,
+                        due.paid_until,
+                        utc_offset,
+                        due.trial,
+                    )
+                });
                 if let Err(err) = reminders
                     .mailer
                     .send(address, &message.subject, &message.text)

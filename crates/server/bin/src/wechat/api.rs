@@ -12,9 +12,10 @@
 //! - The request carries the AppSecret and the code in its query string, as WeChat wants it.
 //!   Neither ever reaches a log or an error: errors are built without the URL, and WeChat's own
 //!   messages are not repeated, only its error codes.
-//! - The answers' `session_key`, `access_token` and `refresh_token` are never read: nothing
-//!   here decrypts the mini program's data or calls WeChat on a user's behalf, and none of them
-//!   is stored or sent anywhere.
+//! - The answers' `access_token` and `refresh_token` are never read. The mini program's
+//!   `session_key` is read only to be kept sealed with its session while a payment plugin may
+//!   sign with it (`[payments.<id>] wechat = true`, the mini program's virtual payment,
+//!   [`super::pay`]); it never reaches a log or an error.
 
 use std::{fmt, future::Future, pin::Pin};
 
@@ -48,6 +49,18 @@ pub struct Login {
     pub openid: String,
     /// The user's unionid, if WeChat reported one.
     pub unionid: Option<String>,
+    /// The mini program's session key of the sign-in, if WeChat gave a valid one.
+    pub session_key: Option<SessionKey>,
+}
+
+/// A session key of `jscode2session` (16 bytes): kept out of `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionKey(pub Vec<u8>);
+
+impl fmt::Debug for SessionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionKey(..)")
+    }
 }
 
 /// Why an exchange failed.
@@ -191,12 +204,14 @@ async fn read_answer(response: reqwest::Response) -> Result<Vec<u8>, ApiError> {
         .map_err(ApiError::Failed)
 }
 
-/// The fields of an answer that are read. `session_key`, `access_token` and `refresh_token` are
-/// not among them, so they are never decoded.
+/// The fields of an answer that are read. `access_token` and `refresh_token` are not among
+/// them, so they are never decoded.
 #[derive(Deserialize)]
 struct Answer {
     #[serde(default)]
     openid: Option<String>,
+    #[serde(default)]
+    session_key: Option<String>,
     #[serde(default)]
     unionid: Option<String>,
     #[serde(default)]
@@ -230,7 +245,20 @@ fn parse_answer(body: &[u8]) -> Result<Login, ApiError> {
         }
         unionid => unionid,
     };
-    Ok(Login { openid, unionid })
+    // Base64 of 16 bytes; anything else is not kept.
+    let session_key = answer
+        .session_key
+        .and_then(|key| {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(key).ok()
+        })
+        .filter(|key| key.len() == 16)
+        .map(SessionKey);
+    Ok(Login {
+        openid,
+        unionid,
+        session_key,
+    })
 }
 
 /// A [`WeChatApi`] that answers what it is told, for tests. A code works once, as WeChat's
@@ -252,6 +280,7 @@ impl FakeApi {
             Ok(Login {
                 openid: openid.to_owned(),
                 unionid: None,
+                session_key: None,
             }),
         );
     }
@@ -263,6 +292,7 @@ impl FakeApi {
             Ok(Login {
                 openid: openid.to_owned(),
                 unionid: Some(unionid.to_owned()),
+                session_key: None,
             }),
         );
     }
@@ -373,6 +403,7 @@ mod tests {
             Login {
                 openid: "oPhone1".to_owned(),
                 unionid: Some("oUnion1".to_owned()),
+                session_key: None,
             }
         );
         let line = seen.lock().unwrap().clone();
@@ -406,6 +437,9 @@ mod tests {
             Login {
                 openid: "oGZUI0egBJY1zhBYw2KhdUfwVJJE".to_owned(),
                 unionid: Some("oU1".to_owned()),
+                session_key: Some(SessionKey(vec![
+                    182, 40, 161, 180, 215, 51, 127, 155, 250, 0, 164, 114, 143, 1, 20, 133
+                ])),
             }
         );
         let line = seen.lock().unwrap().clone();
@@ -465,6 +499,7 @@ mod tests {
             Ok(Login {
                 openid: "o1".to_owned(),
                 unionid: None,
+                session_key: None,
             })
         );
 

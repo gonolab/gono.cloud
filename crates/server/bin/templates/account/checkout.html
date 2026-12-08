@@ -45,6 +45,37 @@
       <p class="actions">{% if free %}<button class="btn primary" type="submit">{{ chrome.t.pay_free_button }}</button>{% else %}<button class="btn primary" type="submit">{{ pay_label }}</button>{% endif %}</p>
     </form>
     {%- endif %}
+    {%- if let Some(signing) = signing %}
+    <div class="panel-body sep">
+      <h3>{{ chrome.t.renew_title }}</h3>
+      {{ signing.svg|safe }}
+      <p class="actions"><a class="btn primary" href="{{ signing.check }}">{{ chrome.t.renew_check }}</a></p>
+    </div>
+    {%- else if let Some(renew) = renew %}
+    <form class="panel-body sep" method="post" action="{{ action }}">
+      <h3>{% if payable %}{{ chrome.t.pay_renew_title }}{% else %}{{ chrome.t.renew_title }}{% endif %}</h3>
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      {%- for (name, value) in hidden %}
+      <input type="hidden" name="{{ name }}" value="{{ value }}">
+      {%- endfor %}
+      <ul class="small disclosures">
+      {%- for line in renew.disclosures %}
+        <li>{{ line }}</li>
+      {%- endfor %}
+      </ul>
+      <fieldset>
+        <legend>{{ chrome.t.pay_renew_channel }}</legend>
+        {%- for choice in renew.channels %}
+        <label class="check"><input type="radio" name="renew" value="{{ choice.value }}"{% if choice.checked %} checked{% endif %} required><span>{{ choice.label }}</span></label>
+        {%- endfor %}
+      </fieldset>
+      {%- if let Some(terms) = terms_url %}
+      <label class="check"><input type="checkbox" name="agree" value="1" required><span>{{ chrome.t.pay_agree_before }}<a href="{{ terms }}" rel="noopener noreferrer" target="_blank">{{ chrome.t.buy_terms }}</a>{{ chrome.t.pay_agree_after }}</span></label>
+      {%- endif %}
+      <label class="check"><input type="checkbox" name="renew_agree" value="1" required><span>{{ chrome.t.pay_renew_agree }}</span></label>
+      <p class="actions"><button class="btn primary" type="submit">{{ renew.button }}</button></p>
+    </form>
+    {%- endif %}
   </section>
 </div>
 {%- endblock %}

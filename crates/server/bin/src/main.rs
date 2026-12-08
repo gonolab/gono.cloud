@@ -27,6 +27,7 @@ mod plugins;
 mod qr;
 mod ratelimit;
 mod recovery;
+mod renewals;
 mod request_log;
 mod s3;
 mod service_view;

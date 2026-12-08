@@ -211,7 +211,7 @@ pub enum CheckoutError {
 }
 
 /// The client of the product world's hooks (`may-buy`) for a payment's `client`.
-fn hook_client(client: Client) -> gono_server_core::hooks::Client {
+pub(crate) fn hook_client(client: Client) -> gono_server_core::hooks::Client {
     use gono_server_core::hooks::Client as Hook;
     match client {
         Client::Browser => Hook::Browser,
@@ -290,6 +290,8 @@ pub struct Engine {
     pub products: Arc<Products>,
     pub plugins: Arc<Plugins>,
     pub base_url: Arc<Url>,
+    /// The mailer of auto-renewal's mails, if mail is set up.
+    pub mailer: Option<Arc<dyn crate::mail::Mailer>>,
 }
 
 impl Engine {
@@ -300,6 +302,7 @@ impl Engine {
             products: Arc::clone(&state.products),
             plugins: Arc::clone(&state.plugins),
             base_url: Arc::clone(&state.base_url),
+            mailer: state.mailer.clone(),
         }
     }
 
@@ -559,20 +562,17 @@ impl Engine {
 
     /// Notes what a channel's `create` answered for `order`; `false` for an answer that cannot
     /// be used (a QR payload too long, a redirect that is not HTTPS).
-    async fn started(&self, order: &Order, method: &str, action: &Action) -> Result<bool, Error> {
+    pub(crate) async fn started(
+        &self,
+        order: &Order,
+        method: &str,
+        action: &Action,
+    ) -> Result<bool, Error> {
+        if !usable(action) {
+            return Ok(false);
+        }
         let qr = match action {
-            Action::Qr(payload) if payload.is_empty() || payload.len() > 1024 => {
-                tracing::warn!(order = order.id, "a payment channel's QR code is too long");
-                return Ok(false);
-            }
             Action::Qr(payload) => Some(payload.as_str()),
-            Action::Redirect(url) if !is_https(url) => {
-                tracing::warn!(
-                    order = order.id,
-                    "a payment channel redirects elsewhere than HTTPS"
-                );
-                return Ok(false);
-            }
             Action::Redirect(_) | Action::ClientCall(_) => None,
         };
         let method = if is_method_id(method) { method } else { "?" };
@@ -589,8 +589,29 @@ impl Engine {
         )
     }
 
-    /// `order` as a channel sees it, described in `lang`.
+    /// `order` as a channel sees it, described in `lang`, without a mandate: see
+    /// [`Engine::wire_of`].
     pub fn wire(&self, order: &Order, lang: Lang) -> ChannelOrder {
+        self.wire_with(order, lang, None)
+    }
+
+    /// `order` as a channel sees it, described in `lang`: a period of a mandate carries the
+    /// channel's ID of the mandate.
+    pub async fn wire_of(&self, order: &Order, lang: Lang) -> Result<ChannelOrder, Error> {
+        let mandate = match order.mandate_id {
+            Some(id) => gono_server_core::mandates::get(&self.db, id)
+                .await?
+                // The first period is paid as any order, while signing.
+                .filter(|mandate| mandate.first_order_id != Some(order.id))
+                .and_then(|mandate| mandate.channel_ref),
+            None => None,
+        };
+        Ok(self.wire_with(order, lang, mandate))
+    }
+
+    /// `order` as a channel sees it, described in `lang`, paid by the mandate the channel
+    /// knows as `mandate`, if any.
+    pub fn wire_with(&self, order: &Order, lang: Lang, mandate: Option<String>) -> ChannelOrder {
         ChannelOrder {
             id: order.id,
             number: order.number.clone(),
@@ -607,6 +628,7 @@ impl Engine {
                 .expires_at
                 .unwrap_or(order.created_at + orders::PAY_SECS),
             channel_ref: order.channel_ref.clone(),
+            mandate,
         }
     }
 
@@ -619,7 +641,7 @@ impl Engine {
         let Some(plugin) = self.plugins.payment(&order.channel) else {
             return Ok(order.clone());
         };
-        match plugin.query(&self.wire(order, Lang::En)).await {
+        match plugin.query(&self.wire_of(order, Lang::En).await?).await {
             Ok(Ok(report)) if report.order == order.number => {
                 self.apply(&order.channel, &report, client_ip).await?;
             }
@@ -653,7 +675,7 @@ impl Engine {
             // Paying never started, or the channel is gone: nothing to close there.
             _ if order.pay_method.is_none() || order.is_free() => true,
             None => true,
-            Some(plugin) => match plugin.close(&self.wire(order, Lang::En)).await {
+            Some(plugin) => match plugin.close(&self.wire_of(order, Lang::En).await?).await {
                 Ok(Ok(())) => true,
                 Ok(Err(err)) => {
                     tracing::info!(channel = order.channel, order = order.id, error = %err, "a payment channel did not close an order; asking where it stands");
@@ -812,6 +834,7 @@ impl Engine {
         match orders::fulfil(&self.db, &self.products, order.id, reference, client_ip, at).await {
             Ok(Fulfilment::Paid { .. }) => {
                 tracing::info!(channel, order = order.id, "order paid");
+                self.renewal_paid(order).await?;
                 Ok(Outcome::Paid)
             }
             Ok(Fulfilment::PaidWithoutAccount(_)) => {
@@ -1086,7 +1109,10 @@ impl Engine {
             reason: request.reason.clone(),
         };
         let now = db::unix_now();
-        match plugin.refund(&self.wire(order, Lang::En), &refund).await {
+        match plugin
+            .refund(&self.wire_of(order, Lang::En).await?, &refund)
+            .await
+        {
             Ok(Ok(report)) => match report.kind {
                 ReportKind::Refunded => {
                     let Some(reference) = report.channel_ref.as_deref().filter(|r| !r.is_empty())
@@ -1202,6 +1228,22 @@ fn is_method_id(id: &str) -> bool {
 }
 
 /// Whether `url` is an absolute HTTPS URL.
+/// Whether a channel's `action` can be used: a QR code's payload of 1 to 1024 bytes, a
+/// redirect to HTTPS.
+pub(crate) fn usable(action: &Action) -> bool {
+    match action {
+        Action::Qr(payload) if payload.is_empty() || payload.len() > 1024 => {
+            tracing::warn!("a payment channel's QR code is too long");
+            false
+        }
+        Action::Redirect(url) if !is_https(url) => {
+            tracing::warn!("a payment channel redirects elsewhere than HTTPS");
+            false
+        }
+        Action::Qr(_) | Action::Redirect(_) | Action::ClientCall(_) => true,
+    }
+}
+
 fn is_https(url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| url.scheme() == "https" && url.host().is_some())
 }
@@ -1302,11 +1344,19 @@ pub async fn notify(
             }
         }
     }
-    if !notified.purchases.is_empty() || !notified.mandates.is_empty() {
-        tracing::warn!(
-            channel,
-            "a payment channel reported store purchases or auto-renewals, which this server does not take yet"
-        );
+    for report in &notified.mandates {
+        if let Err(err) = engine.mandate_report(&channel, report, Some(client)).await {
+            tracing::error!(channel, mandate = report.mandate, error = %err, "cannot act on a mandate notification; the channel sends it again");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+    if !notified.purchases.is_empty()
+        && let Err(err) = engine
+            .take_purchases(&channel, None, &notified.purchases, Some(client))
+            .await
+    {
+        tracing::error!(channel, error = %err, "cannot take a store notification's purchases; the store sends it again");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let answer = notified.answer;
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK);

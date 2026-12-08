@@ -88,6 +88,8 @@ pub mod api;
 pub mod app_login;
 pub mod commerce;
 pub mod messages;
+pub mod pay;
+pub mod renewal;
 pub mod sign_in;
 
 use std::{
@@ -115,7 +117,7 @@ use gono_server_core::{
     entitlements::{self, ProductView},
     identities::{self, Provider},
     services::Service,
-    users,
+    two_factor, users,
     web_sessions::SessionUser,
     wechat::{
         self as store, Account, Bind, Locked, Lookup, NewSession, Preview, Purpose, SignIn, Stage,
@@ -274,6 +276,11 @@ pub struct WeChat {
     message_state: MessageState,
     /// The API that sends the subscription messages, while a template is configured.
     message_api: Option<Arc<dyn MessageApi>>,
+    /// The access tokens of the mini program, for payment plugins with `wechat = true`.
+    tokens: Option<Arc<HttpMessages>>,
+    /// The key that seals the session keys of sign-ins, once payment plugins may sign with
+    /// them ([`pay`]).
+    session_keys: std::sync::OnceLock<two_factor::Key>,
 }
 
 /// A phone app of `[[wechat.mobile_apps]]`.
@@ -320,6 +327,8 @@ impl WeChat {
             templates: WeChatTemplates::default(),
             message_state: MessageState::default(),
             message_api: None,
+            tokens: None,
+            session_keys: std::sync::OnceLock::new(),
         }
     }
 
@@ -438,14 +447,15 @@ impl WeChat {
         let mut wechat = Self::new(app_id, prefix, Arc::new(api), verify)
             .with_web_sign_in(config.web_sign_in)
             .with_signup(config.allow_signup);
+        let tokens = Arc::new(HttpMessages::new(app_id, secret)?);
         if config.templates != WeChatTemplates::default() {
-            let messages = HttpMessages::new(app_id, secret)?;
             wechat = wechat.with_messages(
                 config.templates.clone(),
                 config.message_state,
-                Arc::new(messages),
+                Arc::clone(&tokens) as Arc<dyn MessageApi>,
             );
         }
+        wechat.tokens = Some(tokens);
         for app in &config.mobile_apps {
             let secret = read_secret(
                 &app.secret_file,
@@ -457,6 +467,12 @@ impl WeChat {
             wechat = wechat.with_mobile_app(&app.app_id, Arc::new(api));
         }
         Ok(wechat)
+    }
+
+    /// Keeps the session keys of the sign-ins from now on, sealed with `key`: payment plugins
+    /// with `wechat = true` sign with them.
+    pub fn keep_session_keys(&self, key: two_factor::Key) {
+        let _ = self.session_keys.set(key);
     }
 
     /// The mini program's AppID.
@@ -642,6 +658,22 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
             .route(
                 &format!("{API_PATH}/products/{{product}}/orders"),
                 post(commerce::create_order).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/renewal"),
+                get(renewal::show).post(renewal::sign).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/renewal/check"),
+                post(renewal::check).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/renewal/cancel"),
+                post(renewal::cancel).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/products/{{product}}/renewal/accept"),
+                post(renewal::accept).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/orders"),
@@ -917,6 +949,17 @@ async fn sign_in(
     match signed {
         Ok(SignIn::Session { session, account }) => {
             tracing::info!(%client, user = %account.username, "WeChat mini program signed in");
+            if let (Some(key), Some(session_key)) = (wechat.session_keys.get(), &login.session_key)
+            {
+                let sealed = key.seal(
+                    gono_server_core::sealing::Purpose::WeChatSessionKey,
+                    session.id,
+                    &session_key.0,
+                );
+                if let Err(err) = store::keep_session_key(&state.db, session.id, &sealed).await {
+                    tracing::warn!(error = %err, "cannot keep the session key of a mini program's sign-in");
+                }
+            }
             signed_in(state, &session, &account)
         }
         Ok(SignIn::Unbound { token, expires_at }) => json(
@@ -1148,6 +1191,34 @@ async fn session_account(
         Ok(Lookup::Unknown) => Err(Box::new(wechat.refused(client))),
         Err(err) => Err(Box::new(database(&err, "look a mini program session up"))),
     }
+}
+
+/// The caller of `POST /gono/v1/payments/<channel>/receipts` when it is the mini program: its
+/// session's account and the client's address. `None` for a request without a bearer token (a
+/// device signs in with its app password instead).
+pub(crate) async fn receipt_caller(
+    state: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Option<Result<(i64, IpAddr), Box<Response>>> {
+    let bearing = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"));
+    if !bearing {
+        return None;
+    }
+    let wechat = match wechat_of(state) {
+        Ok(wechat) => wechat,
+        Err(response) => return Some(Err(response)),
+    };
+    let client = client_ip(peer.ip(), headers, &state.trusted_proxies);
+    Some(
+        session_account(state, &wechat, client, headers)
+            .await
+            .map(|account| (account.user_id, client)),
+    )
 }
 
 /// The answer to a database failure while doing `what`.

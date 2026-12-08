@@ -107,6 +107,9 @@ pub fn ending_json(ending: &Ending) -> Value {
             json!({ "product": product, "count": count })
         }
         Ending::Records { orders, years } => json!({ "orders": orders, "years": years }),
+        Ending::AutoRenewal { product, channel } => {
+            json!({ "product": product, "channel": channel })
+        }
         _ => json!({}),
     };
     value["kind"] = ending.as_str().into();
@@ -470,7 +473,7 @@ struct OrderRequest {
 }
 
 /// The parameters a channel returned for `wx.requestPayment`, as JSON.
-fn payment_json(action: &Action) -> Value {
+pub(super) fn payment_json(action: &Action) -> Value {
     match action {
         Action::ClientCall(params) => serde_json::from_str(params).unwrap_or(Value::Null),
         Action::Qr(_) | Action::Redirect(_) => Value::Null,
@@ -478,7 +481,7 @@ fn payment_json(action: &Action) -> Value {
 }
 
 /// What a failed checkout answers.
-fn checkout_error(err: &CheckoutError) -> Response {
+pub(super) fn checkout_error(err: &CheckoutError) -> Response {
     match err {
         CheckoutError::Refused(refusal) => error(StatusCode::CONFLICT, refusal.as_str()),
         CheckoutError::Plugin(refusal) => json(
@@ -500,7 +503,10 @@ fn checkout_error(err: &CheckoutError) -> Response {
 }
 
 /// The openid of the session's WeChat identity, which pays.
-async fn openid(state: &AppState, identity_id: i64) -> Result<Option<String>, Box<Response>> {
+pub(super) async fn openid(
+    state: &AppState,
+    identity_id: i64,
+) -> Result<Option<String>, Box<Response>> {
     identities::subject(&state.db, identity_id)
         .await
         .map_err(|err| Box::new(database(&err, "read the identity of a session")))
