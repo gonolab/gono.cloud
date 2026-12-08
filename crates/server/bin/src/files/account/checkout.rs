@@ -29,8 +29,11 @@
 //!
 //! **For an organization** (`org=1`, from the organization tab): the payer buys for the
 //! organization it pays for, whose holder account is the buyer ([`buyer`]): its prices, its
-//! time line, its order, which the payer sees and pays. Organizations pay once: no
-//! auto-renewal and no trials.
+//! time line, its order, which the payer sees and pays. The payer may sign auto-renewal for it
+//! (D43): each period's price includes the add-on seats it then holds, so more seats wait for
+//! the payer's consent to the higher price, and handing the organization over or dissolving it
+//! ends the mandate. A trial that needs auto-renewal is tried once per organization and
+//! product, on a product sold to organizations.
 
 use std::net::SocketAddr;
 
@@ -299,11 +302,8 @@ pub async fn pay(
     if on_sale.sale.terms_url.is_some() && form.agree.is_empty() {
         return again(t.pay_err_agree.to_owned()).await;
     }
-    if item.for_org() && (!form.renew.is_empty() || item.trial().is_some()) {
-        return again(t.pay_err_method.to_owned()).await;
-    }
     if !form.renew.is_empty() || item.trial().is_some() {
-        return sign(&state, &visitor, peer, &headers, &product, &form).await;
+        return sign(&state, &visitor, buyer, peer, &headers, &product, &form).await;
     }
     let (Some(ask), Some(pay)) = (item.ask(&product), Pay::parse(&form.pay)) else {
         return again(t.pay_err_method.to_owned()).await;
@@ -330,10 +330,12 @@ pub async fn pay(
     }
 }
 
-/// The `POST` that starts auto-renewal through `form.renew`.
+/// The `POST` that starts auto-renewal through `form.renew` for `buyer`: the visitor's account,
+/// or the organization's holder it pays for (D43).
 async fn sign(
     state: &AppState,
     visitor: &Visitor,
+    buyer: i64,
     peer: SocketAddr,
     headers: &HeaderMap,
     product: &str,
@@ -353,7 +355,7 @@ async fn sign(
     }
     let trial = item.trial();
     let sign = Sign {
-        user_id: visitor.user.user_id,
+        user_id: buyer,
         product,
         plan: ask.plan,
         currency: ask.currency,
@@ -380,11 +382,15 @@ async fn sign(
             order: None,
             action,
         })) => {
-            let check = format!(
-                "{}/purchase/{product}?renewal={}",
-                super::ACCOUNT,
-                mandate.id
-            );
+            let check = if buyer == visitor.user.user_id {
+                format!(
+                    "{}/purchase/{product}?renewal={}",
+                    super::ACCOUNT,
+                    mandate.id
+                )
+            } else {
+                format!("{}?renewal={}", super::organization::PATH, mandate.id)
+            };
             match action {
                 Action::Redirect(url) => go_to(state, visitor, url, check, t.renew_title),
                 Action::Qr(payload) => match crate::qr::svg(&payload) {
@@ -418,6 +424,8 @@ pub(crate) fn sign_error(t: &Text, err: &SignError) -> String {
         SignError::FreeFirst => t.pay_err_free_first.to_owned(),
         SignError::NoTrial => t.pay_err_not_sold.to_owned(),
         SignError::TrialUsed => t.err_trial_used.to_owned(),
+        SignError::NotPostpaid => t.autopay_err_postpaid.to_owned(),
+        SignError::Cap => t.autopay_err_cap.to_owned(),
     }
 }
 
@@ -437,7 +445,7 @@ pub(super) fn go(state: &AppState, visitor: &Visitor, order: &Order, url: String
 }
 
 /// The page that sends the buyer on to `url`, with a link `back` labelled `back_label`.
-fn go_to(
+pub(super) fn go_to(
     state: &AppState,
     visitor: &Visitor,
     url: String,
@@ -567,11 +575,7 @@ async fn render_with(
         signing,
     };
     if let Some(trial) = item.trial() {
-        if organization.is_some() {
-            page.error = Some(t.pay_err_not_sold.to_owned());
-            return web::render(StatusCode::OK, &page);
-        }
-        return render_trial(state, visitor, on_sale, item, trial, page, now).await;
+        return render_trial(state, visitor, buyer, on_sale, item, trial, page, now).await;
     }
     let Some(ask) = item.ask(product) else {
         page.error
@@ -643,12 +647,10 @@ async fn render_with(
     }
     page.choices = choices(&offers);
     page.pay_label = fill(t.pay_button, &[&money(quote.amount, &quote.currency)]);
-    // Organizations pay once.
     if quote.kind == Kind::Plan
-        && organization.is_none()
         && let (Some(plan), Some(until)) = (on_sale.product.plan(&quote.plan), until)
     {
-        match renew_form(state, visitor, on_sale, plan, &quote.currency).await {
+        match renew_form(state, visitor, buyer, on_sale, plan, &quote.currency).await {
             Ok(Some((channels, price, labels))) => {
                 let mut lines = vec![
                     fill(
@@ -667,6 +669,9 @@ async fn render_with(
                     t.pay_renew_price.to_owned(),
                     t.pay_renew_cancel.to_owned(),
                 ];
+                if organization.is_some() {
+                    lines.push(t.pay_renew_org.to_owned());
+                }
                 lines.push(refund_sentence(t, page.terms_url.is_some()).to_owned());
                 page.renew = Some(RenewForm {
                     channels,
@@ -681,12 +686,14 @@ async fn render_with(
     web::render(StatusCode::OK, &page)
 }
 
-/// What auto-renewal of `plan` in `currency` offers the visitor: the channels that sign
-/// mandates, the price of each period and the channels' names in one phrase. `None` when it is
-/// not offered: no such channel, or the account renews the product automatically already.
+/// What auto-renewal of `plan` in `currency` offers the visitor for account `user_id` (its own,
+/// or its organization's): the channels that sign mandates, the price of each period and the
+/// channels' names in one phrase. `None` when it is not offered: no such channel, or the
+/// account renews the product automatically already.
 async fn renew_form(
     state: &AppState,
     visitor: &Visitor,
+    user_id: i64,
     on_sale: super::purchase::OnSale<'_>,
     plan: &Plan,
     currency: &str,
@@ -696,7 +703,6 @@ async fn renew_form(
     if channels.is_empty() {
         return Ok(None);
     }
-    let user_id = visitor.user.user_id;
     let product = on_sale.product.slug.as_str();
     if mandates::current(&state.db, user_id, product)
         .await?
@@ -744,10 +750,13 @@ async fn renew_form(
     Ok(Some((choices, price, labels)))
 }
 
-/// The checkout page of the trial `trial` that needs auto-renewal of `item.plan`.
+/// The checkout page of the trial `trial` that needs auto-renewal of `item.plan`, for `buyer`
+/// (the visitor's account, or its organization's holder: once per organization, D43).
+#[allow(clippy::too_many_arguments)]
 async fn render_trial(
     state: &AppState,
     visitor: &Visitor,
+    buyer: i64,
     on_sale: super::purchase::OnSale<'_>,
     item: &Item,
     trial: &str,
@@ -763,7 +772,16 @@ async fn render_trial(
             .get_or_insert_with(|| t.pay_err_not_sold.to_owned());
         return web::render(StatusCode::OK, &page);
     };
-    match trials::used(&state.db, visitor.user.user_id, &on_sale.product.slug).await {
+    match trials::may_try(&state.db, on_sale.product, buyer).await {
+        Ok(true) => {}
+        Ok(false) => {
+            page.error
+                .get_or_insert_with(|| t.pay_err_not_sold.to_owned());
+            return web::render(StatusCode::OK, &page);
+        }
+        Err(err) => return internal(visitor, "checkout", &err),
+    }
+    match trials::used(&state.db, buyer, &on_sale.product.slug).await {
         Ok(None) => {}
         Ok(Some(_)) => {
             page.error
@@ -778,7 +796,7 @@ async fn render_trial(
         super::products::plan_name(t, lang, trial_plan),
     )];
     let ends = trial_plan.length().end(now);
-    match renew_form(state, visitor, on_sale, plan, &item.currency).await {
+    match renew_form(state, visitor, buyer, on_sale, plan, &item.currency).await {
         Ok(Some((channels, price, labels))) => {
             page.renew = Some(RenewForm {
                 channels,

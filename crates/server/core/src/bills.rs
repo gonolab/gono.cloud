@@ -620,6 +620,15 @@ pub(crate) async fn paid_in(tx: &mut Tx, order: &Order, now: i64) -> Result<Opti
     .bind(bill.id)
     .execute(&mut **tx)
     .await?;
+    // Collected through its mandate of bills, or paid otherwise while it was being collected.
+    sqlx::query(
+        "UPDATE bills SET collection = CASE WHEN mandate_id = ? THEN 'collected' ELSE NULL END \
+         WHERE id = ? AND collection = 'collecting'",
+    )
+    .bind(order.mandate_id)
+    .bind(bill.id)
+    .execute(&mut **tx)
+    .await?;
     credits::refresh_in(tx, bill.user_id, now).await?;
     bill.state = State::Paid;
     bill.paid_at = Some(now);

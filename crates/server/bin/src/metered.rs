@@ -22,6 +22,7 @@ use axum::{
 use futures_util::{Stream, StreamExt as _};
 use gono_server_core::{
     bills, credits, db, leases,
+    mandates::{self, Collected, Collection},
     metering::{self, Counters, Meter},
     products::Products,
     users,
@@ -32,6 +33,7 @@ use url::Url;
 use crate::{
     app::AppState,
     files::account::purchase::money,
+    i18n::{Lang, fill},
     mail::{self, Composed, Mailer},
 };
 
@@ -152,7 +154,7 @@ impl Metering {
                     tracing::info!(bills = issued.len(), "issued bills");
                 }
                 for bill in &issued {
-                    collect(bill);
+                    self.collect(bill, now).await;
                 }
             }
             Err(err) => tracing::warn!(error = %err, "cannot issue bills"),
@@ -203,6 +205,13 @@ impl Metering {
             Ok(due) => {
                 for (bill, notice) in due {
                     let amount = money(bill.amount, &bill.currency);
+                    let collection = match notice {
+                        bills::Notice::Issued => mandates::collection_of(&self.db, bill.id)
+                            .await
+                            .ok()
+                            .flatten(),
+                        _ => None,
+                    };
                     let sent = self
                         .send(bill.user_id, |username| {
                             mail::bill_notice(
@@ -212,6 +221,7 @@ impl Metering {
                                 notice,
                                 &amount,
                                 offset,
+                                |lang| collection_note(lang, collection.as_ref()),
                             )
                         })
                         .await;
@@ -248,6 +258,31 @@ impl Metering {
         }
     }
 
+    /// Collects issued `bill` through its account's mandate of bills (D42), where it has an
+    /// active one signed before the bill was issued, in its currency: the renewal job charges
+    /// it ([`crate::renewals`]). A bill above the mandate's cap, or of an account without one,
+    /// waits for its account to pay it (`/account/billing`, the mini program).
+    async fn collect(&self, bill: &bills::Bill, now: i64) {
+        match mandates::collect_bill(&self.db, bill, now).await {
+            Ok(Collected::Collecting(mandate)) => tracing::info!(
+                bill = %bill.number,
+                mandate = mandate.id,
+                "a bill is collected through its mandate"
+            ),
+            Ok(Collected::OverCap(mandate)) => tracing::info!(
+                bill = %bill.number,
+                mandate = mandate.id,
+                "a bill is above its mandate's cap; it is paid on its page"
+            ),
+            Ok(Collected::NoMandate) => {}
+            Err(err) => tracing::warn!(
+                bill = %bill.number,
+                error = %err,
+                "cannot collect a bill through its mandate"
+            ),
+        }
+    }
+
     /// Starts the background task, which runs until it is aborted, at the start of each minute.
     pub fn spawn(self) -> JoinHandle<()> {
         tokio::spawn(async move {
@@ -265,11 +300,15 @@ impl Metering {
     }
 }
 
-/// Collects issued `bill` from its account's payment mandate, where it has one. None does yet:
-/// a mandate ([`gono_server_core::mandates`]) is signed for one plan at the price the account
-/// consented to (D28), and a bill's amount varies, so collecting bills needs a mandate signed
-/// for them (up to the postpaid cap), which is not built. Until then every bill waits for its
-/// account to pay it (`/account/billing`, the mini program), and the reminders say so.
-fn collect(bill: &bills::Bill) {
-    tracing::debug!(bill = %bill.number, "no payment mandate collects bills yet");
+/// What the notice of an issued bill adds about its collection through automatic payment
+/// (D42), if it has one.
+fn collection_note(lang: Lang, collection: Option<&(Collection, i64, String)>) -> Option<String> {
+    let t = lang.t();
+    match collection? {
+        (Collection::Collecting, ..) => Some(t.mail_bill_collecting_note.to_owned()),
+        (Collection::OverCap, cap, currency) => {
+            Some(fill(t.mail_bill_over_cap_note, &[&money(*cap, currency)]))
+        }
+        _ => None,
+    }
 }

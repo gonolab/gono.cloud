@@ -176,6 +176,15 @@ pub fn routes() -> Router<AppState> {
             &format!("{ACCOUNT}/billing/bills/{{number}}/pay"),
             post(account::billing::pay),
         )
+        .route(account::autopay::PATH, post(account::autopay::sign))
+        .route(
+            &format!("{}/{{id}}", account::autopay::PATH),
+            get(account::autopay::check),
+        )
+        .route(
+            &format!("{}/{{id}}/cancel", account::autopay::PATH),
+            post(account::autopay::cancel),
+        )
         .route(
             account::organization::PATH,
             get(account::organization::page),

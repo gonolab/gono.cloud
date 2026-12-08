@@ -62,6 +62,29 @@
       {%- endfor %}
       </ul>
       {%- endif %}
+      {%- if let Some((plan, label)) = product.free_trial %}
+      <form method="post" action="/account/purchase/{{ product.slug }}/trial" class="inline-form"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="plan" value="{{ plan }}"><input type="hidden" name="org" value="1"><button class="btn sm" type="submit">{{ label }}</button></form>
+      {%- endif %}
+      {%- if let Some(trial) = product.trial %}
+      <p class="small"><a href="{{ trial.href }}">{{ trial.label }}</a> <span class="muted">{{ trial.price }}</span></p>
+      {%- endif %}
+      {%- if let Some(renewal) = product.renewal %}
+      <div class="flash" role="status">
+        <p class="small"><b>{{ chrome.t.renew_title }}</b> · {{ renewal.text }}</p>
+        {%- if let Some(consent) = renewal.consent %}
+        <p class="small">{{ consent }}</p>
+        {%- endif %}
+        <div class="actions">
+          {%- if let Some(check) = renewal.check %}
+          <a class="btn sm primary" href="{{ check }}">{{ chrome.t.renew_check }}</a>
+          {%- endif %}
+          {%- if renewal.consent.is_some() %}
+          <form method="post" action="{{ renewal.action }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="mandate" value="{{ renewal.mandate }}"><input type="hidden" name="action" value="accept"><button class="btn sm primary" type="submit">{{ chrome.t.renew_accept }}</button></form>
+          {%- endif %}
+          <form method="post" action="{{ renewal.action }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="mandate" value="{{ renewal.mandate }}"><input type="hidden" name="action" value="cancel"><button class="btn sm" type="submit">{{ chrome.t.renew_cancel }}</button></form>
+        </div>
+      </div>
+      {%- endif %}
       {%- if let Some((action, plan, currency)) = product.add_seats %}
       <form method="get" action="{{ action }}" class="inline-form">
         <input type="hidden" name="kind" value="seats">
@@ -131,6 +154,9 @@
     </table></div>
     {%- endif %}
   </section>
+  {%- endif %}
+  {%- if let Some(autopay) = manage.autopay %}
+  {%- include "account/autopay_panel.html" %}
   {%- endif %}
   {%- if !manage.orders.is_empty() %}
   <section class="panel" id="orders" aria-labelledby="orders-title">

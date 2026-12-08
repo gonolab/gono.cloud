@@ -4,11 +4,15 @@
 //!
 //! | Request | What it does |
 //! |---|---|
-//! | `GET /gono/v1/wechat/products/<product>/renewal?currency=` | The account's auto-renewal of the product, the channels that sign it, and the trial that needs it. |
-//! | `POST /gono/v1/wechat/products/<product>/renewal` `{plan, currency, coupon, channel, trial}` | Starts signing: the first period's order (none for a trial) and the call the mini program makes. |
+//! | `GET /gono/v1/wechat/products/<product>/renewal?currency=&organization=` | The account's auto-renewal of the product, the channels that sign it, and the trial that needs it. |
+//! | `POST /gono/v1/wechat/products/<product>/renewal` `{plan, currency, coupon, channel, trial, organization}` | Starts signing: the first period's order (none for a trial) and the call the mini program makes. |
 //! | `POST /gono/v1/wechat/products/<product>/renewal/check` `{mandate}` | Asks the channel whether it was signed (after the call). |
 //! | `POST /gono/v1/wechat/products/<product>/renewal/cancel` `{mandate}` | Cancels it; the time paid stays. |
 //! | `POST /gono/v1/wechat/products/<product>/renewal/accept` `{mandate}` | Accepts its higher price. |
+//!
+//! With `organization=true` (`"organization": true`) the payer reads and signs the
+//! auto-renewal of the organization it pays for (D43); check, cancel and accept take the
+//! organization's mandates as the payer's own.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -21,8 +25,8 @@ use axum::{
 use gono_server_core::{
     audit::Actor,
     db,
-    mandates::{self, EndReason, Mandate},
-    trials,
+    mandates::{self, EndReason, Mandate, Pays},
+    organizations, trials,
     wechat::Account,
 };
 use gono_server_plugins::payment_types::{Action, Client};
@@ -30,7 +34,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    commerce::{checkout_error, openid, order_json, payment_json},
+    commerce::{buyer, checkout_error, openid, order_json, payment_json},
     database, error, json, parse, session_account, wechat_of,
 };
 use crate::{
@@ -54,6 +58,7 @@ pub fn mandate_json(mandate: &Mandate, paid_until: Option<i64>) -> Value {
         "new_price": mandate.new_price,
         "currency": mandate.currency,
         "trial": mandate.trial,
+        "kind": mandate.pays.as_str(),
         "paid_until": paid_until,
         "created_at": mandate.created_at,
         "signed_at": mandate.signed_at,
@@ -81,11 +86,7 @@ async fn live_json(
     user_id: i64,
     product: &str,
 ) -> Result<Value, gono_server_core::Error> {
-    let Some(mandate) = mandates::of_user(&engine.db, user_id)
-        .await?
-        .into_iter()
-        .find(|mandate| mandate.product == product && mandate.state.is_live())
-    else {
+    let Some(mandate) = mandates::live(&engine.db, user_id, product).await? else {
         return Ok(Value::Null);
     };
     let paid_until = mandates::paid_until(
@@ -104,6 +105,9 @@ async fn live_json(
 pub struct RenewalQuery {
     #[serde(default)]
     currency: String,
+    /// The organization the account pays for.
+    #[serde(default)]
+    organization: bool,
 }
 
 /// `GET /gono/v1/wechat/products/<product>/renewal?currency=`: `renewal` (the account's live
@@ -122,6 +126,10 @@ pub async fn show(
         Ok(found) => found,
         Err(response) => return *response,
     };
+    let buyer_id = match buyer(&state, account.user_id, query.organization).await {
+        Ok(buyer_id) => buyer_id,
+        Err(response) => return *response,
+    };
     let wanted = Some(query.currency.as_str()).filter(|wanted| !wanted.is_empty());
     let Some(on_sale) = crate::files::account::purchase::on_sale_in(&state, &slug, wanted) else {
         return error(StatusCode::NOT_FOUND, "not_found");
@@ -136,10 +144,12 @@ pub async fn show(
         channels.push(json!({ "channel": channel, "label": label }));
     }
     let found = async {
-        let renewal = live_json(&engine, account.user_id, &slug).await?;
-        let trial = match trials::used(&state.db, account.user_id, &slug).await? {
-            Some(_) => None,
-            None => match trials::offered_with_mandate(on_sale.product).next() {
+        let renewal = live_json(&engine, buyer_id, &slug).await?;
+        let tried = !trials::may_try(&state.db, on_sale.product, buyer_id).await?
+            || trials::used(&state.db, buyer_id, &slug).await?.is_some();
+        let trial = match tried {
+            true => None,
+            false => match trials::offered_with_mandate(on_sale.product).next() {
                 Some((trial, plan)) => Some(json!({
                     "plan": trial.id,
                     "converts_to": plan.id,
@@ -147,7 +157,7 @@ pub async fn show(
                     "price": mandates::renewal_price(
                         &state.db,
                         &state.products,
-                        account.user_id,
+                        buyer_id,
                         &slug,
                         &plan.id,
                         on_sale.currency,
@@ -183,6 +193,9 @@ struct SignRequest {
     channel: String,
     #[serde(default)]
     trial: Option<String>,
+    /// For the organization the account pays for.
+    #[serde(default)]
+    organization: bool,
 }
 
 /// `POST /gono/v1/wechat/products/<product>/renewal` `{plan, currency, coupon, channel,
@@ -212,6 +225,10 @@ pub async fn sign(
     let Some(on_sale) = crate::files::account::purchase::on_sale(&state, &slug) else {
         return error(StatusCode::NOT_FOUND, "not_found");
     };
+    let buyer_id = match buyer(&state, account.user_id, request.organization).await {
+        Ok(buyer_id) => buyer_id,
+        Err(response) => return *response,
+    };
     let openid = match openid(&state, account.identity_id).await {
         Ok(openid) => openid,
         Err(response) => return *response,
@@ -222,7 +239,7 @@ pub async fn sign(
         .map(str::trim)
         .filter(|trial| !trial.is_empty());
     let sign = Sign {
-        user_id: account.user_id,
+        user_id: buyer_id,
         product: &slug,
         plan: &request.plan,
         currency: request.currency.as_deref().unwrap_or(on_sale.currency),
@@ -272,33 +289,44 @@ struct MandateRequest {
     mandate: i64,
 }
 
-/// The mandate of the request, the account's for `slug` and live, with the account and the
-/// client's address, or the response that ends the request.
+/// The mandate of the request, the account's (or its organization's) for `slug` and live, with
+/// the client's address, or the response that ends the request.
 async fn own_mandate(
     state: &AppState,
     peer: SocketAddr,
     headers: &HeaderMap,
     slug: &str,
     body: Result<Bytes, BytesRejection>,
-) -> Result<(Mandate, Account, IpAddr), Box<Response>> {
+) -> Result<(Mandate, IpAddr), Box<Response>> {
     let (account, client) = caller(state, peer, headers).await?;
     let request: MandateRequest = parse(body)?;
-    match mandates::get(&state.db, request.mandate).await {
-        Ok(Some(mandate))
-            if mandate.user_id == account.user_id
-                && mandate.product == slug
-                && mandate.state.is_live() =>
-        {
-            Ok((mandate, account, client))
-        }
-        Ok(_) => Err(Box::new(error(StatusCode::NOT_FOUND, "not_found"))),
+    let found = async {
+        let Some(mandate) = mandates::get(&state.db, request.mandate)
+            .await?
+            .filter(|mandate| {
+                mandate.pays == Pays::Plan && mandate.product == slug && mandate.state.is_live()
+            })
+        else {
+            return Ok(None);
+        };
+        // The account's own, or the organization's it pays for.
+        Ok::<_, gono_server_core::Error>(
+            organizations::acts_for(&state.db, account.user_id, mandate.user_id)
+                .await?
+                .then_some(mandate),
+        )
+    }
+    .await;
+    match found {
+        Ok(Some(mandate)) => Ok((mandate, client)),
+        Ok(None) => Err(Box::new(error(StatusCode::NOT_FOUND, "not_found"))),
         Err(err) => Err(Box::new(database(&err, "read a mandate"))),
     }
 }
 
-/// `{renewal}` of the account afterwards.
-async fn answer(state: &AppState, account: &Account, slug: &str) -> Response {
-    match live_json(&Engine::of(state), account.user_id, slug).await {
+/// `{renewal}` of the account (or the organization, `user_id`) afterwards.
+async fn answer(state: &AppState, user_id: i64, slug: &str) -> Response {
+    match live_json(&Engine::of(state), user_id, slug).await {
         Ok(renewal) => json(StatusCode::OK, &json!({ "renewal": renewal })),
         Err(err) => database(&err, "read an auto-renewal"),
     }
@@ -313,14 +341,14 @@ pub async fn check(
     Path(slug): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let (mandate, account, _) = match own_mandate(&state, peer, &headers, &slug, body).await {
+    let (mandate, _) = match own_mandate(&state, peer, &headers, &slug, body).await {
         Ok(found) => found,
         Err(response) => return *response,
     };
     if let Err(err) = Engine::of(&state).check_mandate(&mandate).await {
         return database(&err, "check a mandate");
     }
-    answer(&state, &account, &slug).await
+    answer(&state, mandate.user_id, &slug).await
 }
 
 /// `POST /gono/v1/wechat/products/<product>/renewal/cancel` `{mandate}`: cancels the account's
@@ -333,7 +361,7 @@ pub async fn cancel(
     Path(slug): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let (mandate, account, client) = match own_mandate(&state, peer, &headers, &slug, body).await {
+    let (mandate, client) = match own_mandate(&state, peer, &headers, &slug, body).await {
         Ok(found) => found,
         Err(response) => return *response,
     };
@@ -348,7 +376,7 @@ pub async fn cancel(
     {
         return database(&err, "cancel auto-renewal");
     }
-    answer(&state, &account, &slug).await
+    answer(&state, mandate.user_id, &slug).await
 }
 
 /// `POST /gono/v1/wechat/products/<product>/renewal/accept` `{mandate}`: accepts the higher
@@ -361,21 +389,21 @@ pub async fn accept(
     Path(slug): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let (mandate, account, client) = match own_mandate(&state, peer, &headers, &slug, body).await {
+    let (mandate, client) = match own_mandate(&state, peer, &headers, &slug, body).await {
         Ok(found) => found,
         Err(response) => return *response,
     };
     match mandates::accept(
         &state.db,
         mandate.id,
-        account.user_id,
+        mandate.user_id,
         Actor::MiniProgram,
         Some(client),
         db::unix_now(),
     )
     .await
     {
-        Ok(Some(_)) => answer(&state, &account, &slug).await,
+        Ok(Some(_)) => answer(&state, mandate.user_id, &slug).await,
         Ok(None) => error(StatusCode::CONFLICT, "not_awaiting"),
         Err(err) => database(&err, "accept a price"),
     }

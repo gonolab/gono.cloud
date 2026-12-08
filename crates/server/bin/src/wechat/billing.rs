@@ -8,6 +8,9 @@
 //! | `GET /gono/v1/wechat/billing?before=` | `{product, account, month, usage, bills, entries, more}`; `404 not_found` while the server meters nothing. |
 //! | `GET /gono/v1/wechat/bills/<number>` | One bill with its `lines` and the `methods` to pay it with. |
 //! | `POST /gono/v1/wechat/bills/<number>/pay` `{pay}` | Places the order that pays it and starts paying it: `201 {order, payment}` as an order of a plan. |
+//!
+//! A bill collected through automatic payment ([`super::autopay`]) says how in `collection`
+//! of its answer, and offers no methods while it is being charged.
 
 use std::net::SocketAddr;
 
@@ -21,6 +24,7 @@ use gono_server_core::{
     bills::{self, Bill},
     credits, db,
     deletion::Blocker,
+    mandates::{self, Collection},
     metering::{self, Meter},
     orders::Kind,
     organizations,
@@ -226,10 +230,11 @@ async fn own_bill(
     }
 }
 
-/// `GET /gono/v1/wechat/bills/<number>`: `{bill, lines, methods}`: `lines` (`{meter, used,
-/// included, amount}`), and while the bill is to be paid, `methods` (`{pay, channel, method,
-/// label}`, the methods of the mini program in the bill's currency; empty: payment is not
-/// open).
+/// `GET /gono/v1/wechat/bills/<number>`: `{bill, lines, methods, collection}`: `lines`
+/// (`{meter, used, included, amount}`), and while the bill is to be paid, `methods` (`{pay,
+/// channel, method, label}`, the methods of the mini program in the bill's currency; empty:
+/// payment is not open, or automatic payment charges it); `collection` is how automatic
+/// payment collects it (`collecting`, `collected`, `failed`, `over_cap`) or `null`.
 pub async fn bill(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -248,20 +253,27 @@ pub async fn bill(
         .products
         .metered()
         .and_then(|product| product.sale.as_ref());
+    let collection = mandates::collection_of(&state.db, bill.id)
+        .await
+        .ok()
+        .flatten()
+        .map(|(collection, ..)| collection);
     let methods: Vec<Value> = match sale {
-        Some(sale) if bill.state.unpaid() => Engine::of(&state)
-            .offers(sale, &bill.currency, Client::MiniProgram, Lang::Zh)
-            .await
-            .iter()
-            .map(|offer| {
-                json!({
-                    "pay": offer.value(),
-                    "channel": offer.channel,
-                    "method": offer.method.id,
-                    "label": offer.method.label,
+        Some(sale) if bill.state.unpaid() && collection != Some(Collection::Collecting) => {
+            Engine::of(&state)
+                .offers(sale, &bill.currency, Client::MiniProgram, Lang::Zh)
+                .await
+                .iter()
+                .map(|offer| {
+                    json!({
+                        "pay": offer.value(),
+                        "channel": offer.channel,
+                        "method": offer.method.id,
+                        "label": offer.method.label,
+                    })
                 })
-            })
-            .collect(),
+                .collect()
+        }
         _ => Vec::new(),
     };
     json(
@@ -278,6 +290,7 @@ pub async fn bill(
                 }))
                 .collect::<Vec<_>>(),
             "methods": methods,
+            "collection": collection.map(Collection::as_str),
         }),
     )
 }
@@ -314,6 +327,12 @@ pub async fn pay(
     let (Some(product), true) = (state.products.metered(), bill.state.unpaid()) else {
         return error(StatusCode::CONFLICT, "not_unpaid");
     };
+    // Not while automatic payment charges it, which would pay it twice.
+    if let Ok(Some((Collection::Collecting, ..))) =
+        mandates::collection_of(&state.db, bill.id).await
+    {
+        return error(StatusCode::CONFLICT, "collecting");
+    }
     let openid = match openid(&state, identity_id).await {
         Ok(openid) => openid,
         Err(response) => return *response,

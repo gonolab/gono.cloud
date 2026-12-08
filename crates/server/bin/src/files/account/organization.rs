@@ -38,9 +38,11 @@ use gono_server_core::{
     audit::Actor,
     bills, credits, db,
     entitlements::Entitlement,
+    mandates::{self, Pays, State as MandateState},
     organizations::{self, Membership, Organization, Refusal, SeatEnd, SeatPeriod},
     products::Product,
     quotes::{self, Ask, Kind},
+    trials,
 };
 use serde::Deserialize;
 
@@ -55,8 +57,9 @@ use super::{
 use crate::{
     app::AppState,
     client_ip::client_ip,
-    files::{Visitor, internal, not_found, view::when},
+    files::{Visitor, internal, not_found, view::encode_query, view::when},
     i18n::{Lang, Text, fill},
+    payments::Engine,
     web::{self, Chrome, Nav, page},
 };
 
@@ -179,6 +182,13 @@ pub struct ProductBlock {
     pub buy: Vec<BuyLink>,
     /// Add-on seats are sold now: the checkout, its plan and currency.
     pub add_seats: Option<(String, String, String)>,
+    /// The organization's auto-renewal of the product (D43).
+    pub renewal: Option<super::purchase::RenewPanel>,
+    /// The trial that needs auto-renewal, while the organization may have it (D43).
+    pub trial: Option<BuyLink>,
+    /// The free trial without auto-renewal, while the organization may have it: its plan and
+    /// what the button says.
+    pub free_trial: Option<(String, String)>,
 }
 
 /// What the payer sees.
@@ -189,6 +199,8 @@ pub struct PayerView {
     pub products: Vec<ProductBlock>,
     pub balance: Option<Balance>,
     pub bills: Vec<BillRow>,
+    /// Automatic payment of the organization's bills (D42).
+    pub autopay: Option<super::autopay::AutopayPanel>,
     pub orders: Vec<OrderRow>,
     /// The organization's seat history, latest first.
     pub history: Vec<HistoryRow>,
@@ -232,6 +244,10 @@ pub struct OrgQuery {
     done: String,
     #[serde(default)]
     failed: String,
+    /// The organization's auto-renewal to ask its channel about: where channels send the payer
+    /// back to after signing for a trial.
+    #[serde(default)]
+    renewal: String,
 }
 
 /// A form with only its token.
@@ -297,6 +313,7 @@ fn refusal_text(t: &Text, failed: &str) -> Option<&'static str> {
         "holder" | "name" => t.org_err_name,
         "confirm" => t.org_err_confirm,
         "not_payer" => t.org_err_not_payer,
+        "trial-used" => t.err_trial_used,
         _ => return None,
     })
 }
@@ -314,6 +331,11 @@ fn notice_text(t: &Text, done: &str) -> Option<&'static str> {
         "assigned" => t.org_done_assigned,
         "unassigned" => t.org_done_unassigned,
         "dissolved" => t.org_done_dissolved,
+        "trial-started" => t.notice_trial_started,
+        "renew-cancelled" => t.notice_renew_cancelled,
+        "renew-accepted" => t.notice_renew_accepted,
+        "renew-signed" => t.notice_renew_signed,
+        "renew-waiting" => t.notice_renew_waiting,
         _ => return None,
     })
 }
@@ -342,8 +364,20 @@ pub async fn page(
         Err(response) => return *response,
     };
     let t = visitor.t();
-    let notice = notice_text(t, &query.done).map(str::to_owned);
-    let error = refusal_text(t, &query.failed).map(str::to_owned);
+    let mut done = query.done.clone();
+    if let Ok(id) = query.renewal.parse::<i64>() {
+        match check_renewal(&state, &visitor, id).await {
+            Ok(Some(checked)) => done = checked.to_owned(),
+            Ok(None) => {}
+            Err(err) => return internal(&visitor, "organization", &err),
+        }
+    }
+    let notice = notice_text(t, &done)
+        .map(str::to_owned)
+        .or_else(|| super::autopay::notice_text(t, &done));
+    let error = refusal_text(t, &query.failed)
+        .map(str::to_owned)
+        .or_else(|| super::autopay::error_text(t, &query.failed));
     let now = db::unix_now();
     let org = match view(&state, &visitor, now).await {
         Ok(org) => org,
@@ -371,6 +405,31 @@ pub async fn page(
         history,
     };
     web::render(StatusCode::OK, &page)
+}
+
+/// Asks the channel of the auto-renewal `id` of the organization the visitor pays for whether
+/// it was signed: the notice's code, or `None` when it is not one of its.
+async fn check_renewal(
+    state: &AppState,
+    visitor: &Visitor,
+    id: i64,
+) -> gono_server_core::Result<Option<&'static str>> {
+    let Some(organization) = organizations::paid_by(&state.db, visitor.user.user_id).await? else {
+        return Ok(None);
+    };
+    let Some(mandate) = mandates::get(&state.db, id)
+        .await?
+        .filter(|mandate| mandate.user_id == organization.holder_id && mandate.pays == Pays::Plan)
+    else {
+        return Ok(None);
+    };
+    Ok(
+        match Engine::of(state).check_mandate(&mandate).await?.state {
+            MandateState::Pending => Some("renew-waiting"),
+            MandateState::Active | MandateState::AwaitingConsent => Some("renew-signed"),
+            MandateState::Cancelled | MandateState::Ended => None,
+        },
+    )
 }
 
 /// The organization of the visitor, as the tab shows it.
@@ -433,6 +492,7 @@ async fn payer_view(
     let lang = visitor.lang();
     let assignments = organizations::assignments(&state.db, organization.id).await?;
     let holdings = organizations::holdings(&state.db, &state.products, organization, now).await?;
+    let engine = Engine::of(state);
     let base = state.base_url.as_str().trim_end_matches('/');
     let invitations = organizations::invitations(&state.db, organization.id)
         .await?
@@ -492,6 +552,50 @@ async fn payer_view(
             now,
         )
         .await?;
+        let renewal = match mandates::live(&state.db, organization.holder_id, &product.slug).await?
+        {
+            Some(mandate) => {
+                let paid_until = mandates::paid_until(
+                    &state.db,
+                    &state.products,
+                    organization.holder_id,
+                    &product.slug,
+                    now,
+                )
+                .await?;
+                let mut panel = super::purchase::renew_panel(
+                    &engine, t, lang, product, &mandate, paid_until, now,
+                )
+                .await;
+                panel.check = panel
+                    .check
+                    .map(|_| format!("{PATH}?renewal={}", mandate.id));
+                Some(panel)
+            }
+            None => None,
+        };
+        let trial = match renewal {
+            Some(_) => None,
+            None => trial_link(state, t, lang, product, organization.holder_id, now).await?,
+        };
+        let free_trial = match trials::offered(product).next() {
+            Some(plan)
+                if entitlement.is_none()
+                    && trials::may_try(&state.db, product, organization.holder_id).await?
+                    && trials::used(&state.db, organization.holder_id, &product.slug)
+                        .await?
+                        .is_none() =>
+            {
+                Some((
+                    plan.id.clone(),
+                    fill(
+                        t.org_free_trial,
+                        &[&super::products::plan_name(t, lang, plan)],
+                    ),
+                ))
+            }
+            _ => None,
+        };
         products.push(ProductBlock {
             slug: product.slug.clone(),
             name: product.name(lang == Lang::Zh).to_owned(),
@@ -505,9 +609,20 @@ async fn payer_view(
             candidates,
             buy,
             add_seats,
+            renewal,
+            trial,
+            free_trial,
         });
     }
     let account = credits::get(&state.db, organization.holder_id).await?;
+    let autopay = super::autopay::panel(
+        state,
+        visitor,
+        organization.holder_id,
+        account.as_ref(),
+        true,
+    )
+    .await?;
     let balance = account.as_ref().map(|account| Balance {
         balance: money(account.balance, &account.currency),
         currency: account.currency.clone(),
@@ -575,9 +690,70 @@ async fn payer_view(
         products,
         balance,
         bills,
+        autopay,
         orders,
         history,
     })
+}
+
+/// The trial of `product` that needs auto-renewal, while the organization (holder `holder_id`)
+/// may still have it: once per organization and product (D43), through a channel that signs
+/// mandates.
+async fn trial_link(
+    state: &AppState,
+    t: &Text,
+    lang: Lang,
+    product: &Product,
+    holder_id: i64,
+    now: i64,
+) -> gono_server_core::Result<Option<BuyLink>> {
+    let Some(on_sale) = super::purchase::on_sale(state, &product.slug) else {
+        return Ok(None);
+    };
+    let Some((trial, plan)) = trials::offered_with_mandate(product).next() else {
+        return Ok(None);
+    };
+    if !trials::may_try(&state.db, product, holder_id).await?
+        || trials::used(&state.db, holder_id, &product.slug)
+            .await?
+            .is_some()
+        || Engine::of(state)
+            .mandate_channels(on_sale.sale, on_sale.currency)
+            .await
+            .is_empty()
+    {
+        return Ok(None);
+    }
+    let Some(price) = mandates::renewal_price(
+        &state.db,
+        &state.products,
+        holder_id,
+        &product.slug,
+        &plan.id,
+        on_sale.currency,
+        now,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(BuyLink {
+        href: format!(
+            "{}/purchase/{}/checkout?{}&trial={}&org=1",
+            super::ACCOUNT,
+            product.slug,
+            Item::query(Kind::Plan, &plan.id, 1, on_sale.currency, ""),
+            encode_query(&trial.id)
+        ),
+        label: fill(t.org_trial, &[&super::products::plan_name(t, lang, trial)]),
+        price: fill(
+            t.org_trial_then,
+            &[
+                &super::products::plan_name(t, lang, plan),
+                &money(price, on_sale.currency),
+            ],
+        ),
+    }))
 }
 
 /// The subscription of the organization in words.

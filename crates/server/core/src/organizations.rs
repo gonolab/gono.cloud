@@ -1014,6 +1014,16 @@ pub async fn set_payer(
         };
         queue_membership_in(&mut tx, &organization, payer_id, &event, now).await?;
     }
+    // The payer's mandates end: the new payer signs again (D43).
+    crate::mandates::end_live_in(
+        &mut tx,
+        before.holder_id,
+        crate::mandates::EndReason::PayerChanged,
+        by.actor,
+        by.client_ip,
+        now,
+    )
+    .await?;
     for user in [before.payer_id, payer_id] {
         audit_in(
             &mut tx,

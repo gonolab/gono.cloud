@@ -8,7 +8,8 @@
 //! ([`cancel`]): it ends as [`EndReason::Admin`], is cancelled at its channel at once (again
 //! later if the channel fails, by the renewal job), is audited as `mandate.cancelled` with
 //! [`Actor::Admin`] and the admin's address, and the account is told by mail and in the mini
-//! program. The time already paid stays.
+//! program. The time already paid stays. A mandate of bills (D42) is listed and cancelled the
+//! same way, with its cap for a price and the bills it paid for orders.
 
 use std::net::SocketAddr;
 
@@ -20,7 +21,7 @@ use axum::{
 };
 use gono_server_core::{
     audit::Actor,
-    mandates::{self, EndReason, Mandate, State as MandateState},
+    mandates::{self, EndReason, Mandate, Pays, State as MandateState},
     orders::{self, Order},
 };
 use serde::Deserialize;
@@ -93,6 +94,7 @@ pub(crate) fn reason_words(t: &Text, reason: EndReason) -> &'static str {
         EndReason::NotSold => t.renew_end_not_sold,
         EndReason::Unpaid => t.a_mandate_end_unpaid,
         EndReason::TrialUsed => t.a_mandate_end_trial_used,
+        EndReason::PayerChanged => t.a_mandate_end_payer,
     }
 }
 
@@ -149,6 +151,8 @@ async fn row(
             t.a_mandate_sign_by,
             &[&pages::time(mandate.expires_at)],
         )),
+        // A mandate of bills charges each bill once it is issued.
+        MandateState::Active if mandate.pays == Pays::Bills => None,
         MandateState::Active => Some(fill(t.a_mandate_next, &[&pages::date(paid_until)])),
         MandateState::AwaitingConsent => mandate.new_price.map(|new_price| {
             fill(
@@ -195,7 +199,13 @@ async fn row(
         what: format!(
             "{} · {}",
             engine.products.name(&mandate.product, lang == Lang::Zh),
-            plan_name_of_engine(engine, t, lang, &mandate.product, &mandate.plan)
+            match mandate.pays {
+                Pays::Plan => plan_name_of_engine(engine, t, lang, &mandate.product, &mandate.plan),
+                Pays::Bills => fill(
+                    t.a_mandate_bills,
+                    &[&money(mandate.price, &mandate.currency)]
+                ),
+            }
         ),
         channel: engine.channel_label(&mandate.channel, lang).await,
         price: match mandate.new_price {

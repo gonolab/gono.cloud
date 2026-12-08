@@ -30,6 +30,20 @@
 //!   signed mandate that ends.
 //! - **Retention.** Like orders, mandates of a deleted account are anonymized
 //!   ([`crate::orders::anonymize_in`]) and purged with them.
+//! - **Bills** (D42, [`Pays::Bills`]): a mandate may pay the account's postpaid bills instead
+//!   of a plan ([`crate::bills`]). It is signed alone, for a cap (`price`: the postpaid cap or a
+//!   lower one the signer chose) and in the currency of the account's bills. Each bill issued
+//!   after it was signed, in its currency and at most its cap, is collected through it
+//!   ([`collect_bill`], [`place_bill`]): an order pays the bill, noticed and charged like a
+//!   renewal. A charge that fails leaves the bill to its page and the overdue rules
+//!   (`collection` `failed`); [`MAX_BILL_FAILURES`] bills in a row that fail end the mandate.
+//!   An account has at most one live mandate of bills.
+//! - **Organizations** (D43, [`crate::organizations`]): the payer signs for the organization,
+//!   whose holder account is the mandate's. A renewal of a plan renews the add-on seats the
+//!   holder has with it, at the tier's seat price for the plan's months
+//!   ([`renewal_price`]); more seats are a higher price, which needs consent. Handing the
+//!   organization to another payer ends its mandates ([`EndReason::PayerChanged`]); dissolving it
+//!   deletes the holder, which cancels them.
 
 use std::net::IpAddr;
 
@@ -67,6 +81,40 @@ pub const RETRY_SECS: i64 = 6 * 3600;
 
 /// After this many failed charges of a period, the mandate ends.
 pub const MAX_FAILURES: i64 = 4;
+
+/// After this many bills in a row that could not be collected, a mandate of bills ends.
+pub const MAX_BILL_FAILURES: i64 = 2;
+
+/// The `plan` of a mandate of bills, which pays no plan.
+pub const BILLS_PLAN: &str = "bills";
+
+/// What a mandate pays (`kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pays {
+    /// Each period of a plan, at the consented price.
+    Plan,
+    /// The account's postpaid bills, each at most the consented cap (D42).
+    Bills,
+}
+
+impl Pays {
+    /// The stored form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Bills => "bills",
+        }
+    }
+
+    /// The kind of a stored form.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "plan" => Some(Self::Plan),
+            "bills" => Some(Self::Bills),
+            _ => None,
+        }
+    }
+}
 
 /// Where a mandate stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,11 +187,13 @@ pub enum EndReason {
     Unpaid,
     /// It was to start a trial the account had had already.
     TrialUsed,
+    /// The organization it paid for was handed to another payer, who signs again.
+    PayerChanged,
 }
 
 impl EndReason {
     /// Every reason.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Unsigned,
         Self::Account,
         Self::Channel,
@@ -154,6 +204,7 @@ impl EndReason {
         Self::NotSold,
         Self::Unpaid,
         Self::TrialUsed,
+        Self::PayerChanged,
     ];
 
     /// The stored form.
@@ -169,6 +220,7 @@ impl EndReason {
             Self::NotSold => "not_sold",
             Self::Unpaid => "unpaid",
             Self::TrialUsed => "trial_used",
+            Self::PayerChanged => "payer_changed",
         }
     }
 
@@ -181,7 +233,11 @@ impl EndReason {
     /// the server.
     pub fn state(self) -> State {
         match self {
-            Self::Account | Self::Channel | Self::AccountDeleted | Self::Admin => State::Cancelled,
+            Self::Account
+            | Self::Channel
+            | Self::AccountDeleted
+            | Self::Admin
+            | Self::PayerChanged => State::Cancelled,
             _ => State::Ended,
         }
     }
@@ -196,13 +252,16 @@ pub struct Mandate {
     pub number: String,
     /// The account; negative once it was deleted.
     pub user_id: i64,
-    /// The product.
+    /// The product: of the plan, or the metered product of the bills.
     pub product: String,
-    /// The plan each period buys.
+    /// What it pays.
+    pub pays: Pays,
+    /// The plan each period buys; [`BILLS_PLAN`] for bills.
     pub plan: String,
     /// The currency of its charges.
     pub currency: String,
-    /// The price of a period the account consented to, in minor units.
+    /// The price of a period the account consented to, in minor units; for bills, the most
+    /// one charge may be (the cap).
     pub price: i64,
     /// The payment channel.
     pub channel: String,
@@ -251,7 +310,8 @@ impl Mandate {
 
 const COLUMNS: &str = "id, number, user_id, product, plan, currency, price, channel, method, \
      channel_ref, state, trial, first_order_id, new_price, renewal_order_id, notice_order_id, \
-     failures, next_at, cancel_at, end_reason, created_at, updated_at, expires_at, signed_at, ended_at";
+     failures, next_at, cancel_at, end_reason, created_at, updated_at, expires_at, signed_at, ended_at, \
+     kind";
 
 #[derive(FromRow)]
 struct Row {
@@ -280,6 +340,7 @@ struct Row {
     expires_at: i64,
     signed_at: Option<i64>,
     ended_at: Option<i64>,
+    kind: db::Text,
 }
 
 impl TryFrom<Row> for Mandate {
@@ -291,11 +352,17 @@ impl TryFrom<Row> for Mandate {
                 format!("mandate {} has an unknown state", row.id).into(),
             ))
         })?;
+        let pays = Pays::parse(&row.kind).ok_or_else(|| {
+            Error::Database(sqlx::Error::Decode(
+                format!("mandate {} pays an unknown kind", row.id).into(),
+            ))
+        })?;
         Ok(Self {
             id: row.id,
             number: row.number.0,
             user_id: row.user_id,
             product: row.product.0,
+            pays,
             plan: row.plan.0,
             currency: row.currency.0,
             price: row.price,
@@ -374,12 +441,41 @@ pub async fn of_user(pool: &Pool, user_id: i64) -> Result<Vec<Mandate>> {
     .await
 }
 
-/// The signed mandate of account `user_id` for `product` that is not over (active or awaiting
-/// consent), if any.
+/// The signed mandate of account `user_id` that renews a plan of `product` and is not over
+/// (active or awaiting consent), if any.
 pub async fn current(pool: &Pool, user_id: i64, product: &str) -> Result<Option<Mandate>> {
     let sql = format!(
         "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND product = ? \
-         AND state IN ('active', 'awaiting_consent') ORDER BY id DESC LIMIT 1"
+         AND kind = 'plan' AND state IN ('active', 'awaiting_consent') ORDER BY id DESC LIMIT 1"
+    );
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user_id)
+        .bind(product)
+        .fetch_optional(pool)
+        .await?;
+    row.map(Mandate::try_from).transpose()
+}
+
+/// The live mandate of bills of account `user_id` (pending or active), if any.
+pub async fn of_bills(pool: &Pool, user_id: i64) -> Result<Option<Mandate>> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND kind = 'bills' \
+         AND state IN ('pending', 'active') ORDER BY id DESC LIMIT 1"
+    );
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    row.map(Mandate::try_from).transpose()
+}
+
+/// The live mandate of account `user_id` that renews a plan of `product` (pending, active or
+/// awaiting consent), if any: what the account's pages show.
+pub async fn live(pool: &Pool, user_id: i64, product: &str) -> Result<Option<Mandate>> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND product = ? \
+         AND kind = 'plan' AND state IN ('pending', 'active', 'awaiting_consent') \
+         ORDER BY id DESC LIMIT 1"
     );
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
@@ -418,13 +514,15 @@ pub async fn latest(
 pub struct NewMandate<'a> {
     /// The account.
     pub user_id: i64,
-    /// The product.
+    /// The product: of the plan, or the metered product of the bills.
     pub product: &'a str,
-    /// The plan each period buys.
+    /// What it pays.
+    pub pays: Pays,
+    /// The plan each period buys; [`BILLS_PLAN`] for bills.
     pub plan: &'a str,
     /// The currency of its charges.
     pub currency: &'a str,
-    /// The price of a period the account consents to.
+    /// The price of a period the account consents to; for bills, the cap.
     pub price: i64,
     /// The payment channel.
     pub channel: &'a str,
@@ -454,7 +552,8 @@ impl Refusal {
 }
 
 /// Makes a pending mandate of `new`, to be signed within [`SIGN_SECS`]. Mandates of the same
-/// account and product that were never signed end (an earlier try abandoned).
+/// account that pay the same (a plan of the product, or bills) and were never signed end (an
+/// earlier try abandoned).
 pub async fn create(
     pool: &Pool,
     new: &NewMandate<'_>,
@@ -463,11 +562,16 @@ pub async fn create(
     if new.price <= 0 {
         return Ok(Err(Refusal::Price));
     }
+    // A plan's mandates are one per product, bills' one per account.
+    let same = match new.pays {
+        Pays::Plan => "user_id = ? AND kind = 'plan' AND product = ?",
+        Pays::Bills => "user_id = ? AND kind = 'bills' AND ? IS NOT NULL",
+    };
     let mut tx = db::begin_immediate(pool).await?;
-    let renewing: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM payment_mandates WHERE user_id = ? AND product = ? \
-         AND state IN ('active', 'awaiting_consent')",
-    )
+    let renewing: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM payment_mandates WHERE {same} \
+         AND state IN ('active', 'awaiting_consent') LIMIT 1"
+    )))
     .bind(new.user_id)
     .bind(new.product)
     .fetch_optional(&mut *tx)
@@ -475,10 +579,10 @@ pub async fn create(
     if renewing.is_some() {
         return Ok(Err(Refusal::Renewing));
     }
-    sqlx::query(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE payment_mandates SET state = 'ended', end_reason = 'unsigned', ended_at = ?, \
-         updated_at = ?, next_at = NULL WHERE user_id = ? AND product = ? AND state = 'pending'",
-    )
+         updated_at = ?, next_at = NULL WHERE {same} AND state = 'pending'"
+    )))
     .bind(now)
     .bind(now)
     .bind(new.user_id)
@@ -488,14 +592,15 @@ pub async fn create(
     let id = db::next_id(&mut tx, "payment_mandates").await?;
     let number = orders::new_number('M', id);
     sqlx::query(
-        "INSERT INTO payment_mandates (id, number, user_id, product, plan, currency, price, \
-         channel, method, state, trial, next_at, created_at, updated_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+        "INSERT INTO payment_mandates (id, number, user_id, product, kind, plan, currency, \
+         price, channel, method, state, trial, next_at, created_at, updated_at, expires_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(&number)
     .bind(new.user_id)
     .bind(new.product)
+    .bind(new.pays.as_str())
     .bind(new.plan)
     .bind(new.currency)
     .bind(new.price)
@@ -718,6 +823,17 @@ async fn end_in(
         .execute(&mut **tx)
         .await?;
     }
+    if mandate.pays == Pays::Bills {
+        // The bills it was to charge go back to their pages, which take their payment again.
+        sqlx::query(
+            "UPDATE bills SET collection = NULL, updated_at = ? WHERE mandate_id = ? \
+             AND collection = 'collecting'",
+        )
+        .bind(now)
+        .bind(mandate.id)
+        .execute(&mut **tx)
+        .await?;
+    }
     if let Some(products) = products.filter(|_| mandate.trial.is_some() && mandate.user_id > 0) {
         end_trial_in(tx, products, mandate, now).await?;
     }
@@ -806,6 +922,30 @@ async fn end_trial_in(tx: &mut Tx, products: &Products, mandate: &Mandate, now: 
 /// Cancels the live mandates of account `user_id`, which is deleted in `tx`
 /// ([`EndReason::AccountDeleted`]); their channels are asked to cancel them afterwards.
 pub(crate) async fn end_all_in(tx: &mut Tx, user_id: i64, now: i64) -> Result<()> {
+    end_live_in(
+        tx,
+        user_id,
+        EndReason::AccountDeleted,
+        Actor::Server,
+        None,
+        now,
+    )
+    .await
+    .map(drop)
+}
+
+/// Ends the live mandates of account `user_id` for `reason` inside `tx`, their trials left as
+/// they are: those of an organization's holder when its payer changes
+/// ([`EndReason::PayerChanged`]), of an account that is deleted. Their channels are asked to
+/// cancel them afterwards (`cancel_at`, the renewal job). Returns how many ended.
+pub(crate) async fn end_live_in(
+    tx: &mut Tx,
+    user_id: i64,
+    reason: EndReason,
+    actor: Actor,
+    client_ip: Option<IpAddr>,
+    now: i64,
+) -> Result<usize> {
     let sql = format!(
         "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? \
          AND state IN ('pending', 'active', 'awaiting_consent')"
@@ -814,20 +954,12 @@ pub(crate) async fn end_all_in(tx: &mut Tx, user_id: i64, now: i64) -> Result<()
         .bind(user_id)
         .fetch_all(&mut **tx)
         .await?;
+    let ended = rows.len();
     for row in rows {
         let mandate = Mandate::try_from(row)?;
-        end_in(
-            tx,
-            None,
-            &mandate,
-            EndReason::AccountDeleted,
-            Actor::Server,
-            None,
-            now,
-        )
-        .await?;
+        end_in(tx, None, &mandate, reason, actor, client_ip, now).await?;
     }
-    Ok(())
+    Ok(ended)
 }
 
 /// The live mandates the renewal job looks at by `now`, the longest waiting first: at most
@@ -917,7 +1049,8 @@ pub async fn noticed(pool: &Pool, id: i64, order_id: i64, next_at: i64, now: i64
 
 /// Notes a failed charge of active mandate `id` (`reason`, for the log and the plugin), closes
 /// its order, queues `mandate.charge_failed` and looks at it again at `next_at`. Returns the
-/// failures of the period so far.
+/// failures of the period so far; of a mandate of bills, the bills in a row it could not
+/// collect, and the bill it charged is marked `failed`.
 pub async fn failed(pool: &Pool, id: i64, reason: &str, next_at: i64, now: i64) -> Result<i64> {
     let mut tx = db::begin_immediate(pool).await?;
     let Some(mandate) = get_in(&mut tx, id).await? else {
@@ -929,6 +1062,20 @@ pub async fn failed(pool: &Pool, id: i64, reason: &str, next_at: i64, now: i64) 
              WHERE id = ? AND status = 'pending'",
         )
         .bind(now)
+        .bind(order)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if mandate.pays == Pays::Bills
+        && let Some(order) = mandate.renewal_order_id
+    {
+        // The bill is left to its page and the overdue rules.
+        sqlx::query(
+            "UPDATE bills SET collection = 'failed', updated_at = ? WHERE mandate_id = ? \
+             AND collection = 'collecting' AND number = (SELECT plan FROM orders WHERE id = ?)",
+        )
+        .bind(now)
+        .bind(mandate.id)
         .bind(order)
         .execute(&mut *tx)
         .await?;
@@ -1125,19 +1272,41 @@ pub async fn place_renewal(pool: &Pool, products: &Products, id: i64, now: i64) 
         Ok(quote) => quote,
         Err(_) => return Ok(Placed::NotSold),
     };
-    if quote.amount > mandate.price {
-        return Ok(Placed::Higher(quote.amount));
+    let (seats, seats_price) = if quote.perpetual {
+        (0, 0)
+    } else {
+        renewal_seats_in(
+            &mut tx,
+            products,
+            mandate.user_id,
+            &mandate.product,
+            &mandate.plan,
+            &mandate.currency,
+            now,
+        )
+        .await?
+    };
+    let amount = quote.amount + seats_price;
+    if amount > mandate.price {
+        return Ok(Placed::Higher(amount));
     }
     let mut order =
         orders::insert_in(&mut tx, mandate.user_id, &quote, &mandate.channel, now).await?;
     order.mandate_id = Some(mandate.id);
     order.expires_at = Some(now + RENEWAL_ORDER_SECS);
     order.next_check_at = None;
+    order.seats = seats;
+    order.amount = amount;
+    order.list_amount += seats_price;
     sqlx::query(
-        "UPDATE orders SET mandate_id = ?, expires_at = ?, next_check_at = NULL WHERE id = ?",
+        "UPDATE orders SET mandate_id = ?, expires_at = ?, next_check_at = NULL, seats = ?, \
+         amount = ?, list_amount = ? WHERE id = ?",
     )
     .bind(mandate.id)
     .bind(order.expires_at)
+    .bind(order.seats)
+    .bind(order.amount)
+    .bind(order.list_amount)
     .bind(order.id)
     .execute(&mut *tx)
     .await?;
@@ -1151,14 +1320,81 @@ pub async fn place_renewal(pool: &Pool, products: &Products, id: i64, now: i64) 
     Ok(Placed::Order(Box::new(order)))
 }
 
+/// The add-on seats a renewal of `plan` of `product` for account `user_id` renews with it, and
+/// what they cost for the plan's length in `currency`, on a connection: an organization's
+/// holder ([`crate::organizations`]) renews the extra seats it has now (D43, "seats
+/// included"), at the seat price of the plan's tier for each month of the plan (a plan of days:
+/// for each 30 days, rounded up). `(0, 0)` for an account, without seats, or when the tier sells
+/// no seats in the currency.
+pub(crate) async fn renewal_seats_in(
+    conn: &mut sqlx::AnyConnection,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+    plan: &str,
+    currency: &str,
+    now: i64,
+) -> Result<(i64, i64)> {
+    let Some((found, sold)) = products.plan(product, plan) else {
+        return Ok((0, 0));
+    };
+    let Some(month) = found
+        .sale
+        .as_ref()
+        .and_then(|sale| sale.seat_price(&sold.tier, currency))
+    else {
+        return Ok((0, 0));
+    };
+    if sold.is_perpetual() || !crate::organizations::is_holder_in(conn, user_id).await? {
+        return Ok((0, 0));
+    }
+    let Some(entitlement) =
+        crate::entitlements::get_in(conn, Some(found), user_id, product, now).await?
+    else {
+        return Ok((0, 0));
+    };
+    let seats = match entitlement.extra_seats_until {
+        Some(until) if until > now => entitlement.extra_seats,
+        _ => 0,
+    };
+    Ok((seats, seats_price(month, seats, sold.length())))
+}
+
+/// What `seats` add-on seats at `month` a seat and month cost for a plan of `length`: `month`
+/// for each seat and month, or for each 30 days of a plan of days, rounded up.
+pub fn seats_price(month: i64, seats: i64, length: crate::products::Length) -> i64 {
+    let seats = i128::from(seats.max(0));
+    let month = i128::from(month.max(0));
+    let price = match length {
+        crate::products::Length::Months(months) => month * seats * i128::from(months),
+        crate::products::Length::Days(days) => (month * seats * i128::from(days) + 29) / 30,
+    };
+    i64::try_from(price).unwrap_or(i64::MAX)
+}
+
 /// What account `user_id` pays for a period of `plan` of `product` in `currency` at `now`,
 /// without a coupon: the lowest of the list price, the offer price while it runs and the price
-/// it keeps ([`quotes`]). Each period of a perpetual plan renews its licence's updates: its
+/// it keeps ([`quotes`]), and for an organization the add-on seats it renews
+/// ([`renewal_seats_in`]). Each period of a perpetual plan renews its licence's updates: its
 /// renewal price (`sale.renewal_prices`), even before the first period made the account a
 /// holder. `None` when the plan is no longer sold in the currency, and for a credits plan:
 /// credits are bought once (D15), never renewed.
 pub async fn renewal_price(
     pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+    plan: &str,
+    currency: &str,
+    now: i64,
+) -> Result<Option<i64>> {
+    let mut conn = pool.acquire().await?;
+    renewal_price_in(&mut conn, products, user_id, product, plan, currency, now).await
+}
+
+/// [`renewal_price`] on a connection or inside a transaction.
+pub(crate) async fn renewal_price_in(
+    conn: &mut sqlx::AnyConnection,
     products: &Products,
     user_id: i64,
     product: &str,
@@ -1188,10 +1424,278 @@ pub async fn renewal_price(
         currency,
         coupon: None,
     };
-    Ok(quotes::quote(pool, products, Some(user_id), &ask, now)
+    let Ok(quote) = quotes::quote_in(conn, products, Some(user_id), &ask, now).await? else {
+        return Ok(None);
+    };
+    let (_, seats) =
+        renewal_seats_in(conn, products, user_id, product, plan, currency, now).await?;
+    Ok(Some(quote.amount + seats))
+}
+
+/// The add-on seats a renewal of `plan` of `product` renews for account `user_id` now: see
+/// [`renewal_seats_in`].
+pub async fn renewal_seats(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+    plan: &str,
+    currency: &str,
+    now: i64,
+) -> Result<i64> {
+    let mut conn = pool.acquire().await?;
+    Ok(
+        renewal_seats_in(&mut conn, products, user_id, product, plan, currency, now)
+            .await?
+            .0,
+    )
+}
+
+/// Where the collection of a bill through a mandate of bills stands (`bills.collection`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Collection {
+    /// Its charge is under way, from its issue.
+    Collecting,
+    /// The mandate paid it.
+    Collected,
+    /// Its charge failed: it is paid on its page.
+    Failed,
+    /// It is above the mandate's cap: not charged.
+    OverCap,
+}
+
+impl Collection {
+    /// The stored form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Collecting => "collecting",
+            Self::Collected => "collected",
+            Self::Failed => "failed",
+            Self::OverCap => "over_cap",
+        }
+    }
+
+    /// The collection of a stored form.
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            Self::Collecting,
+            Self::Collected,
+            Self::Failed,
+            Self::OverCap,
+        ]
+        .into_iter()
+        .find(|collection| collection.as_str() == text)
+    }
+}
+
+/// What [`collect_bill`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Collected {
+    /// The mandate collects it: the renewal job charges it.
+    Collecting(Box<Mandate>),
+    /// It is above the mandate's cap: its account pays it on its page.
+    OverCap(Box<Mandate>),
+    /// No mandate of bills that was signed before it was issued pays its currency.
+    NoMandate,
+}
+
+/// Marks issued `bill` to be collected through its account's mandate of bills (D42), if the
+/// account has an active one that was signed before the bill was issued, in the bill's
+/// currency: collecting, and the renewal job looks at the mandate now; or over the cap, when
+/// the bill comes to more than the mandate's cap. A bill marked before is left as it is.
+pub async fn collect_bill(pool: &Pool, bill: &crate::bills::Bill, now: i64) -> Result<Collected> {
+    let Some(issued_at) = bill.issued_at else {
+        return Ok(Collected::NoMandate);
+    };
+    let mut tx = db::begin_immediate(pool).await?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND kind = 'bills' \
+         AND state = 'active' AND currency = ? AND signed_at <= ? ORDER BY id DESC LIMIT 1"
+    );
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(bill.user_id)
+        .bind(&bill.currency)
+        .bind(issued_at)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(mandate) = row.map(Mandate::try_from).transpose()? else {
+        return Ok(Collected::NoMandate);
+    };
+    let collection = if bill.amount > mandate.price {
+        Collection::OverCap
+    } else {
+        Collection::Collecting
+    };
+    let marked = sqlx::query(
+        "UPDATE bills SET mandate_id = ?, collection = ?, updated_at = ? WHERE id = ? \
+         AND collection IS NULL AND state IN ('issued', 'overdue')",
+    )
+    .bind(mandate.id)
+    .bind(collection.as_str())
+    .bind(now)
+    .bind(bill.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if marked && collection == Collection::Collecting {
+        sqlx::query(
+            "UPDATE payment_mandates SET next_at = ?, updated_at = ? WHERE id = ? \
+             AND (next_at IS NULL OR next_at > ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(mandate.id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(match collection {
+        Collection::Collecting => Collected::Collecting(Box::new(mandate)),
+        _ => Collected::OverCap(Box::new(mandate)),
+    })
+}
+
+/// The collections of the bills of account `user_id` through mandates of bills: bill id and
+/// where it stands.
+pub async fn collections(pool: &Pool, user_id: i64) -> Result<Vec<(i64, Collection)>> {
+    let rows: Vec<(i64, db::Text)> = sqlx::query_as(
+        "SELECT id, collection FROM bills WHERE user_id = ? AND collection IS NOT NULL",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, collection)| Some((id, Collection::parse(&collection)?)))
+        .collect())
+}
+
+/// The collection of bill `bill_id` through a mandate of bills, if it has one, with the
+/// mandate's cap and currency.
+pub async fn collection_of(pool: &Pool, bill_id: i64) -> Result<Option<(Collection, i64, String)>> {
+    let row: Option<(db::Text, i64, db::Text)> = sqlx::query_as(
+        "SELECT b.collection, m.price, m.currency FROM bills b \
+         JOIN payment_mandates m ON m.id = b.mandate_id \
+         WHERE b.id = ? AND b.collection IS NOT NULL",
+    )
+    .bind(bill_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(collection, cap, currency)| {
+        Some((Collection::parse(&collection)?, cap, currency.0))
+    }))
+}
+
+/// What [`place_bill`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacedBill {
+    /// The pending order paying the next bill it collects.
+    Order(Box<orders::Order>),
+    /// No bill waits to be collected.
+    Nothing,
+    /// The mandate is not an active mandate of bills, or charges a bill already.
+    NotActive,
+}
+
+/// Places the order paying the next bill that active mandate of bills `id` collects: the
+/// oldest marked collecting ([`collect_bill`]) that is still to be paid, open for
+/// [`RENEWAL_ORDER_SECS`]; the mandate charges it. Bills paid otherwise meanwhile are let go.
+pub async fn place_bill(pool: &Pool, products: &Products, id: i64, now: i64) -> Result<PlacedBill> {
+    loop {
+        let Some(mandate) = get(pool, id).await? else {
+            return Ok(PlacedBill::NotActive);
+        };
+        if mandate.pays != Pays::Bills
+            || mandate.state != State::Active
+            || mandate.renewal_order_id.is_some()
+        {
+            return Ok(PlacedBill::NotActive);
+        }
+        let next: Option<(i64, db::Text)> = sqlx::query_as(
+            "SELECT id, number FROM bills WHERE mandate_id = ? AND collection = 'collecting' \
+             ORDER BY period_start, id LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+        let Some((bill_id, number)) = next else {
+            return Ok(PlacedBill::Nothing);
+        };
+        let order = match crate::bills::order(
+            pool,
+            products,
+            mandate.user_id,
+            &number,
+            &mandate.channel,
+            now,
+        )
         .await?
-        .ok()
-        .map(|quote| quote.amount))
+        {
+            Ok(order) => order,
+            Err(refused) => {
+                // Paid otherwise, or nothing to sell it under: not collected.
+                let collection = match refused {
+                    crate::bills::Refused::NotSold => Some(Collection::Failed.as_str()),
+                    _ => None,
+                };
+                sqlx::query(
+                    "UPDATE bills SET collection = ?, updated_at = ? WHERE id = ? \
+                     AND collection = 'collecting'",
+                )
+                .bind(collection)
+                .bind(now)
+                .bind(bill_id)
+                .execute(pool)
+                .await?;
+                continue;
+            }
+        };
+        let mut tx = db::begin_immediate(pool).await?;
+        let linked = sqlx::query(
+            "UPDATE payment_mandates SET renewal_order_id = ?, updated_at = ? WHERE id = ? \
+             AND state = 'active' AND renewal_order_id IS NULL",
+        )
+        .bind(order.id)
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 1;
+        let expires_at = now + RENEWAL_ORDER_SECS;
+        if linked {
+            sqlx::query(
+                "UPDATE orders SET mandate_id = ?, expires_at = ?, next_check_at = NULL \
+                 WHERE id = ?",
+            )
+            .bind(id)
+            .bind(expires_at)
+            .bind(order.id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
+                 WHERE id = ? AND status = 'pending'",
+            )
+            .bind(now)
+            .bind(order.id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        if !linked {
+            return Ok(PlacedBill::NotActive);
+        }
+        return Ok(PlacedBill::Order(Box::new(orders::Order {
+            mandate_id: Some(id),
+            expires_at: Some(expires_at),
+            next_check_at: None,
+            ..order
+        })));
+    }
 }
 
 /// When the time account `user_id` has of `product` ends (`paid_until`), or `now` if it has

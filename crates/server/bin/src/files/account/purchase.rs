@@ -55,7 +55,8 @@ use gono_server_core::{
     coupons, db,
     entitlements::{self, Entitlement},
     hooks::Client,
-    mandates::{self, EndReason, Mandate, State as MandateState},
+    mandates::{self, EndReason, Mandate, Pays, State as MandateState},
+    organizations,
     products::{Length, Product},
     quotes::{self, Ask, Basis, Kind, Quote},
     sales::{self, Sale},
@@ -531,10 +532,7 @@ pub async fn page(
                 MandateState::Cancelled | MandateState::Ended => "",
             });
         }
-        let renewal = mandates::of_user(&state.db, user_id)
-            .await?
-            .into_iter()
-            .find(|mandate| mandate.product == product && mandate.state.is_live());
+        let renewal = mandates::live(&state.db, user_id, &product).await?;
         let paid_until = match &renewal {
             Some(_) => Some(
                 mandates::paid_until(&state.db, &state.products, user_id, &product, now).await?,
@@ -714,7 +712,7 @@ pub async fn page(
 }
 
 /// The panel of `mandate`, live, whose time is paid until `paid_until`.
-async fn renew_panel(
+pub(super) async fn renew_panel(
     engine: &Engine,
     t: &Text,
     lang: Lang,
@@ -811,7 +809,8 @@ pub struct RenewalForm {
 /// `POST /account/purchase/<product>/renewal`: cancels the account's auto-renewal of the
 /// product (`action=cancel`; the time paid stays) or accepts its higher price
 /// (`action=accept`). Back to the purchase page with `?done=renew-cancelled` or
-/// `renew-accepted`.
+/// `renew-accepted`; for the auto-renewal of the organization the visitor pays for (D43), to
+/// the organization tab.
 pub async fn renewal(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -834,7 +833,7 @@ pub async fn renewal(
     };
     let mandate = match found {
         Ok(Some(mandate))
-            if mandate.user_id == user_id
+            if mandate.pays == Pays::Plan
                 && mandate.product == product
                 && mandate.state.is_live() =>
         {
@@ -843,10 +842,23 @@ pub async fn renewal(
         Ok(_) => return crate::files::not_found(&visitor),
         Err(err) => return internal(&visitor, "find a mandate", &err),
     };
+    // The visitor's own, or its organization's.
+    match organizations::acts_for(&state.db, user_id, mandate.user_id).await {
+        Ok(true) => {}
+        Ok(false) => return crate::files::not_found(&visitor),
+        Err(err) => return internal(&visitor, "find a mandate", &err),
+    }
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     let engine = Engine::of(&state);
-    let back =
-        |done: &str| web::see_other(&format!("/account/purchase/{product}?done={done}"), &[]);
+    let organization = mandate.user_id != user_id;
+    let back = |done: &str| {
+        let page = if organization {
+            super::organization::PATH.to_owned()
+        } else {
+            format!("/account/purchase/{product}")
+        };
+        web::see_other(&format!("{page}?done={done}"), &[])
+    };
     match form.action.as_str() {
         "cancel" => match engine
             .cancel_mandate(&mandate, EndReason::Account, Actor::User, Some(client))
@@ -858,7 +870,7 @@ pub async fn renewal(
         "accept" => match mandates::accept(
             &state.db,
             mandate.id,
-            user_id,
+            mandate.user_id,
             Actor::User,
             Some(client),
             db::unix_now(),
@@ -1009,11 +1021,15 @@ pub struct TrialForm {
     csrf: String,
     #[serde(default)]
     plan: String,
+    /// `1` for the organization the visitor pays for (D43).
+    #[serde(default)]
+    org: String,
 }
 
 /// `POST /account/purchase/<product>/trial`: starts the product's free trial for the visitor's
 /// account. Back to the products tab with `?done=trial-started`, or to the purchase page with
-/// `?failed=trial-used`.
+/// `?failed=trial-used`. With `org=1`, for the organization the visitor pays for, once per
+/// organization and product (D43): back to the organization tab.
 pub async fn start_trial(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1029,11 +1045,23 @@ pub async fn start_trial(
     if on_sale(&state, &product).is_none() {
         return crate::files::not_found(&visitor);
     }
+    let org = !form.org.is_empty();
+    let buyer = if org {
+        match organizations::paid_by(&state.db, visitor.user.user_id).await {
+            Ok(Some(organization)) => organization.holder_id,
+            Ok(None) => return crate::files::not_found(&visitor),
+            Err(err) => return internal(&visitor, "start a trial", &err),
+        }
+    } else {
+        visitor.user.user_id
+    };
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    let org_tab =
+        |query: &str| web::see_other(&format!("{}?{query}", super::organization::PATH), &[]);
     match trials::start(
         &state.db,
         &state.products,
-        visitor.user.user_id,
+        buyer,
         &product,
         &form.plan,
         Actor::User,
@@ -1048,11 +1076,13 @@ pub async fn start_trial(
     )
     .await
     {
+        Ok(Ok(_)) if org => org_tab("done=trial-started"),
         Ok(Ok(_)) => Tab::Products.done("trial-started"),
         // The plugin's own words: shown at once, never carried in the address.
         Ok(Err(trials::Refusal::Plugin(refusal))) => {
             super::show_error(&state, &visitor, Tab::Products, refusal.message).await
         }
+        Ok(Err(trials::Refusal::Used)) if org => org_tab("failed=trial-used"),
         Ok(Err(trials::Refusal::Used)) => web::see_other(
             &format!("/account/purchase/{product}?failed=trial-used"),
             &[],

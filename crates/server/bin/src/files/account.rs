@@ -73,6 +73,7 @@
 //! the form, or a confirmation of the same browser session in the last
 //! [`web::CONFIRM_TTL_SECS`].
 
+pub(crate) mod autopay;
 pub(crate) mod billing;
 pub(crate) mod checkout;
 pub(crate) mod email;

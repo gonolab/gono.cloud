@@ -177,6 +177,9 @@ pub struct Order {
     pub checks: i64,
     /// The mandate (auto-renewal) whose period it pays, if any ([`crate::mandates`]).
     pub mandate_id: Option<i64>,
+    /// A renewal of an organization's plan: the add-on seats it renews with the plan until the
+    /// end of the period (`replaces` then holds the seats and their end before); 0 otherwise.
+    pub seats: i64,
 }
 
 impl Order {
@@ -223,7 +226,8 @@ pub struct NewOrder<'a> {
 
 const COLUMNS: &str = "id, number, user_id, product, kind, plan, quantity, channel, channel_ref, \
      amount, list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, \
-     created_at, updated_at, expires_at, pay_method, pay_qr, next_check_at, checks, mandate_id";
+     created_at, updated_at, expires_at, pay_method, pay_qr, next_check_at, checks, mandate_id, \
+     seats";
 
 #[derive(FromRow)]
 struct OrderRow {
@@ -254,6 +258,7 @@ struct OrderRow {
     next_check_at: Option<i64>,
     checks: i64,
     mandate_id: Option<i64>,
+    seats: i64,
 }
 
 impl TryFrom<OrderRow> for Order {
@@ -297,6 +302,7 @@ impl TryFrom<OrderRow> for Order {
             next_check_at: row.next_check_at,
             checks: row.checks,
             mandate_id: row.mandate_id,
+            seats: row.seats,
         })
     }
 }
@@ -436,6 +442,7 @@ pub(crate) async fn insert_in(
         next_check_at: (!free).then_some(now + FIRST_CHECK_SECS),
         checks: 0,
         mandate_id: None,
+        seats: 0,
     };
     sqlx::query(
         "INSERT INTO orders (id, number, user_id, product, kind, plan, quantity, channel, \
@@ -701,11 +708,25 @@ pub async fn fulfil(
             }
             entitlements::get_in(&mut tx, Some(product), order.user_id, &product.slug, now).await?
         }
-        (Kind::Plan, Some(plan)) => Some(
-            entitlements::grant_in(&mut tx, order.user_id, &grant(plan, None), now)
-                .await?
-                .0,
-        ),
+        (Kind::Plan, Some(plan)) => {
+            let (entitlement, granted) =
+                entitlements::grant_in(&mut tx, order.user_id, &grant(plan, None), now).await?;
+            if order.seats > 0 {
+                Some(
+                    renew_seats_in(
+                        &mut tx,
+                        products,
+                        &mut order,
+                        &entitlement,
+                        granted.ends_at,
+                        now,
+                    )
+                    .await?,
+                )
+            } else {
+                Some(entitlement)
+            }
+        }
         (Kind::Upgrade, Some(plan)) if plan.is_perpetual() => {
             // The licence moves to the higher tier, and the update period starts again with
             // the higher plan's: the lower tiers' update time is cut, not credited (D44).
@@ -912,6 +933,67 @@ async fn add_seats_in(
         now,
     )
     .await?;
+    entitlements::get_in(tx, product, order.user_id, &order.product, now)
+        .await?
+        .ok_or(Error::InvalidOrder("the entitlement went away"))
+}
+
+/// Renews the add-on seats of paid renewal `order` inside `tx`, after its plan was granted
+/// (`entitlement`, the grant ending `ends_at`): the entitlement keeps at least the order's
+/// seats until the later of that end and the end it had. Records the seats before in the
+/// order, for a refund, as an order of seats does.
+async fn renew_seats_in(
+    tx: &mut Tx,
+    products: &Products,
+    order: &mut Order,
+    entitlement: &Entitlement,
+    ends_at: i64,
+    now: i64,
+) -> Result<Entitlement> {
+    let until_before = entitlement.extra_seats_until.filter(|until| *until > now);
+    let held = if until_before.is_some() {
+        entitlement.extra_seats
+    } else {
+        0
+    };
+    let seats = held
+        .max(order.seats)
+        .min(entitlements::MAX_SEATS - entitlement.base_seats)
+        .max(0);
+    let until = ends_at
+        .max(entitlement.tier_until)
+        .max(until_before.unwrap_or(0));
+    sqlx::query(
+        "UPDATE entitlements SET extra_seats = ?, extra_seats_until = ?, updated_at = ? \
+         WHERE user_id = ? AND product = ?",
+    )
+    .bind(seats)
+    .bind(until)
+    .bind(now)
+    .bind(order.user_id)
+    .bind(&order.product)
+    .execute(&mut **tx)
+    .await?;
+    order.replaces = Some(format!("{held}@{}", until_before.unwrap_or(0)));
+    sqlx::query("UPDATE orders SET replaces = ? WHERE id = ?")
+        .bind(order.replaces.as_deref())
+        .bind(order.id)
+        .execute(&mut **tx)
+        .await?;
+    crate::audit::record_in(
+        tx,
+        &crate::audit::Record::new(order.user_id, "entitlement.seats_renewed", Actor::Server)
+            .details(serde_json::json!({
+                "product": order.product,
+                "order": order.id,
+                "seats": order.seats,
+                "extra_seats": seats,
+                "until": until,
+            })),
+        now,
+    )
+    .await?;
+    let product = products.find(&order.product);
     entitlements::get_in(tx, product, order.user_id, &order.product, now)
         .await?
         .ok_or(Error::InvalidOrder("the entitlement went away"))

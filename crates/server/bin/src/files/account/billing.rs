@@ -8,6 +8,10 @@
 //! | `GET /account/billing/bills/<number>` | One bill: its lines and, while it is to be paid, how to pay it ([`bill_page`]). |
 //! | `POST /account/billing/bills/<number>/pay` | Places the order that pays it and starts paying it ([`pay`]); on to the channel or the order's page. |
 //!
+//! A postpaid account may have its bills paid automatically (D42, [`super::autopay`]): the tab
+//! shows that panel, and a bill's page says how its collection stands and offers no payment
+//! while it is being charged.
+//!
 //! The payer of an organization sees and pays the organization's bills on the same pages; the
 //! organization tab lists them.
 //!
@@ -138,6 +142,8 @@ struct BillingPage {
     entries: Vec<EntryRow>,
     /// The next page of the ledger.
     older: Option<String>,
+    /// Automatic payment of bills, when it is offered or on.
+    autopay: Option<super::autopay::AutopayPanel>,
 }
 
 /// `account/bill.html`.
@@ -166,6 +172,12 @@ pub struct BillingQuery {
     /// The ledger before this entry.
     #[serde(default)]
     before: Option<i64>,
+    /// A notice of automatic payment ([`super::autopay::notice_text`]).
+    #[serde(default)]
+    done: String,
+    /// A refusal of automatic payment ([`super::autopay::error_text`]).
+    #[serde(default)]
+    failed: String,
 }
 
 /// The form that pays a bill.
@@ -322,6 +334,11 @@ pub async fn page(
         Ok(found) => found,
         Err(err) => return internal(&visitor, "billing", &err),
     };
+    let autopay =
+        match super::autopay::panel(&state, &visitor, user_id, account.as_ref(), false).await {
+            Ok(autopay) => autopay,
+            Err(err) => return internal(&visitor, "billing", &err),
+        };
     let t = visitor.t();
     let lang = visitor.lang();
     let currency = account
@@ -383,7 +400,13 @@ pub async fn page(
         .flatten();
     let page = BillingPage {
         chrome: visitor.chrome(Nav::Account),
-        frame: AccountFrame::new(&state, &visitor, Tab::Billing, None, None),
+        frame: AccountFrame::new(
+            &state,
+            &visitor,
+            Tab::Billing,
+            super::autopay::notice_text(t, &query.done),
+            super::autopay::error_text(t, &query.failed),
+        ),
         balance,
         top_up,
         usage,
@@ -428,6 +451,7 @@ pub async fn page(
             })
             .collect(),
         older,
+        autopay,
     };
     web::render(StatusCode::OK, &page)
 }
@@ -480,6 +504,9 @@ async fn render_bill(
     if bill.forgiven > 0 {
         facts.push((t.bill_forgiven, money(bill.forgiven, &bill.currency)));
     }
+    if let Some(collection) = super::autopay::collection_text(state, t, bill.id).await {
+        facts.push((t.autopay_title, collection.to_owned()));
+    }
     for (label, at) in [
         (t.bill_issued_at, bill.issued_at),
         (t.bill_due_at, bill.due_at),
@@ -516,6 +543,7 @@ async fn render_bill(
         error,
     };
     if bill.state.unpaid()
+        && !super::autopay::collecting(state, bill.id).await
         && let Some(sale) = product.and_then(|product| product.sale.as_ref())
     {
         let offers = Engine::of(state)
@@ -559,7 +587,9 @@ pub async fn pay(
         Ok(None) => return not_found(&visitor),
         Err(err) => return internal(&visitor, "pay a bill", &err),
     };
-    let (Some(product), true) = (state.products.metered(), bill.state.unpaid()) else {
+    // Not while automatic payment charges it, which would pay it twice.
+    let payable = bill.state.unpaid() && !super::autopay::collecting(&state, bill.id).await;
+    let (Some(product), true) = (state.products.metered(), payable) else {
         return web::see_other(
             &format!("{}/billing/bills/{}", super::ACCOUNT, bill.number),
             &[],

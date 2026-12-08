@@ -474,6 +474,9 @@ async fn take_back_in(
             if let Some((_, user_id)) = grants.first() {
                 entitlements::relayout_in(tx, product, *user_id, &order.product, now).await?;
             }
+            if order.seats > 0 {
+                restore_renewed_seats_in(tx, order, now).await?;
+            }
             Ok(Ok(secs))
         }
         Kind::Seats => {
@@ -520,6 +523,40 @@ async fn restore_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
             "UPDATE entitlements SET extra_seats_until = ? WHERE user_id = ? AND product = ?",
         )
         .bind((until > 0).then_some(until))
+        .bind(order.user_id)
+        .bind(&order.product)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Gives back the add-on seats renewal `order` renewed with its plan: unless a paid order
+/// changed the seats since, they are again what they were before the order, until their end
+/// then.
+async fn restore_renewed_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
+    let later: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM orders WHERE user_id = ? AND product = ? AND id > ? \
+         AND status = 'paid' AND (kind = 'seats' OR seats > 0) LIMIT 1",
+    )
+    .bind(order.user_id)
+    .bind(&order.product)
+    .bind(order.id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let before = order
+        .replaces
+        .as_deref()
+        .and_then(|text| text.split_once('@'))
+        .and_then(|(seats, until)| Some((seats.parse::<i64>().ok()?, until.parse::<i64>().ok()?)));
+    if let (None, Some((seats, until))) = (later, before) {
+        sqlx::query(
+            "UPDATE entitlements SET extra_seats = ?, extra_seats_until = ?, updated_at = ? \
+             WHERE user_id = ? AND product = ?",
+        )
+        .bind(seats)
+        .bind((until > 0).then_some(until))
+        .bind(now)
         .bind(order.user_id)
         .bind(&order.product)
         .execute(&mut **tx)

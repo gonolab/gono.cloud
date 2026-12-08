@@ -20,6 +20,9 @@
       {%- endif %}
     </div>
   </section>
+  {%- if let Some(autopay) = autopay %}
+  {%- include "account/autopay_panel.html" %}
+  {%- endif %}
   <section class="panel" aria-labelledby="usage-title">
     <div class="panel-head"><div><h2 id="usage-title">{{ chrome.t.billing_usage }} <span class="mono muted">{{ month }}</span></h2><p class="muted small">{{ chrome.t.billing_usage_note }}</p></div></div>
     <div class="table-wrap"><table>

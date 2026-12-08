@@ -526,6 +526,7 @@ pub(crate) fn ending_line(state: &AppState, t: &Text, lang: Lang, ending: &Endin
         Ending::AutoRenewal { product, channel } => {
             fill(t.ending_auto_renewal, &[&name(product), channel])
         }
+        Ending::AutomaticBills { channel } => fill(t.ending_automatic_bills, &[channel]),
         Ending::Credits { balance, currency } => {
             fill(t.ending_credits, &[&money(*balance, currency)])
         }

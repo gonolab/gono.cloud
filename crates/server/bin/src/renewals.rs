@@ -41,11 +41,15 @@ use axum::{
 use gono_server_core::{
     Error,
     audit::Actor,
-    db,
+    bills, credits, db,
     db::Pool,
-    email, hooks,
-    mandates::{self, EndReason, Mandate, NewMandate, Placed, Signed, State as MandateState},
+    hooks,
+    mandates::{
+        self, EndReason, Mandate, NewMandate, Pays, Placed, PlacedBill, Signed,
+        State as MandateState,
+    },
     orders::{self, Kind, NewOrder, Order, Status},
+    organizations,
     products::{Product, Products},
     quotes,
     receipts::{self, Applied},
@@ -56,8 +60,9 @@ use gono_server_core::{
 use gono_server_plugins::{
     Plugins,
     payment_types::{
-        Action, Client, Error as ChannelError, Mandate as ChannelMandate, MandateReport,
-        MandateReportKind, Money, Payer, ReceiptRequest, ReportKind, StorePurchase,
+        Action, Client, Error as ChannelError, Mandate as ChannelMandate, MandateKind,
+        MandateReport, MandateReportKind, Money, Payer, ReceiptRequest, ReportKind, StorePurchase,
+        Support,
     },
 };
 use tokio::task::JoinHandle;
@@ -65,7 +70,7 @@ use tokio::task::JoinHandle;
 use crate::{
     app::AppState,
     files::account::purchase::money,
-    i18n::{Lang, Text},
+    i18n::{Lang, Text, fill},
     mail::{self, Mailer},
     payments::{self, CheckoutError, Engine, Outcome, language},
 };
@@ -90,6 +95,10 @@ const RETRY_SECS: i64 = 30 * 60;
 
 /// When a channel that did not cancel a mandate is asked again, in seconds.
 const CANCEL_RETRY_SECS: i64 = 3600;
+
+/// When an active mandate of bills that has no bill to collect is looked at again, in seconds:
+/// an issued bill wakes it at once.
+const BILL_IDLE_SECS: i64 = 86_400;
 
 /// When an account that waits for its deletion is looked at again, in seconds.
 const LEAVING_SECS: i64 = 86_400;
@@ -135,6 +144,24 @@ pub struct Signing {
     pub action: Action,
 }
 
+/// What starting automatic payment of bills needs (D42).
+#[derive(Debug, Clone, Copy)]
+pub struct SignBills<'a> {
+    /// The account whose bills it pays: the signer's own, or the holder of the organization it
+    /// pays for.
+    pub user_id: i64,
+    /// The most one bill may come to, in the account's currency: at most its postpaid cap,
+    /// which it is when `None`. Bills above it are paid on their page.
+    pub cap: Option<i64>,
+    /// The channel (`[payments.<id>]`), which signs mandates of bills.
+    pub channel: &'a str,
+    pub client: Client,
+    pub ip: IpAddr,
+    /// The signer's WeChat openid, in the mini program.
+    pub openid: Option<&'a str>,
+    pub lang: Lang,
+}
+
 /// Why auto-renewal did not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignError {
@@ -148,6 +175,11 @@ pub enum SignError {
     NoTrial,
     /// The account had its trial of the product.
     TrialUsed,
+    /// Bills are paid automatically only by a postpaid account (D42).
+    NotPostpaid,
+    /// The cap of automatic payment of bills is missing, not positive or above the account's
+    /// postpaid cap.
+    Cap,
 }
 
 impl SignError {
@@ -164,6 +196,26 @@ impl SignError {
             Self::FreeFirst => "free_first",
             Self::NoTrial => "no_trial",
             Self::TrialUsed => "trial_used",
+            Self::NotPostpaid => "not_postpaid",
+            Self::Cap => "cap",
+        }
+    }
+}
+
+/// What a channel's refusal or failure to start signing mandate `mandate` makes of the
+/// checkout (logged).
+fn sign_failure(channel: &str, mandate: i64, err: ChannelError) -> CheckoutError {
+    match err {
+        ChannelError::Refused(refusal) => CheckoutError::Channel(refusal.message),
+        ChannelError::Unsupported => CheckoutError::NoMethod,
+        ChannelError::Failed(message) => {
+            tracing::warn!(
+                channel,
+                mandate,
+                message,
+                "a payment channel failed to start signing a mandate"
+            );
+            CheckoutError::Unavailable
         }
     }
 }
@@ -174,6 +226,15 @@ fn end_words(reason: EndReason) -> fn(&Text) -> &'static str {
         EndReason::ChargeFailed => |t| t.renew_end_charge_failed,
         EndReason::PriceNotAccepted => |t| t.renew_end_price,
         EndReason::NotSold => |t| t.renew_end_not_sold,
+        EndReason::Admin => |t| t.renew_end_admin,
+        _ => |t| t.renew_end_other,
+    }
+}
+
+/// Why the end of automatic payment of bills is told in a mail.
+fn bill_end_words(reason: EndReason) -> fn(&Text) -> &'static str {
+    match reason {
+        EndReason::ChargeFailed => |t| t.autopay_end_failed,
         EndReason::Admin => |t| t.renew_end_admin,
         _ => |t| t.renew_end_other,
     }
@@ -197,6 +258,23 @@ impl Engine {
     /// The channels of `sale` that charge `currency` and sign mandates, in the sale's order. A
     /// channel whose plugin fails offers none (logged).
     pub async fn mandate_channels(&self, sale: &Sale, currency: &str) -> Vec<String> {
+        self.channels_that(sale, currency, |support| support.mandates)
+            .await
+    }
+
+    /// The channels of `sale` that charge `currency` and sign mandates of bills, which charge
+    /// a different amount each time (D42), in the sale's order.
+    pub async fn bill_channels(&self, sale: &Sale, currency: &str) -> Vec<String> {
+        self.channels_that(sale, currency, |support| support.mandates && support.bills)
+            .await
+    }
+
+    async fn channels_that(
+        &self,
+        sale: &Sale,
+        currency: &str,
+        wanted: impl Fn(&Support) -> bool,
+    ) -> Vec<String> {
         let set = self.plugins.current();
         let mut found = Vec::new();
         for channel in &sale.channels {
@@ -207,7 +285,7 @@ impl Engine {
                 continue;
             };
             match plugin.supports().await {
-                Ok(support) if support.mandates => found.push(channel.clone()),
+                Ok(support) if wanted(&support) => found.push(channel.clone()),
                 Ok(_) => {}
                 Err(err) => {
                     tracing::warn!(channel, error = %err, "a payment channel cannot say what it supports");
@@ -225,31 +303,46 @@ impl Engine {
             account: mandate.user_id,
             product: mandate.product.clone(),
             plan: mandate.plan.clone(),
-            description: payments::describe_item(
-                &self.products,
-                &mandate.product,
-                Kind::Plan,
-                &mandate.plan,
-                1,
-                lang,
-            ),
+            description: match mandate.pays {
+                Pays::Plan => payments::describe_item(
+                    &self.products,
+                    &mandate.product,
+                    Kind::Plan,
+                    &mandate.plan,
+                    1,
+                    lang,
+                ),
+                Pays::Bills => fill(
+                    lang.t().autopay_description,
+                    &[&self.products.name(&mandate.product, lang == Lang::Zh)],
+                ),
+            },
             price: Money {
                 amount: mandate.price,
                 currency: mandate.currency.clone(),
             },
             channel_ref: mandate.channel_ref.clone(),
+            kind: match mandate.pays {
+                Pays::Plan => MandateKind::Renewal,
+                Pays::Bills => MandateKind::Bills,
+            },
         }
     }
 
-    /// Where the channel sends the buyer back to after signing without a first payment: the
-    /// product's purchase page, which then asks the channel.
-    pub fn mandate_return_url(&self, mandate: &Mandate) -> String {
-        format!(
-            "{}/account/purchase/{}?renewal={}",
-            self.base_url.as_str().trim_end_matches('/'),
-            mandate.product,
-            mandate.id
-        )
+    /// Where the channel sends the buyer back to after signing without a first payment, to
+    /// the page that then asks the channel: the product's purchase page, or the organization
+    /// tab for an organization's (`holder`); for a mandate of bills, the page that asks and
+    /// goes on to its tab.
+    pub fn mandate_return_url(&self, mandate: &Mandate, holder: bool) -> String {
+        let base = self.base_url.as_str().trim_end_matches('/');
+        match (mandate.pays, holder) {
+            (Pays::Plan, false) => format!(
+                "{base}/account/purchase/{}?renewal={}",
+                mandate.product, mandate.id
+            ),
+            (Pays::Plan, true) => format!("{base}/account/organization?renewal={}", mandate.id),
+            (Pays::Bills, _) => format!("{base}/account/billing/autopay/{}", mandate.id),
+        }
     }
 
     /// The name of `channel` for people: see [`channel_label`].
@@ -285,6 +378,7 @@ impl Engine {
         if let Some(trial) = sign.trial {
             if !trials::offered_with_mandate(product)
                 .any(|(plan, converts)| plan.id == trial && converts.id == sign.plan)
+                || !trials::may_try(&self.db, product, sign.user_id).await?
             {
                 return Ok(Err(SignError::NoTrial));
             }
@@ -362,6 +456,7 @@ impl Engine {
             channel: sign.channel,
             method: sign.method,
             trial: sign.trial,
+            pays: Pays::Plan,
         };
         let mandate = match mandates::create(&self.db, &new, now).await? {
             Ok(mandate) => mandate,
@@ -389,7 +484,12 @@ impl Engine {
         let first_wire = first.as_ref().map(|order| self.wire(order, sign.lang));
         let return_url = match &first {
             Some(order) => self.return_url(order),
-            None => self.mandate_return_url(&mandate),
+            None => {
+                let holder = organizations::of_holder(&self.db, sign.user_id)
+                    .await?
+                    .is_some();
+                self.mandate_return_url(&mandate, holder)
+            }
         };
         let started = plugin
             .mandate_create(
@@ -426,17 +526,7 @@ impl Engine {
                 }
                 CheckoutError::Unavailable
             }
-            Ok(Err(ChannelError::Refused(refusal))) => CheckoutError::Channel(refusal.message),
-            Ok(Err(ChannelError::Unsupported)) => CheckoutError::NoMethod,
-            Ok(Err(ChannelError::Failed(message))) => {
-                tracing::warn!(
-                    channel = sign.channel,
-                    mandate = mandate.id,
-                    message,
-                    "a payment channel failed to start signing a mandate"
-                );
-                CheckoutError::Unavailable
-            }
+            Ok(Err(err)) => sign_failure(sign.channel, mandate.id, err),
             Err(err) => {
                 tracing::warn!(channel = sign.channel, mandate = mandate.id, error = %err, "a payment channel failed to start signing a mandate");
                 CheckoutError::Unavailable
@@ -456,6 +546,107 @@ impl Engine {
         if let Some(order) = first {
             orders::close(&self.db, order.id, now).await?;
         }
+        Ok(Err(SignError::Checkout(failure)))
+    }
+
+    /// Starts automatic payment of the bills of a postpaid account (D42): a mandate of bills,
+    /// whose price is the cap, signed through a channel that charges a different amount each
+    /// time ([`Self::bill_channels`]). Nothing is paid while signing; each bill issued after
+    /// the channel reports it signed is charged through it, if it is not above the cap.
+    pub async fn sign_bills(
+        &self,
+        sign: &SignBills<'_>,
+    ) -> Result<Result<Signing, SignError>, Error> {
+        let refused = |refusal| Ok(Err(SignError::Checkout(CheckoutError::Refused(refusal))));
+        let Some(product) = self.products.metered() else {
+            return refused(quotes::Refusal::NotOnSale);
+        };
+        let Some(sale) = &product.sale else {
+            return refused(quotes::Refusal::NotOnSale);
+        };
+        let Some(account) = credits::get(&self.db, sign.user_id)
+            .await?
+            .filter(|account| account.postpaid)
+        else {
+            return Ok(Err(SignError::NotPostpaid));
+        };
+        let cap = match (sign.cap, account.cap) {
+            (Some(cap), Some(limit)) if cap > 0 && cap <= limit => cap,
+            (Some(cap), None) if cap > 0 => cap,
+            (None, Some(limit)) if limit > 0 => limit,
+            _ => return Ok(Err(SignError::Cap)),
+        };
+        let offered = self.bill_channels(sale, &account.currency).await;
+        let Some(plugin) = offered
+            .iter()
+            .any(|channel| channel == sign.channel)
+            .then(|| self.plugins.payment(sign.channel))
+            .flatten()
+        else {
+            return Ok(Err(SignError::Checkout(CheckoutError::NoMethod)));
+        };
+        let now = db::unix_now();
+        let new = NewMandate {
+            user_id: sign.user_id,
+            product: &product.slug,
+            pays: Pays::Bills,
+            plan: mandates::BILLS_PLAN,
+            currency: &account.currency,
+            price: cap,
+            channel: sign.channel,
+            method: None,
+            trial: None,
+        };
+        let mandate = match mandates::create(&self.db, &new, now).await? {
+            Ok(mandate) => mandate,
+            Err(mandates::Refusal::Renewing) => return Ok(Err(SignError::Renewing)),
+            Err(mandates::Refusal::Price) => return Ok(Err(SignError::Cap)),
+        };
+        let payer = Payer {
+            client: sign.client,
+            ip: sign.ip.to_string(),
+            openid: sign.openid.map(str::to_owned),
+            language: language(sign.lang).to_owned(),
+        };
+        let holder = organizations::of_holder(&self.db, sign.user_id)
+            .await?
+            .is_some();
+        let started = plugin
+            .mandate_create(
+                &self.wire_mandate(&mandate, sign.lang),
+                None,
+                &self.mandate_return_url(&mandate, holder),
+                &payer,
+            )
+            .await;
+        let failure = match started {
+            Ok(Ok(action)) if payments::usable(&action) => {
+                let mandate = mandates::get(&self.db, mandate.id)
+                    .await?
+                    .unwrap_or(mandate);
+                return Ok(Ok(Signing {
+                    mandate,
+                    order: None,
+                    action,
+                }));
+            }
+            Ok(Ok(_)) => CheckoutError::Unavailable,
+            Ok(Err(err)) => sign_failure(sign.channel, mandate.id, err),
+            Err(err) => {
+                tracing::warn!(channel = sign.channel, mandate = mandate.id, error = %err, "a payment channel failed to start signing a mandate");
+                CheckoutError::Unavailable
+            }
+        };
+        mandates::end(
+            &self.db,
+            &self.products,
+            mandate.id,
+            EndReason::Unsigned,
+            Actor::Server,
+            None,
+            db::unix_now(),
+        )
+        .await?;
         Ok(Err(SignError::Checkout(failure)))
     }
 
@@ -760,7 +951,10 @@ impl Engine {
         if !mandates::renewed(&self.db, mandate_id, order.id, now).await? {
             return Ok(());
         }
-        if let Some(mandate) = mandates::get(&self.db, mandate_id).await? {
+        if let Some(mandate) = mandates::get(&self.db, mandate_id)
+            .await?
+            .filter(|mandate| mandate.pays == Pays::Plan)
+        {
             let until = mandates::paid_until(
                 &self.db,
                 &self.products,
@@ -801,6 +995,20 @@ impl Engine {
             return;
         };
         let now = db::unix_now();
+        if mandate.pays == Pays::Bills {
+            // The mini program's messages are about plans; its billing page shows this.
+            if let Some((mailer, to, autopay)) = self.autopay_mail(mandate).await {
+                let message = autopay.autopay().ended(bill_end_words(reason));
+                if wait {
+                    if let Err(err) = mailer.send(&to, &message.subject, &message.text).await {
+                        tracing::warn!(error = %err, "cannot send the mail of an automatic payment's end");
+                    }
+                } else {
+                    mail::send_later(&mailer, to, message, "an automatic payment's end");
+                }
+            }
+            return;
+        }
         if let Some((mailer, to, parts)) = self.renewal_mail(mandate, now).await {
             let message = parts.renewal().ended(end_words(reason));
             if wait {
@@ -851,7 +1059,12 @@ impl Engine {
         if let (Some(body), serde_json::Value::Object(values)) = (body.as_object_mut(), values) {
             body.extend(values);
         }
-        match wechat::queue(&self.db, mandate.user_id, message, &body, now).await {
+        // An organization's messages go to its payer.
+        let to = match organizations::of_holder(&self.db, mandate.user_id).await {
+            Ok(Some(organization)) => organization.payer_id,
+            _ => mandate.user_id,
+        };
+        match wechat::queue(&self.db, to, message, &body, now).await {
             Ok(0) => {}
             Ok(_) => tracing::debug!(
                 mandate = mandate.id,
@@ -875,8 +1088,9 @@ impl Engine {
         now: i64,
     ) -> Option<(Arc<dyn Mailer>, String, MailParts)> {
         let mailer = self.mailer.clone()?;
-        let to = email::address(&self.db, mandate.user_id).await.ok()??;
-        let user = users::by_id(&self.db, mandate.user_id).await.ok()??;
+        // An organization's mails go to its payer.
+        let (username, to) = users::addressee(&self.db, mandate.user_id).await.ok()??;
+        let to = to?;
         let product = self.products.find(&mandate.product)?.clone();
         let paid_until = mandates::paid_until(
             &self.db,
@@ -892,11 +1106,70 @@ impl Engine {
             to,
             MailParts {
                 base_url: Arc::clone(&self.base_url),
-                username: user.username.as_str().to_owned(),
+                username,
                 product,
                 paid_until,
             },
         ))
+    }
+
+    /// The mailer, the address and the shared parts of the mails about the automatic payment
+    /// of bills of `mandate`'s account (its payer's, for an organization), if a mailer is set
+    /// and the account has an address.
+    async fn autopay_mail(
+        &self,
+        mandate: &Mandate,
+    ) -> Option<(Arc<dyn Mailer>, String, AutopayParts)> {
+        let mailer = self.mailer.clone()?;
+        let (username, to) = users::addressee(&self.db, mandate.user_id).await.ok()??;
+        let to = to?;
+        let holder = organizations::of_holder(&self.db, mandate.user_id)
+            .await
+            .ok()?
+            .is_some();
+        let utc_offset = self
+            .products
+            .find(&mandate.product)
+            .and_then(|product| product.sale.as_ref())
+            .map_or(0, |sale| sale.utc_offset);
+        Some((
+            mailer,
+            to,
+            AutopayParts {
+                base_url: Arc::clone(&self.base_url),
+                username,
+                holder,
+                channel: (
+                    self.channel_label(&mandate.channel, Lang::Zh).await,
+                    self.channel_label(&mandate.channel, Lang::En).await,
+                ),
+                utc_offset,
+            },
+        ))
+    }
+}
+
+/// What the mails about the automatic payment of bills share, owned.
+struct AutopayParts {
+    base_url: Arc<url::Url>,
+    username: String,
+    /// They are an organization's.
+    holder: bool,
+    /// The channel's name in Chinese and English.
+    channel: (String, String),
+    utc_offset: i64,
+}
+
+impl AutopayParts {
+    fn autopay(&self) -> mail::Autopay<'_> {
+        mail::Autopay {
+            base_url: &self.base_url,
+            username: &self.username,
+            organization: self.holder,
+            channel_zh: &self.channel.0,
+            channel_en: &self.channel.1,
+            utc_offset: self.utc_offset,
+        }
     }
 }
 
@@ -1030,7 +1303,10 @@ impl Renewer {
             }
         }
         let Some(order_id) = mandate.renewal_order_id else {
-            return self.next_period(mandate, now).await;
+            return match mandate.pays {
+                Pays::Plan => self.next_period(mandate, now).await,
+                Pays::Bills => self.next_bill(mandate, now).await,
+            };
         };
         let Some(order) = orders::get(db, order_id).await? else {
             return self.failed(mandate, "the order went away", now).await;
@@ -1107,6 +1383,20 @@ impl Renewer {
         }
     }
 
+    /// The next bill that active mandate of bills `mandate` collects (D42), if one waits: its
+    /// order is placed, and noticed and charged as a renewal's. Without one it is looked at
+    /// again when a bill is issued ([`mandates::collect_bill`]), or after [`BILL_IDLE_SECS`].
+    async fn next_bill(&self, mandate: &Mandate, now: i64) -> Result<(), Error> {
+        let engine = &self.engine;
+        match mandates::place_bill(&engine.db, &engine.products, mandate.id, now).await? {
+            PlacedBill::Order(order) => self.give_notice(mandate, &order, now).await,
+            PlacedBill::Nothing => {
+                mandates::schedule(&engine.db, mandate.id, now + BILL_IDLE_SECS, now).await
+            }
+            PlacedBill::NotActive => Ok(()),
+        }
+    }
+
     /// Tells the buyer of the charge of renewal `order` through the channel, where it needs
     /// that (WeChat Pay's 预扣费通知), then waits until the charge is due: from
     /// [`mandates::CHARGE_LEAD_SECS`] before the end of the time paid, and not before the channel
@@ -1122,14 +1412,16 @@ impl Renewer {
         let Some(plugin) = engine.plugins.payment(&mandate.channel) else {
             return mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await;
         };
-        let paid_until =
-            mandates::paid_until(db, &engine.products, mandate.user_id, &mandate.product, now)
-                .await?;
-        let charge_at = |earliest: Option<i64>| {
-            (paid_until - mandates::CHARGE_LEAD_SECS)
-                .max(earliest.unwrap_or(now))
-                .max(now)
+        // A bill is charged as soon as the channel allows; a period from the lead time.
+        let due_at = match mandate.pays {
+            Pays::Plan => {
+                mandates::paid_until(db, &engine.products, mandate.user_id, &mandate.product, now)
+                    .await?
+                    - mandates::CHARGE_LEAD_SECS
+            }
+            Pays::Bills => now,
         };
+        let charge_at = |earliest: Option<i64>| due_at.max(earliest.unwrap_or(now)).max(now);
         let wire = engine.wire_with(order, Lang::Zh, mandate.channel_ref.clone());
         match plugin
             .mandate_notice(&engine.wire_mandate(mandate, Lang::Zh), &wire)
@@ -1250,6 +1542,9 @@ impl Renewer {
 
     /// A failed charge of `mandate`: tried again with backoff, or the mandate ends.
     async fn failed(&self, mandate: &Mandate, reason: &str, now: i64) -> Result<(), Error> {
+        if mandate.pays == Pays::Bills {
+            return self.bill_failed(mandate, reason, now).await;
+        }
         let engine = &self.engine;
         let wait = mandates::RETRY_SECS.saturating_mul(1 << mandate.failures.clamp(0, 6));
         let failures = mandates::failed(&engine.db, mandate.id, reason, now + wait, now).await?;
@@ -1280,6 +1575,51 @@ impl Renewer {
                 now,
             )
             .await;
+        Ok(())
+    }
+
+    /// A failed charge of a bill by mandate of bills `mandate`: the bill is left to its page
+    /// and the overdue rules, its account is told, and after [`mandates::MAX_BILL_FAILURES`]
+    /// bills in a row the mandate ends. The next bill it collects is looked at now.
+    async fn bill_failed(&self, mandate: &Mandate, reason: &str, now: i64) -> Result<(), Error> {
+        let engine = &self.engine;
+        let db = &engine.db;
+        let charging = mandates::get(db, mandate.id)
+            .await?
+            .and_then(|mandate| mandate.renewal_order_id);
+        let bill = match charging {
+            Some(order) => match orders::get(db, order).await? {
+                Some(order) => bills::by_number(db, &order.plan).await?,
+                None => None,
+            },
+            None => None,
+        };
+        let failures = mandates::failed(db, mandate.id, reason, now, now).await?;
+        tracing::info!(
+            mandate = mandate.id,
+            bill = bill.as_ref().map(|bill| bill.number.as_str()),
+            failures,
+            reason,
+            "a bill's charge failed"
+        );
+        if let Some(bill) = bill.filter(|bill| bill.state.unpaid())
+            && let Some((mailer, to, autopay)) = engine.autopay_mail(mandate).await
+        {
+            let message = autopay.autopay().collection_failed(
+                &bill.number,
+                &money(bill.amount, &bill.currency),
+                reason,
+                bill.due_at.unwrap_or(bill.period_end),
+            );
+            mail::send_later(&mailer, to, message, "a failed charge of a bill");
+        }
+        if failures >= mandates::MAX_BILL_FAILURES
+            && let Some(ended) = engine
+                .cancel_mandate(mandate, EndReason::ChargeFailed, Actor::Server, None)
+                .await?
+        {
+            engine.tell_ended(&ended).await;
+        }
         Ok(())
     }
 

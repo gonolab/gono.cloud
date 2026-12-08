@@ -663,7 +663,8 @@ pub fn credits_notice(
 }
 
 /// A notice of `bill` of `username` ([`gono_server_core::bills`]): issued, due soon or
-/// overdue; its amount as people read it, times in `utc_offset`.
+/// overdue; its amount as people read it, times in `utc_offset`. It ends with `note` in each
+/// language, if it gives one: how the bill is collected through automatic payment (D42).
 pub fn bill_notice(
     base_url: &Url,
     username: &str,
@@ -671,6 +672,7 @@ pub fn bill_notice(
     notice: gono_server_core::bills::Notice,
     amount: &str,
     utc_offset: i64,
+    note: impl Fn(Lang) -> Option<String>,
 ) -> Composed {
     use gono_server_core::bills::Notice;
 
@@ -680,7 +682,7 @@ pub fn bill_notice(
         let t = lang.t();
         let zoned = |at: i64| crate::files::view::zoned(lang, at, utc_offset);
         let due = zoned(bill.due_at.unwrap_or(bill.period_end));
-        match notice {
+        let (subject, text) = match notice {
             Notice::Issued => (
                 fill(t.mail_bill_issued_subject, &[&bill.number, amount]),
                 fill(
@@ -710,8 +712,92 @@ pub fn bill_notice(
                     &[username, &origin, &bill.number, amount, &due, &link],
                 ),
             ),
+        };
+        match note(lang) {
+            Some(note) => (subject, format!("{text}\n{note}\n")),
+            None => (subject, text),
         }
     })
+}
+
+/// The mails about the automatic payment of the bills of `username`'s account, or of the
+/// organization it pays for (D42).
+pub struct Autopay<'a> {
+    pub base_url: &'a Url,
+    pub username: &'a str,
+    /// The bills are an organization's: the links go to the organization tab.
+    pub organization: bool,
+    /// The channel's name in Chinese and in English.
+    pub channel_zh: &'a str,
+    pub channel_en: &'a str,
+    pub utc_offset: i64,
+}
+
+impl Autopay<'_> {
+    fn link(&self) -> String {
+        let base = self.base_url.as_str().trim_end_matches('/');
+        if self.organization {
+            format!("{base}/account/organization")
+        } else {
+            format!("{base}/account/billing")
+        }
+    }
+
+    fn channel(&self, lang: Lang) -> &str {
+        match lang {
+            Lang::Zh => self.channel_zh,
+            Lang::En => self.channel_en,
+        }
+    }
+
+    /// The notice that charging bill `number` of `amount` failed, for `reason` (the
+    /// channel's): it is not charged again and is to be paid on its page before `due`.
+    pub fn collection_failed(
+        &self,
+        number: &str,
+        amount: &str,
+        reason: &str,
+        due: i64,
+    ) -> Composed {
+        let origin = origin(self.base_url);
+        let link = self.link();
+        bilingual(|lang| {
+            let t = lang.t();
+            let due = crate::files::view::zoned(lang, due, self.utc_offset);
+            (
+                fill(t.mail_autopay_failed_subject, &[number]),
+                fill(
+                    t.mail_autopay_failed_text,
+                    &[
+                        self.username,
+                        &origin,
+                        number,
+                        amount,
+                        self.channel(lang),
+                        reason,
+                        &due,
+                        &link,
+                    ],
+                ),
+            )
+        })
+    }
+
+    /// The notice that automatic payment ended, for the reason `why` says in each language.
+    pub fn ended(&self, why: fn(&crate::i18n::Text) -> &'static str) -> Composed {
+        let origin = origin(self.base_url);
+        let link = self.link();
+        bilingual(|lang| {
+            let t = lang.t();
+            (
+                t.mail_autopay_ended_subject.to_owned(),
+                fill(
+                    t.mail_autopay_ended_text,
+                    &[self.username, &origin, self.channel(lang), why(t), &link],
+                ),
+            )
+        })
+    }
 }
 
 /// Sends `message` to `to` on a task of its own, so that the request does not wait for the mail

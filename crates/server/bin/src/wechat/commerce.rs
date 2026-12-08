@@ -120,6 +120,7 @@ pub fn ending_json(ending: &Ending) -> Value {
         Ending::AutoRenewal { product, channel } => {
             json!({ "product": product, "channel": channel })
         }
+        Ending::AutomaticBills { channel } => json!({ "channel": channel }),
         Ending::Credits { balance, currency } => {
             json!({ "amount": balance, "currency": currency })
         }
@@ -235,8 +236,9 @@ pub async fn prices(
         let seat = quotes::quote(&state.db, &state.products, user_id, &seat, now)
             .await?
             .ok();
-        // Organizations get no trial.
-        let tried = query.organization || trials::used(&state.db, buyer_id, &slug).await?.is_some();
+        // An organization tries once per product, on products sold to organizations (D43).
+        let tried = !trials::may_try(&state.db, on_sale.product, buyer_id).await?
+            || trials::used(&state.db, buyer_id, &slug).await?.is_some();
         let trial = match tried {
             true => None,
             false => trials::offered(on_sale.product).next().map(
@@ -365,11 +367,16 @@ async fn plan_quote_json(
 #[derive(Deserialize)]
 struct TrialRequest {
     plan: String,
+    /// For the organization the account pays for ([`buyer`]).
+    #[serde(default)]
+    organization: bool,
 }
 
-/// `POST /gono/v1/wechat/products/<product>/trial` `{plan}`: starts the product's free trial
-/// for the session's account: `200` with the product's summary afterwards, `409 trial_used`
-/// once the account had one, `404 no_trial` for a plan that is not a trial on offer.
+/// `POST /gono/v1/wechat/products/<product>/trial` `{plan, organization}`: starts the
+/// product's free trial for the session's account, or with `"organization": true` for the
+/// organization it pays for (once per organization and product, D43): `200` with the product's
+/// summary afterwards, `409 trial_used` once the account had one, `404 no_trial` for a plan
+/// that is not a trial on offer.
 pub async fn start_trial(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -394,11 +401,15 @@ pub async fn start_trial(
         Ok(product) => product,
         Err(response) => return *response,
     };
+    let buyer_id = match buyer(&state, account.user_id, request.organization).await {
+        Ok(buyer_id) => buyer_id,
+        Err(response) => return *response,
+    };
     let now = db::unix_now();
     match trials::start(
         &state.db,
         &state.products,
-        account.user_id,
+        buyer_id,
         product,
         &request.plan,
         Actor::MiniProgram,
@@ -423,9 +434,7 @@ pub async fn start_trial(
         Ok(Err(trials::Refusal::NoTrial)) => return error(StatusCode::NOT_FOUND, "no_trial"),
         Err(err) => return database(&err, "start a trial"),
     }
-    match entitlements::product_view(&state.db, &state.products, account.user_id, product, now)
-        .await
-    {
+    match entitlements::product_view(&state.db, &state.products, buyer_id, product, now).await {
         Ok(view) => json(
             StatusCode::OK,
             &product_summary(&state, product, &view, now),
@@ -660,7 +669,11 @@ pub async fn create_order(
 /// organization it pays for (organizations buy one-time plans, upgrades and add-on seats of
 /// the products sold to them: [`quotes::Refusal::Organization`] otherwise). `403 not_payer`
 /// for an account that pays for no organization.
-async fn buyer(state: &AppState, user_id: i64, organization: bool) -> Result<i64, Box<Response>> {
+pub(super) async fn buyer(
+    state: &AppState,
+    user_id: i64,
+    organization: bool,
+) -> Result<i64, Box<Response>> {
     if !organization {
         return Ok(user_id);
     }

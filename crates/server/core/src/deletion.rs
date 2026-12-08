@@ -80,6 +80,12 @@ pub enum Ending {
         /// The payment channel.
         channel: String,
     },
+    /// The automatic payment of its postpaid bills (a mandate of bills, D42): cancelled, at its
+    /// channel too.
+    AutomaticBills {
+        /// The payment channel.
+        channel: String,
+    },
     /// Prepaid credits left: forfeited (D19), not refunded.
     Credits {
         /// How much, in minor units.
@@ -111,6 +117,7 @@ impl Ending {
             Self::KeptPrices { .. } => "kept_prices",
             Self::UnredeemedCodes { .. } => "unredeemed_codes",
             Self::AutoRenewal { .. } => "auto_renewal",
+            Self::AutomaticBills { .. } => "automatic_bills",
             Self::Credits { .. } => "credits",
             Self::UnbilledUsage { .. } => "unbilled_usage",
             Self::Records { .. } => "records",
@@ -167,9 +174,14 @@ pub async fn review(
             .await?
             .into_iter()
             .filter(|mandate| matches!(mandate.state, State::Active | State::AwaitingConsent))
-            .map(|mandate| Ending::AutoRenewal {
-                product: mandate.product,
-                channel: mandate.channel,
+            .map(|mandate| match mandate.pays {
+                crate::mandates::Pays::Plan => Ending::AutoRenewal {
+                    product: mandate.product,
+                    channel: mandate.channel,
+                },
+                crate::mandates::Pays::Bills => Ending::AutomaticBills {
+                    channel: mandate.channel,
+                },
             }),
     );
     if let Some((balance, currency)) = credits::forfeitable(pool, user_id).await? {

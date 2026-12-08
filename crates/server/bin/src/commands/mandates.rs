@@ -3,6 +3,7 @@
 //! [`EndReason::Admin`], is cancelled at its payment channel, whose plugin this command loads
 //! (a running server asks the channel again if it fails), is audited as `mandate.cancelled` by
 //! the command line, and the account is told by mail (`[smtp]`) and in the mini program.
+//! Mandates of bills (D42) are listed as `<metered product> bills`, with their cap for a price.
 
 use std::{path::Path, sync::Arc};
 
@@ -11,7 +12,7 @@ use gono_server_core::{
     Config,
     audit::Actor,
     db,
-    mandates::{self, EndReason, Mandate, State},
+    mandates::{self, EndReason, Mandate, Pays, State},
     orders, users,
 };
 
@@ -88,6 +89,13 @@ pub async fn run(config_path: &Path, command: MandatesCommand) -> anyhow::Result
                     mandate.id, mandate.number, mandate.product, mandate.plan
                 );
                 println!("Account:   {}", account_name(&pool, mandate.user_id).await?);
+                println!(
+                    "Pays:      {}",
+                    match mandate.pays {
+                        Pays::Plan => "the plan's periods",
+                        Pays::Bills => "the postpaid bills, up to the price (its cap) each",
+                    }
+                );
                 println!("State:     {}", mandate.state.as_str());
                 println!(
                     "Channel:   {}{}",
@@ -105,6 +113,16 @@ pub async fn run(config_path: &Path, command: MandatesCommand) -> anyhow::Result
                 match mandate.state {
                     State::Pending => {
                         println!("Sign by:   {}", format_time(mandate.expires_at));
+                    }
+                    State::Active | State::AwaitingConsent if mandate.pays == Pays::Bills => {
+                        println!(
+                            "Signed:    {}",
+                            format_optional_time(mandate.signed_at, "-")
+                        );
+                        println!("Next step: {}", format_optional_time(mandate.next_at, "-"));
+                        if mandate.failures > 0 {
+                            println!("Failures:  {} bills in a row", mandate.failures);
+                        }
                     }
                     State::Active | State::AwaitingConsent => {
                         println!(

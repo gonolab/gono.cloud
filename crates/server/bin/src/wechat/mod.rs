@@ -18,6 +18,7 @@
 //! | `GET /gono/v1/wechat/orders`, `GET /gono/v1/wechat/orders/<id>` | The account's orders ([`commerce`]). |
 //! | `GET /gono/v1/wechat/account/deletion` | What deleting the account would end, and what stops it ([`commerce`]). |
 //! | `GET /gono/v1/wechat/billing`, `GET /gono/v1/wechat/bills/<number>`, `POST .../pay` | Credits, usage, bills and the ledger of metered usage, and paying a bill ([`billing`]). |
+//! | `GET`/`POST /gono/v1/wechat/billing/autopay`, `POST .../check`, `POST .../cancel` | Automatic payment of postpaid bills ([`autopay`]). |
 //! | `GET /gono/v1/wechat/organization`, `POST .../join`, `.../leave`, `.../invitations`, `.../seats`, ... | The account's organization and seats; joining and leaving; the payer's members, invitations, seats, bills and orders ([`organization`]). |
 //! | `POST /gono/v1/wechat/codes/redeem` | Redeems an activation code for the session's account, with the session alone ([`crate::codes`]). |
 //! | `POST /gono/v1/wechat/unbind` | Unbinds the WeChat from the account (every session of it ends), with a fresh code; never its last way in. |
@@ -88,6 +89,7 @@
 
 pub mod api;
 pub mod app_login;
+pub mod autopay;
 pub mod billing;
 pub mod commerce;
 pub mod messages;
@@ -702,6 +704,18 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
             .route(
                 &format!("{API_PATH}/billing"),
                 get(billing::page).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/billing/autopay"),
+                get(autopay::show).post(autopay::sign).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/billing/autopay/check"),
+                post(autopay::check).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/billing/autopay/cancel"),
+                post(autopay::cancel).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/bills/{{number}}"),

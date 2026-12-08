@@ -3,6 +3,8 @@
 //! auto-renewal first (`trial_mandate = true`, D36) starts when the buyer signed a mandate for
 //! the plan it converts to (`converts_to`, [`crate::mandates`]): its grant's reference is the
 //! mandate's number, its end is the mandate's first charge, and cancelling the mandate ends it.
+//! An organization tries a product sold to organizations once, like an account (D43): its
+//! holder account has the trial, which the payer starts.
 //! The reminder mailed before a subscription ends tells of a trial's end too
 //! ([`crate::sales::due_reminders`]). The product's plugin is asked whether the account may have
 //! it (`may-buy`, free and without a channel) and may adjust its grant.
@@ -88,6 +90,9 @@ pub async fn start(
     let Some(plan) = offered(config).find(|candidate| candidate.id == plan) else {
         return Ok(Err(Refusal::NoTrial));
     };
+    if !may_try(pool, config, user_id).await? {
+        return Ok(Err(Refusal::NoTrial));
+    }
     let purchase = Purchase {
         user_id,
         plan: plan.id.clone(),
@@ -103,6 +108,17 @@ pub async fn start(
         pool, products, user_id, config, plan, "", actor, client_ip, now,
     )
     .await
+}
+
+/// Whether account `user_id` may try `product`: any account, and an organization's holder
+/// ([`crate::organizations`], D43) for a product sold to organizations, once per organization
+/// and product like an account.
+pub async fn may_try(pool: &Pool, product: &Product, user_id: i64) -> Result<bool> {
+    if product.organizations {
+        return Ok(true);
+    }
+    let mut conn = pool.acquire().await?;
+    Ok(!crate::organizations::is_holder_in(&mut conn, user_id).await?)
 }
 
 /// Starts the trial `plan` of `product` that signing mandate `number` asked for, as
