@@ -14,10 +14,13 @@ turns it on is in [deployment.md](deployment.md#wechat), what the reverse proxy 
   confirms with the web login password, and the page shows a QR code that the user scans with
   WeChat on the phone. It opens the mini program, which signs in and binds. Unbinding is done on
   the same page, in the mini program, in the admin UI, or with `gono-cloud user unlink`.
-- A mini program session reads the account's name, its services and its devices, and changes
-  its display name; with a fresh sign-in code of the account's WeChat it stops remote access for
-  a device, revokes it, or unbinds the WeChat. Nothing else: no files, no WebDAV, no S3, no page
-  of the server.
+- A mini program session reads the account's name, its services, its devices, its products,
+  orders and bills, and changes its display name. It buys plans, upgrades, seats and codes,
+  starts trials, manages auto-renewal, redeems codes, pays bills, sends store receipts, joins or
+  leaves an organization (and, as its payer, manages its members and seats), and asks for the
+  account's deletion; with a fresh sign-in code of the account's WeChat it stops remote access
+  for a device, revokes it, or unbinds the WeChat. It never reaches files, WebDAV, S3 or the
+  pages of the server.
 - With `[wechat.templates]` the server sends the bound WeChat subscription messages: a device
   added to the account, devices revoked, services turned on. The mini program asks the user to
   accept them and reports what was accepted
@@ -1270,14 +1273,16 @@ server (its 45011), `session` answers `rate_limited` with `Retry-After: 60`.
 - A WeChat has at most 5 sessions; a sixth ends the oldest.
 - A session is bound to the AppID: if the operator changes `wechat.app_id`, the sessions and
   bindings of the old AppID no longer count.
-- A session reads `account`, `devices` and `subscriptions`, changes the display name, reports
-  subscriptions, and with a fresh code acts on the account's devices and unbinds its WeChat;
-  nothing else. It is not an app password: WebDAV, the Nextcloud endpoints, S3 and the pages
-  answer it as if it were absent.
+- A session calls the endpoints above: it reads the account, its devices, products, orders,
+  bills and organization, buys, pays and redeems, reports subscriptions, sends store receipts,
+  and with a fresh code acts on the account's devices and unbinds its WeChat. It is not an app
+  password: WebDAV, the Nextcloud endpoints, S3 and the pages answer it as if it were absent.
 
 The server keeps the openid WeChat reports and the unionid when WeChat reports one. It never
-stores the `session_key` of `jscode2session` and never sends it to the mini program: nothing
-here decrypts data of the mini program.
+sends the `session_key` of `jscode2session` to the mini program, and stores it only while a
+store channel with `wechat = true` is configured, sealed, for that channel's plugin
+([Store receipts](#store-receipts)); otherwise nothing here keeps or decrypts data of the mini
+program.
 
 **Phone apps of the same Open Platform account.** With `[[wechat.mobile_apps]]`, the products'
 phone apps sign in with WeChat's own login while they register as devices

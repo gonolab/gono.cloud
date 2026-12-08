@@ -406,7 +406,7 @@ key_file = "two-factor.key"
 [wechat]
 # The WeChat mini program whose users bind their WeChat to their accounts on the account page
 # (Overview, "Ways to sign in": a QR code to scan with WeChat) and then sign in to the mini program with
-# it. A mini program session reads the account's name and services, never its files. Off by
+# it. A mini program session reads the account, buys and pays for it, never its files. Off by
 # default: then the account page says that the server does not offer it. See "WeChat" in
 # docs/deployment.md and docs/wechat-miniprogram.md.
 # enabled = true
