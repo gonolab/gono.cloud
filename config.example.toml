@@ -214,6 +214,14 @@ allowed_endpoints = []
 # site_name = "Example App"       # the masthead and tab titles of its pages. Default: the server's
 # class = "licence-only"          # "remote" (default) or "licence-only": licences, no remote access
 # seats = 5                       # devices that may hold a licence at once, 1 to 50. Default: 5
+# The product's plugin (docs/plugins.md): a component file, pinned by its SHA-256
+# (`gono-cloud plugin check <file>` prints it). templates/subscription-licence is one to copy.
+# plugin = "plugins/example-app.wasm"
+# plugin_sha256 = "..."
+# allow_grant = false             # may it grant, set seats and revoke? Default: false
+# http_hosts = ["hooks.example.com"]
+# settings = { webhook_url = "https://hooks.example.com/gono" }   # JSON for it; no secrets
+# keys = { webhook = "keys/example-app/webhook.key" }             # files it names, 0600
 #
 # [products.example-app.tiers.pro]
 # What an entitlement unlocks. A product without tiers has one, "default".

@@ -586,6 +586,7 @@ the plan the code granted in the server's configuration:
 | `404` | `{"error": "code_invalid"}` | No such code, not a code at all, or its batch is disabled: 激活码无效，请检查输入 |
 | `409` | `{"error": "code_used", "by_this_account": false}` | Redeemed before by another account: 激活码已被使用 |
 | `409` | `{"error": "code_used", "by_this_account": true}` | This account redeemed it already (a repeated request whose answer got lost): the plan is in `entitlement` already; read `account` or `products/<product>` again |
+| `403` | `{"error": "code_refused", "reason", "message"}` | The product's plugin refused the code ([plugins.md](plugins.md)): show `message` as it is |
 | `429` | `{"error": "rate_limited"}` with `Retry-After` | Too many failed codes: 尝试次数过多，请稍后再试 |
 
 Failed codes (unknown, malformed, of a disabled batch, or used by another account) count
@@ -652,7 +653,9 @@ seats), `bad_quantity`, or one of the coupon codes above. `400 bad_kind` for ano
 **`POST /gono/v1/wechat/products/<product>/trial`** `{"plan"}`: starts the free trial, once per
 account and product. `200` with the product as `products/<product>` shows it afterwards
 (`entitlement.trial` is `true`); `409 trial_used` once the account had it; `404 no_trial` for a
-plan that is not a trial on offer. The session alone is enough, as for `codes/redeem`.
+plan that is not a trial on offer; `403 {"error": "refused", "reason", "message"}` when the
+product's plugin refuses it (show `message` as it is). The session alone is enough, as for
+`codes/redeem`.
 
 **`GET /gono/v1/wechat/orders`**: `{"orders": [...]}`, the account's orders, newest first:
 
@@ -875,6 +878,7 @@ are limited like `bind`.
 | `code_invalid` | 400 | WeChat refused the code: invalid, expired or used. |
 | `code_invalid` | 404 | `codes/redeem`: no such activation code, or its batch is disabled. |
 | `code_used` | 409 | `codes/redeem`: the activation code was redeemed before (`by_this_account`). |
+| `code_refused` | 403 | `codes/redeem`: the product's plugin refused the code (`reason`, `message`). |
 | `not_signed_in` | 401 | No session, or one that does not exist (any more). |
 | `session_expired` | 401 | The session was not used for 30 days; or, from `bind` and `bind/preview`, the signup token is gone. |
 | `risky_user` | 403 | WeChat refuses this user as risky (its 40226). |
@@ -894,6 +898,7 @@ are limited like `bind`.
 | `deletion_blocked` | 409 | `account/delete`: something refuses the deletion for now (`account/deletion` lists it). |
 | `trial_used` | 409 | `products/<product>/trial`: the account had its free trial of the product. |
 | `no_trial` | 404 | `products/<product>/trial`: the plan is not a free trial on offer. |
+| `refused` | 403 | `products/<product>/trial`: the product's plugin refused it (`reason`, `message`). |
 | `not_sold`, `nothing_to_upgrade`, `no_seats`, `bad_quantity`, `coupon_*` | 409 | `products/<product>/quote`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)). |
 | `bad_kind` | 400 | `products/<product>/quote`: `kind` is none of `plan`, `upgrade`, `seats`, `codes`. |
 | `signup_limited` | 429 | Too many accounts were made today, from this network or on the server. |
