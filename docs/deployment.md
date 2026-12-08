@@ -1815,7 +1815,7 @@ its `channels` charges.
   not before the channel allows. A paid charge extends the subscription like any order and
   the product's plugin hears `order.paid`. A failed charge is tried again 6 hours later, then
   twice as long each time, with a mail each time; after 4 failures auto-renewal ends with a
-  mail, and the time paid runs out. Mails need `[mail]` and an address on the account.
+  mail, and the time paid runs out. Mails need `[smtp]` and an address on the account.
 - **A higher price** (a changed list price, an offer that ended) is never charged without the
   account's consent: auto-renewal waits, mails the account, and shows the new price with
   "Accept the new price" on the purchase page and in the mini program. The reminder 5 days
