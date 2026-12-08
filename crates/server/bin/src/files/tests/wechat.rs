@@ -469,6 +469,9 @@ async fn a_qr_code_on_the_account_page_binds_the_mini_program() {
     assert_eq!(read["storage"]["read_only"], false);
     assert_eq!(read["storage"]["quota"], Value::Null);
     read.as_object_mut().unwrap().remove("storage");
+    // And the services entitlements grant: none.
+    assert_eq!(read["granted"], json!([]));
+    read.as_object_mut().unwrap().remove("granted");
     assert_eq!(read, account);
     let entries = audit::list(&f.state.db, Some(alice(&f).await.id), None, 10)
         .await
@@ -551,11 +554,12 @@ async fn the_account_says_what_the_server_offers_and_since_when_it_is_bound() {
         json!({ "files": false, "webdav": true, "s3": false, "direct": false, "relay": false })
     );
     assert_eq!(account["wechat"], json!({ "bound_at": 1_700_000_000 }));
-    // `account` answers the same, and the products and the storage.
+    // `account` answers the same, and the products, the storage and the granted services.
     let session = signed.json()["session"].as_str().unwrap().to_owned();
     let mut read = mini.account(&session).await.json();
     assert!(read.as_object_mut().unwrap().remove("products").is_some());
     assert!(read.as_object_mut().unwrap().remove("storage").is_some());
+    assert!(read.as_object_mut().unwrap().remove("granted").is_some());
     assert_eq!(read, account);
 }
 
@@ -2586,6 +2590,48 @@ async fn the_mini_program_stops_remote_access_for_a_device_with_a_fresh_code() {
             .error(),
         (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
     );
+}
+
+#[tokio::test]
+async fn the_mini_program_shows_what_entitlements_grant() {
+    use gono_server_core::entitlements::{self, NewGrant, Source};
+
+    let (mut f, api, _) = with_wechat(None).await;
+    f.state.products = Arc::new(super::grants::products());
+    let session = alice_session(&f, &Mini::new(&f), &api).await;
+    let alice_id = alice(&f).await.id;
+    connect_on(&mut f).await;
+    let mini = Mini::new(&f);
+    assert_eq!(mini.account(&session).await.json()["granted"], json!([]));
+
+    let now = db::unix_now();
+    for (product, plan) in [("plus", "month"), ("tool", "licence")] {
+        let (found, plan) = f.state.products.plan(product, plan).unwrap();
+        entitlements::grant(
+            &f.state.db,
+            &f.state.products,
+            alice_id,
+            &NewGrant::of(found, plan, Source::Admin, audit::Actor::Cli),
+            now,
+        )
+        .await
+        .unwrap();
+    }
+    let account = mini.account(&session).await.json();
+    let granted = account["granted"].as_array().unwrap();
+    assert_eq!(granted.len(), 2, "{granted:?}");
+    assert_eq!(granted[0]["service"], "files");
+    assert_eq!(granted[1]["service"], "webdav");
+    assert_eq!(granted[0]["product"], "plus");
+    assert_eq!(granted[0]["name"], "Plus");
+    assert!(granted[0]["ends_at"].as_i64().unwrap() > now);
+    let products = account["products"].as_array().unwrap();
+    let plus = products.iter().find(|p| p["product"] == "plus").unwrap();
+    assert_eq!(plus["entitlement"]["services"], json!(["files", "webdav"]));
+    let tool = products.iter().find(|p| p["product"] == "tool").unwrap();
+    assert_eq!(tool["entitlement"]["perpetual"], true);
+    assert!(tool["entitlement"]["updates_until"].as_i64().unwrap() > now);
+    assert_eq!(tool["entitlement"]["plan_name"], "永久许可");
 }
 
 #[tokio::test]

@@ -840,11 +840,13 @@ fn services_start_off_and_can_be_switched() {
         "s3",
     ]);
     assert_eq!(services_column(), "files,webdav,direct,relay");
+    // The switch, and what grants the service beside it: nothing here.
     let table = shown(&["user", "services", "admin"]);
+    assert!(table.starts_with("SERVICE  admin  GRANTED BY"), "{table}");
     assert!(
         table
             .lines()
-            .any(|line| line.starts_with("s3") && line.ends_with("off")),
+            .any(|line| { line.split_whitespace().collect::<Vec<_>>() == ["s3", "off", "-"] }),
         "{table}"
     );
 

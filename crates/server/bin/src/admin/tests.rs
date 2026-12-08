@@ -750,6 +750,79 @@ async fn admins_switch_the_services_of_accounts_and_their_own() {
 }
 
 #[tokio::test]
+async fn granted_services_show_beside_the_switches_and_stay_out_of_them() {
+    use gono_server_core::{
+        audit::Actor,
+        entitlements::{self, NewGrant, Source},
+        products::{Products, TESTING},
+        services::Services,
+    };
+    let mut f = fixture().await;
+    let products = Products::from_toml(&format!(
+        "{TESTING}\n[products.plus]\nname = \"Plus\"\nclass = \"licence-only\"\n\
+         services = [\"files\", \"webdav\"]\n[products.plus.plans.month]\nmonths = 1\n"
+    ))
+    .unwrap();
+    f.state.products = Arc::new(products);
+    let carol = add_user(&f.state.db, &f.layout, "carol", "carol password", false).await;
+    let name = Username::new("carol").unwrap();
+    users::set_services(&f.state.db, &name, Services::NONE)
+        .await
+        .unwrap();
+    let (product, plan) = f.state.products.plan("plus", "month").unwrap();
+    entitlements::grant(
+        &f.state.db,
+        &f.state.products,
+        carol,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let page = browser.get(&path("/users/carol")).await;
+    // The switch stays off; the grant shows beside it.
+    assert!(
+        page.body.contains(r#"name="files" value="on"><span>"#),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains(r#"<span class="badge ok">Through Plus until "#),
+        "{}",
+        page.body
+    );
+    // Saving the switches keeps what is granted out of them.
+    let saved = browser
+        .post(
+            &path("/users/carol/services"),
+            &[("csrf", &csrf), ("s3", "on")],
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        users::switches(&f.state.db, carol).await.unwrap(),
+        Some(Services {
+            s3: true,
+            ..Services::NONE
+        })
+    );
+    let effective = users::by_id(&f.state.db, carol).await.unwrap().unwrap();
+    assert_eq!(
+        effective.services,
+        Services {
+            files: true,
+            webdav: true,
+            s3: true,
+            ..Services::NONE
+        }
+    );
+}
+
+#[tokio::test]
 async fn the_masthead_of_the_admin_ui_follows_the_admins_own_services() {
     use gono_server_core::services::{Service, Services};
     let mut f = fixture().await;

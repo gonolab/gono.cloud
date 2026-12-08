@@ -284,6 +284,22 @@ mod tests {
     }
 
     #[test]
+    fn perpetual_licences_verify_and_cover_the_releases_of_their_update_period() {
+        let mut perpetual = licence();
+        perpetual.perpetual = true;
+        perpetual.updates_until = Some(ISSUED_AT + 100);
+        let token = sign(&SEED, &perpetual);
+        let verified = verifier()
+            .verify(&token, "example-app", &device(), ISSUED_AT)
+            .unwrap();
+        assert!(verified.perpetual);
+        assert!(verified.covers_release(ISSUED_AT + 99));
+        assert!(!verified.covers_release(ISSUED_AT + 100));
+        // A licence that is not perpetual covers every release while it is valid.
+        assert!(licence().covers_release(ISSUED_AT + 10_000_000));
+    }
+
+    #[test]
     fn public_keys_are_64_hex_digits() {
         assert_eq!(parse_public_key(PUBLIC_KEY), Some(public(&SEED)));
         assert_eq!(

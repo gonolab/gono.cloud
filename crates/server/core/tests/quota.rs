@@ -487,6 +487,32 @@ async fn lapsed_file_services_start_a_grace_period() {
 }
 
 #[tokio::test]
+async fn granted_file_services_close_with_their_plan() {
+    let f = fixture().await;
+    let alice = f.alice;
+    let quotas = quotas(&f.pool, None);
+    f.store
+        .record_write(alice, &p("a"), file_stat(10, 1), None)
+        .await
+        .unwrap();
+    // No switch of the admin: only the plan opens the file services.
+    let username = Username::new("alice").unwrap();
+    users::set_services(&f.pool, &username, Services::NONE)
+        .await
+        .unwrap();
+    grant(&f.pool, alice, "small-month", NOW).await;
+    assert!(users::get(&f.pool, &username).await.unwrap().services.files);
+    assert_eq!(quota::review(&quotas, NOW, 100).await.unwrap().started, 0);
+
+    // A review after the plan ended reads the grants as they are then, without the server's job.
+    let after = NOW + 40 * DAY_SECS;
+    let reviewed = quota::review(&quotas, after, 100).await.unwrap();
+    assert_eq!(reviewed.started, 1);
+    assert_eq!(reviewed.notices[0].grace.reason, Reason::Service);
+    assert!(!users::get(&f.pool, &username).await.unwrap().services.files);
+}
+
+#[tokio::test]
 async fn cleanups_take_uploads_then_the_oldest_files() {
     let f = fixture().await;
     let alice = f.alice;
