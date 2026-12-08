@@ -23,10 +23,15 @@ perpetual-licence/
   "Renew updates", charges `sale.renewal_prices` (the list price again when the plan has none),
   and adds `updates_months` from the end of the current update period, or from now once it ended.
   No launch offer or kept price applies to a renewal; coupons do.
-- **A higher tier** is a licence of its own: an account holding the Standard licence buys the Pro
-  licence at its price, and keeps both (the higher one counts). The engine does not upgrade
-  perpetual licences with a credit (`perpetual` refusal); a coupon, or a plugin's `adjust-grant`,
-  can give holders a better price.
+- **Upgrading to a higher tier.** An account holding the Standard licence sees the Pro licence as
+  an upgrade on the purchase page, for the difference of the two plans' list prices now (¥398 −
+  ¥198 = ¥200 here), never below 0; offers and coupons apply to the difference. The licence
+  moves to Pro at once, and the update period starts again with Pro's 12 months: what was left
+  of Standard's updates is not credited. A full refund of the upgrade gives the Standard licence
+  back with its old update period. Bought as a plan instead, the Pro licence costs its full
+  price, and Standard's update time waits behind Pro's.
+- **No credit across kinds.** A licence gives no credit toward a subscription, and a
+  subscription none toward a perpetual plan.
 - **A subscription of a higher tier** beside the licence runs on top of it and falls back to the
   licence when it ends.
 - **Refunds.** A full refund of the order that made the licence takes the licence back; refunding

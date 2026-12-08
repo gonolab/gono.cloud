@@ -264,11 +264,22 @@ compatible within a major version: released clients keep working with newer serv
   entitlement never lapses; its tokens carry `perpetual` and `updates_until` and expire with the
   token lifetime only, and the client's verifier has `Licence::covers_release`. Buying the plan
   again renews the updates at `[products.<slug>.sale.renewal_prices]` (shown as "Renew
-  updates"), auto-renewal too; the update reminder mail says the updates end. A perpetual plan is
-  no upgrade (the quote's refusal `perpetual`); a full refund of the order that made the licence
-  takes it back. The purchase page, the products tab, the admin UI, the CLI, the account API
-  (`perpetual`, `updates_until`) and the mini program (`perpetual` and `renewal` in quotes) show
-  it.
+  updates"), auto-renewal too; the update reminder mail says the updates end. A full refund of
+  the order that made the licence takes it back. The purchase page, the products tab, the admin
+  UI, the CLI, the account API (`perpetual`, `updates_until`) and the mini program (`perpetual`
+  and `renewal` in quotes) show it.
+- **Perpetual upgrades** (`docs/deployment.md`, "Upgrading a perpetual licence"): the holder of
+  a licence of a lower tier buys a higher tier's perpetual plan as an upgrade for the difference
+  of the two plans' list prices in the page's currency, never below 0; offers and coupons apply
+  to the difference, and it keeps no price. The licence moves to the higher tier at once and the
+  update period starts again with the higher plan's (the lower update time is cut, not
+  credited); a full refund of the upgrade gives the lower licence back with its old update
+  period, and the lower orders are refunded only after it. A licence gives no credit toward a
+  subscription (renewals of the updates included), and a subscription none toward a perpetual
+  plan (the quote's refusal `perpetual`). The purchase page lists such upgrades with what the
+  licence takes off, the checkout shows the higher plan's price and the licence's (and, for any
+  perpetual plan, that the licence stays, with when its updates end), and the mini
+  program's quotes carry `licence_list`, `replaces` and `updates_until`.
 - **Service grants** (`docs/deployment.md`, "Service grants"): the `services` of a product and
   of its tiers open those services of the server while the entitlement's time runs, beside the
   admin's switches. Every check reads one expression (the web file UI, WebDAV and the Nextcloud

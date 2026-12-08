@@ -666,7 +666,8 @@ payment channel of the sale charges (the sale's first when none does).
       "kind": "plan", "plan": "pro-year", "tier": "pro", "currency": "CNY", "quantity": 1,
       "list": 19880, "offer": 9880, "kept": null, "coupon_price": 15904, "coupon": "SPRING",
       "basis": "offer", "price": 9880, "subtotal": 9880, "credit": 0, "amount": 9880,
-      "secs": 31556952, "until": 1830297600
+      "secs": 31556952, "until": 1830297600, "replaces": null, "licence_list": null,
+      "perpetual": false, "renewal": false
     }
   ],
   "upgrades": [],
@@ -685,6 +686,11 @@ payment channel of the sale charges (the sale's first when none does).
   `coupon`; never two at once) and `coupon` is set only when the coupon is used; `subtotal` is
   the price times the quantity, `credit` what an upgrade's lower tier is worth, `amount` what is
   paid; `secs` is the time it adds and `until` the end of the tier it buys if bought now.
+  `replaces` (upgrades only) is the tier the upgrade replaces. `licence_list` is set on an
+  upgrade of a perpetual licence: the list price of the lower licence's plan, which `list` (the
+  higher plan's list price less it, never below 0) takes off; show "补差价 ¥200（已抵扣现有许可
+  ¥198）". Its `credit` is 0, and `updates_until` (the same as `until`) is when the new
+  licence's updates end.
   `perpetual` is `true` for a perpetual plan, a licence for good with months of updates (show
   "永久使用，含 12 个月更新"), and `renewal` is `true` when the account already holds that
   licence: buying it renews the updates, at the sale's renewal price (show "续期更新"). A
@@ -692,7 +698,8 @@ payment channel of the sale charges (the sale's first when none does).
   renewal adds to the update time left); show it as "更新期至 …", never as a date the licence
   is valid until, since the licence does not end.
 - `upgrades`: a quote (`kind` `upgrade`) of each plan of a higher tier, while the account has
-  time of a lower one. `seat`: one add-on seat (`kind` `seats`) until the current tier ends,
+  time of a lower one; of each perpetual plan of a higher tier, while it holds a perpetual
+  licence of a lower one. `seat`: one add-on seat (`kind` `seats`) until the current tier ends,
   `seat_month` its price per month, while the tier sells seats. `trial`: the free trial on
   offer (`plan`, `days`), `null` once the account had it.
 - `methods`: the ways to pay in the mini program, in the order of the sale's channels; `pay`
@@ -708,9 +715,10 @@ payment channel of the sale charges (the sale's first when none does).
 quote as above. `kind` is `plan`, `upgrade`, `seats` (`quantity` seats) or `codes`
 (`quantity` codes of `plan` to give, at most 100); `currency` defaults as in `prices`.
 `409` with the reason: `not_sold` (no price for that plan or currency, a trial plan),
-`nothing_to_upgrade` (no time of a lower tier), `perpetual` (an upgrade to a perpetual plan:
-it is bought as a plan), `no_seats` (no time, or the tier sells no seats), `bad_quantity`, or
-one of the coupon codes above. `400 bad_kind` for another `kind`.
+`nothing_to_upgrade` (no time of a lower tier), `perpetual` (an upgrade to a perpetual plan
+without a perpetual licence of a lower tier: a subscription gives no credit toward one),
+`no_seats` (no time, or the tier sells no seats), `bad_quantity`, or one of the coupon codes
+above. `400 bad_kind` for another `kind`.
 
 **`POST /gono/v1/wechat/products/<product>/trial`** `{"plan"}`: starts the free trial, once per
 account and product. `200` with the product's summary afterwards, as `products` of

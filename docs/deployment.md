@@ -1621,11 +1621,26 @@ sudo systemctl restart gono-cloud
   `renewal_prices` (its list price again without one; no offer or kept price, coupons apply);
   the purchase page shows it as "Renew updates". Tokens carry `perpetual` and `updates_until`, the
   end of the update period, and the product decides which of its releases that covers
-  ([account-api.md](account-api.md) 5.1). A licence of a higher tier is bought at its price, not
-  as an upgrade (the quote is refused as `perpetual`); the higher licence counts. A
-  subscription of a higher tier runs above the licence and falls back to it. A `full` refund of
-  the order that made the licence takes it back; refunding a renewal takes back its update time.
+  ([account-api.md](account-api.md) 5.1). A subscription of a higher tier runs above the
+  licence and falls back to it. A `full` refund of the order that made the licence takes it
+  back; refunding a renewal takes back its update time.
   `templates/perpetual-licence` in the repository is a product to start from.
+- **Upgrading a perpetual licence.** The holder of a licence of a lower tier sees each
+  perpetual plan of a higher tier on the purchase page as an upgrade, for the difference of the
+  two plans' list prices now, in the page's currency, never below 0: the licence's own plan
+  counts at its list price, whatever was paid for it (an offer, a code, an admin's grant). The
+  difference is the upgrade's list price: while the offer runs, the higher plan's offer price
+  less the lower plan's list price is its offer, a coupon takes its share of the difference,
+  and paying keeps no price. The licence moves to the higher tier at once, and the update
+  period starts again with the higher plan's: the update time the lower licence has left is
+  cut, not credited. Refunding the upgrade in `full` gives the lower licence back with its old
+  update period; the orders of the lower licence and its renewals are refunded only after the
+  upgrade. A lower plan without a price in the page's currency is no upgrade in that currency
+  (`not_sold`), and the higher plan can still be bought at its price: then the higher licence
+  counts and the lower one's update time waits behind the higher one's. A licence gives no
+  credit toward a subscription, and a subscription none toward a perpetual plan (an upgrade to
+  one without a lower licence is refused as `perpetual`); an auto-renewal of the lower plan is
+  not changed by the upgrade.
 
   ```toml
   [products.example-app.plans.pro-licence]

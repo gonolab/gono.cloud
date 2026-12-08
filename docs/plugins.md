@@ -629,7 +629,9 @@ but no plugin; to add rules, start from the plugin of T1. A plugin of a metered 
 holder's account ("Organizations" in [Events](#events)). A plugin of a perpetual product sees
 the licence in its grants (`adjust-grant` gets the plan, whose kind the configuration says) and
 in its events: `entitlement-ending` and `entitlement-lapsed` then tell of the update period,
-never of the licence.
+never of the licence. An upgrade of a licence to a higher tier is an order of kind `upgrade` of
+the higher plan, priced by the difference of the two plans' list prices: `may-buy` sees that
+amount, and `adjust-grant` may change the new licence's update period as for any purchase.
 
 ## Imports and limits
 
