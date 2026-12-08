@@ -129,6 +129,13 @@ pub(super) async fn user_view(
             entitlements::product_view(&state.db, &state.products, user_id, slug, now).await?;
         let grants = entitlements::grants(&state.db, user_id, slug).await?;
         let plan = match &view.entitlement {
+            Some(entitlement) if entitlement.perpetual => {
+                let text = match entitlement.runs(now) {
+                    true => t.prod_perpetual,
+                    false => t.prod_perpetual_ended,
+                };
+                fill(text, &[&pages::date(entitlement.paid_until)])
+            }
             Some(entitlement) if entitlement.is_active(now, grace) => fill(
                 t.product_paid_until,
                 &[
@@ -138,6 +145,20 @@ pub(super) async fn user_view(
             ),
             Some(entitlement) => fill(t.product_lapsed, &[&pages::date(entitlement.paid_until)]),
             None => t.product_none.to_owned(),
+        };
+        let plan = match view
+            .entitlement
+            .as_ref()
+            .filter(|entitlement| !entitlement.services.is_none())
+        {
+            Some(entitlement) => format!(
+                "{plan} · {}",
+                fill(
+                    t.prod_services,
+                    &[&crate::service_view::summary(t, entitlement.services)]
+                )
+            ),
+            None => plan,
         };
         panels.push(ProductPanel {
             slug: slug.to_owned(),

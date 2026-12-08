@@ -249,6 +249,10 @@ fn product_summary(product: &gono_server_core::products::Product) -> String {
                 Length::Days(1) => "1 day".to_owned(),
                 Length::Days(days) => format!("{days} days"),
             };
+            let length = match plan.is_perpetual() {
+                true => format!("perpetual, {length} of updates"),
+                false => length,
+            };
             let tier = if product.tiers.len() > 1 {
                 format!(", {}", plan.tier)
             } else {

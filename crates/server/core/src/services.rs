@@ -20,6 +20,13 @@
 //! The switches are columns of `users` (`service_files`, ...). [`Services`] reads them with
 //! `#[sqlx(flatten)]` from the columns of [`COLUMNS`] (or [`USER_COLUMNS`] for a query that
 //! joins `users` as `u`).
+//!
+//! **Effective services.** An account may use a service when its switch is on **or** an
+//! entitlement grants it (template T3: the services of the tier whose period runs,
+//! [`crate::service_grants`]). Every check reads that one SQL expression, [`effective!`] (and
+//! [`EFFECTIVE_USER_COLUMNS`], [`Service::effective_sql`]): the request paths, the relay's
+//! directory and the quota review. The admin UI and the CLI show and change the switches; they
+//! show the grants beside them.
 
 use std::{fmt, str::FromStr};
 
@@ -74,6 +81,18 @@ impl Service {
             Self::S3 => "service_s3",
             Self::Direct => "service_direct",
             Self::Relay => "service_relay",
+        }
+    }
+
+    /// SQL, for a query that joins `users` as `u`: whether the account may use the service
+    /// now ([`effective!`]).
+    pub const fn effective_sql(self) -> &'static str {
+        match self {
+            Self::Files => crate::services::effective!("files"),
+            Self::Webdav => crate::services::effective!("webdav"),
+            Self::S3 => crate::services::effective!("s3"),
+            Self::Direct => crate::services::effective!("direct"),
+            Self::Relay => crate::services::effective!("relay"),
         }
     }
 
@@ -139,6 +158,61 @@ pub const COLUMNS: &str =
 /// The service columns of `users` joined as `u`.
 pub const USER_COLUMNS: &str =
     "u.service_files, u.service_webdav, u.service_s3, u.service_direct, u.service_relay";
+
+/// SQL, for a query that joins `users` as `u`: whether an entitlement grants account `u` the
+/// service `$service` (`"files"`, `"webdav"`, `"s3"`, `"direct"` or `"relay"`) now, through the
+/// services of the tier whose period runs (template T3, [`crate::service_grants`]).
+macro_rules! entitlement_grant {
+    ($service:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM service_grants sg WHERE sg.user_id = u.id AND sg.service = '",
+            $service,
+            "')"
+        )
+    };
+}
+pub(crate) use entitlement_grant;
+
+/// SQL, for a query that joins `users` as `u`: whether account `u` may use the service
+/// `$service` now. This is the one place every service check reads: the account's own switch
+/// (an admin's), or what it was granted ([`entitlement_grant!`]).
+macro_rules! effective {
+    ($service:literal) => {
+        concat!(
+            "(u.service_",
+            $service,
+            " = 1 OR ",
+            crate::services::entitlement_grant!($service),
+            ")"
+        )
+    };
+}
+pub(crate) use effective;
+
+/// SQL, for a query that joins `users` as `u`: the services account `u` may use now
+/// ([`effective!`]), named as the columns of [`USER_COLUMNS`], so that [`Services`] reads them.
+/// Requests check these; the admin UI shows and changes the switches themselves
+/// ([`USER_COLUMNS`]).
+macro_rules! effective_user_columns {
+    () => {
+        concat!(
+            crate::services::effective!("files"),
+            " AS service_files, ",
+            crate::services::effective!("webdav"),
+            " AS service_webdav, ",
+            crate::services::effective!("s3"),
+            " AS service_s3, ",
+            crate::services::effective!("direct"),
+            " AS service_direct, ",
+            crate::services::effective!("relay"),
+            " AS service_relay"
+        )
+    };
+}
+pub(crate) use effective_user_columns;
+
+/// [`effective_user_columns!`] as a constant.
+pub const EFFECTIVE_USER_COLUMNS: &str = effective_user_columns!();
 
 impl Services {
     /// No service: the state of every new account.

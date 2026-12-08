@@ -376,8 +376,8 @@ pub async fn find_account(pool: &Pool, login: &str) -> Result<Option<(User, Opti
         .unwrap_or_default();
     let email = normalize_address(login).unwrap_or_default();
     let sql = format!(
-        "SELECT {}, email FROM users WHERE username = ? OR email = ? \
-         ORDER BY CASE WHEN username = ? THEN 0 ELSE 1 END LIMIT 1",
+        "SELECT {}, u.email FROM users u WHERE u.username = ? OR u.email = ? \
+         ORDER BY CASE WHEN u.username = ? THEN 0 ELSE 1 END LIMIT 1",
         crate::users::USER_COLUMNS
     );
     let row: Option<AccountRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))

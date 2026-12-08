@@ -714,6 +714,10 @@ pub async fn review(quotas: &Quotas, now: i64, max: usize) -> Result<Reviewed> {
     let grace_days = quotas.config().grace_days;
     let days = notice_days(grace_days);
     let mut reviewed = Reviewed::default();
+    // What entitlements grant, in step with `now` first: the server's job does it every
+    // `service_grants::JOB_SECS`, a review at another moment must not read stale grants.
+    let page = i64::try_from(PAGE).unwrap_or(i64::MAX);
+    while crate::service_grants::refresh_due(pool, quotas.products(), now, page).await? >= PAGE {}
     let mut after = 0_i64;
     loop {
         let sql = format!(
@@ -886,11 +890,15 @@ async fn closed_services(
         .collect();
     for chunk in candidates.chunks(PAGE) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
+        // No file service now, by the expression every check reads: neither a switch nor a
+        // grant (`service_grants`) opens one.
         let sql = format!(
             "SELECT DISTINCT p.user_id, p.product, p.tier FROM entitlement_periods p \
              JOIN users u ON u.id = p.user_id WHERE p.user_id IN ({placeholders}) \
-             AND p.ends_at <= ? AND u.service_files = 0 AND u.service_webdav = 0 \
-             AND u.service_s3 = 0"
+             AND p.ends_at <= ? AND NOT {} AND NOT {} AND NOT {}",
+            crate::services::effective!("files"),
+            crate::services::effective!("webdav"),
+            crate::services::effective!("s3"),
         );
         let mut query = sqlx::query_as::<_, (i64, Text, Text)>(sqlx::AssertSqlSafe(sql));
         for user in chunk {

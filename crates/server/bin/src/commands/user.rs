@@ -358,7 +358,13 @@ async fn entitlement(
         .licence
         .as_ref()
         .map_or(0, gono_server_core::config::LicenceConfig::grace_secs);
-    let state = if entitlement.is_active(now, grace) {
+    let state = if entitlement.perpetual {
+        if entitlement.runs(now) {
+            "perpetual licence, updates until then"
+        } else {
+            "perpetual licence, updates ended"
+        }
+    } else if entitlement.is_active(now, grace) {
         "active"
     } else {
         "lapsed"
@@ -374,6 +380,14 @@ async fn entitlement(
         "Seats:      {} of {} taken",
         view.seats_taken, view.seats_limit
     );
+    if !entitlement.services.is_none() {
+        let services: Vec<&str> = entitlement
+            .services
+            .enabled()
+            .map(|service| service.as_str())
+            .collect();
+        println!("Services:   {} (granted now)", services.join(", "));
+    }
     println!("Account ID: {} (in its licences)", entitlement.account_ref);
     println!();
     if view.devices.is_empty() {
@@ -427,15 +441,19 @@ async fn services(
     disable: Option<ServiceList>,
 ) -> anyhow::Result<()> {
     let user = users::get(pool, username).await?;
+    // The switches, not what entitlements grant beside them.
+    let switches = users::switches(pool, user.id)
+        .await?
+        .unwrap_or(user.services);
     let (enable, disable) = (
         enable.map(|list| list.0).unwrap_or_default(),
         disable.map(|list| list.0).unwrap_or_default(),
     );
     let services = if enable.is_empty() && disable.is_empty() {
-        user.services
+        switches
     } else {
         // --disable applies after --enable, so `--enable all --disable s3` means all but S3.
-        let mut services = user.services;
+        let mut services = switches;
         for service in enable {
             services = services.with(service, true);
         }
@@ -444,11 +462,34 @@ async fn services(
         }
         users::set_services(pool, username, services).await?
     };
+    let grants = gono_server_core::service_grants::of_user(pool, user.id).await?;
     let rows: Vec<Vec<String>> = Service::ALL
         .into_iter()
-        .map(|service| vec![service.to_string(), on_off(services.has(service))])
+        .map(|service| {
+            let granted: Vec<String> = grants
+                .iter()
+                .filter(|grant| grant.service == service)
+                .map(|grant| {
+                    format!(
+                        "{} ({}) until {}",
+                        grant.product,
+                        grant.tier,
+                        format_time(grant.ends_at)
+                    )
+                })
+                .collect();
+            vec![
+                service.to_string(),
+                on_off(services.has(service)),
+                if granted.is_empty() {
+                    "-".to_owned()
+                } else {
+                    granted.join(", ")
+                },
+            ]
+        })
         .collect();
-    print_table(&["SERVICE", username.as_str()], &rows);
+    print_table(&["SERVICE", username.as_str(), "GRANTED BY"], &rows);
     Ok(())
 }
 

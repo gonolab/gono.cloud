@@ -30,7 +30,7 @@ use crate::{
     app::{self, AppState},
     auth::Authenticator,
     files::Files,
-    janitor::{EventDelivery, Janitor, QuotaReview, Reminders},
+    janitor::{EventDelivery, Janitor, QuotaReview, Reminders, ServiceGrants},
     logging::{self, Destination},
     mail::{Mailer, SmtpMailer},
     oauth::OAuth,
@@ -119,6 +119,13 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         Arc::clone(&plugin_wechat),
     )
     .await?;
+    // The services that entitlements grant, as the products grant them now: a tier that gained
+    // or lost a service in the configuration counts from this start on.
+    let refreshed =
+        gono_server_core::service_grants::refresh_all(&pool, &products, db::unix_now()).await?;
+    if refreshed > 0 {
+        tracing::debug!(refreshed, "refreshed the services that entitlements grant");
+    }
     let purged = LockStore::new(pool.clone())
         .purge_expired(db::unix_now())
         .await?;
@@ -407,6 +414,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         plugins: Arc::clone(&plugins),
     }
     .spawn();
+    let service_grants = ServiceGrants {
+        db: pool.clone(),
+        products: Arc::clone(&products),
+    }
+    .spawn();
     let auth = Arc::new(Authenticator::new(
         pool.clone(),
         Arc::new(RateLimiter::new()),
@@ -579,6 +591,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     payments_task.abort();
     renewals_task.abort();
     delivery.abort();
+    service_grants.abort();
     plugins_task.abort();
     pool.close().await;
     tracing::info!("stopped");

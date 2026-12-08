@@ -64,6 +64,11 @@ pub struct Sale {
     /// by tier. A tier without one sells no add-on seats in the currency.
     #[serde(default, deserialize_with = "price_lists")]
     pub seat_prices: Vec<PriceList>,
+    /// `[products.<slug>.sale.renewal_prices.<CURRENCY>]`: the price of a perpetual plan for an
+    /// account that holds its licence already, which renewing buys more update time with (T2).
+    /// A perpetual plan without one costs its list price again.
+    #[serde(default, deserialize_with = "price_lists")]
+    pub renewal_prices: Vec<PriceList>,
 }
 
 /// The prices of one currency, in minor units (fen, cents): `"28.80"` in the configuration is
@@ -138,6 +143,11 @@ impl Sale {
     pub fn offer_price(&self, plan: &str, currency: &str, now: i64) -> Option<i64> {
         let offer = self.offer.as_ref().filter(|offer| offer.runs(now))?;
         price_in(&offer.prices, plan, currency)
+    }
+
+    /// The renewal price of the perpetual plan `plan` in `currency`, if the sale has one.
+    pub fn renewal_price(&self, plan: &str, currency: &str) -> Option<i64> {
+        price_in(&self.renewal_prices, plan, currency)
     }
 
     /// The price of an add-on seat of `tier` per month in `currency`, if it sells them.
@@ -352,6 +362,36 @@ pub(crate) fn validate_sale(
             }
         }
     }
+    for (index, list) in sale.renewal_prices.iter().enumerate() {
+        let currency = &list.currency;
+        let table = format!("{table}.renewal_prices.{currency}");
+        if sale.price_list(currency).is_none() {
+            fail(format!("{table}: the sale has no price list in {currency}"));
+        }
+        if sale.renewal_prices[..index]
+            .iter()
+            .any(|other| other.currency == *currency)
+        {
+            fail(format!("{table}: {currency} is listed twice"));
+        }
+        for (plan, price) in &list.prices {
+            match product.plan(plan) {
+                None => fail(format!("{table}: {plan} is not a plan of the product")),
+                Some(found) if !found.is_perpetual() => fail(format!(
+                    "{table}: {plan} is not a perpetual plan; only those are renewed at a price \
+                     of their own"
+                )),
+                Some(_) if sale.price(plan, currency).is_none() => {
+                    fail(format!("{table}: {plan} has no list price in {currency}"));
+                }
+                Some(_) => {
+                    if sale.price(plan, currency).is_some_and(|list| *price > list) {
+                        fail(format!("{table}: {plan} costs more to renew than to buy"));
+                    }
+                }
+            }
+        }
+    }
     if let Some(url) = &sale.terms_url
         && !matches!(url.scheme(), "http" | "https")
     {
@@ -484,6 +524,8 @@ pub struct Due {
     pub paid_until: i64,
     /// What ends is a free trial.
     pub trial: bool,
+    /// What ends is the update period of a perpetual licence, which itself stays.
+    pub perpetual: bool,
 }
 
 #[derive(FromRow)]
@@ -494,6 +536,7 @@ struct DueRow {
     product: db::Text,
     paid_until: i64,
     trials: i64,
+    perpetual: Option<db::Text>,
 }
 
 /// The entitlements to `products` that end soon ([`ends_soon`]) and whose account is enabled
@@ -512,7 +555,7 @@ pub async fn due_reminders(
         "SELECT e.user_id, u.username, u.email, e.product, e.paid_until, \
          (SELECT COUNT(*) FROM entitlement_periods p WHERE p.user_id = e.user_id \
           AND p.product = e.product AND p.ends_at = e.paid_until AND p.source = 'trial') \
-         AS trials \
+         AS trials, e.perpetual_tier AS perpetual \
          FROM entitlements e JOIN users u ON u.id = e.user_id \
          WHERE e.product IN ({marks}) AND e.paid_until > ? AND e.paid_until <= ? \
          AND u.enabled = 1 AND (e.reminded_until IS NULL OR e.reminded_until <> e.paid_until) \
@@ -537,6 +580,7 @@ pub async fn due_reminders(
             product: row.product.0,
             paid_until: row.paid_until,
             trial: row.trials > 0,
+            perpetual: row.perpetual.is_some(),
         })
         .collect())
 }

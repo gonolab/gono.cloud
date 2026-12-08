@@ -1458,6 +1458,15 @@ async fn user_page_response(
         Ok(identities) => identities,
         Err(err) => return internal_error(&session.chrome, &err),
     };
+    // The switches, which the form changes, and what entitlements grant beside them.
+    let switches = match users::switches(&state.db, user.id).await {
+        Ok(switches) => switches.unwrap_or(user.services),
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
+    let grants = match gono_server_core::service_grants::of_user(&state.db, user.id).await {
+        Ok(grants) => grants,
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
     let t = session.chrome.t;
     let now = pages::now();
     let chinese = session.chrome.lang == crate::i18n::Lang::Zh;
@@ -1549,7 +1558,7 @@ async fn user_page_response(
                     ),
                 })
                 .collect(),
-            services: service_view::rows(t, state, user.services),
+            services: service_view::rows(t, state, switches, &grants, pages::date),
         },
         is_self: user.id == session.user.user_id,
         delete_label: fill(t.a_delete_named, &[user.username.as_str()]),

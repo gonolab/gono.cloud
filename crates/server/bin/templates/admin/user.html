@@ -182,7 +182,7 @@
         <input type="hidden" name="csrf" value="{{ frame.csrf }}">
         <div class="choices">
           {%- for service in user.services %}
-          <label class="choice" for="svc-{{ service.id }}"><input id="svc-{{ service.id }}" type="checkbox" name="{{ service.id }}" value="on"{% if service.on %} checked{% endif %}><span><b>{{ service.name }}</b><span>{{ service.note }}</span>{% if !service.offered %}<span class="badge off">{{ chrome.t.svc_server_off }}</span>{% endif %}</span></label>
+          <label class="choice" for="svc-{{ service.id }}"><input id="svc-{{ service.id }}" type="checkbox" name="{{ service.id }}" value="on"{% if service.on %} checked{% endif %}><span><b>{{ service.name }}</b><span>{{ service.note }}</span>{% if !service.offered %}<span class="badge off">{{ chrome.t.svc_server_off }}</span>{% endif %}{% if let Some(granted) = service.granted %}<span class="badge ok">{{ granted }}</span>{% endif %}</span></label>
           {%- endfor %}
         </div>
         <button class="btn primary block mt-18" type="submit">{{ chrome.t.a_services_save }}</button>

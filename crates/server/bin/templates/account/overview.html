@@ -7,7 +7,7 @@
       <p class="muted small">{{ chrome.t.account_services_note }}</p>
       <ul class="features mt-18">
         {%- for service in services %}
-        <li><span><b><a href="{{ service.href }}">{{ service.name }}</a></b><span class="muted">{{ service.note }}</span></span><span class="chips">{% if service.on %}<span class="badge ok">{{ chrome.t.svc_on }}</span>{% else %}<span class="badge off">{{ chrome.t.svc_off }}</span>{% endif %}{% if !service.offered %}<span class="badge off">{{ chrome.t.svc_server_off }}</span>{% endif %}</span></li>
+        <li><span><b><a href="{{ service.href }}">{{ service.name }}</a></b><span class="muted">{{ service.note }}</span>{% if let Some(granted) = service.granted %}<span class="muted small">{{ granted }}</span>{% endif %}</span><span class="chips">{% if service.on %}<span class="badge ok">{{ chrome.t.svc_on }}</span>{% else %}<span class="badge off">{{ chrome.t.svc_off }}</span>{% endif %}{% if !service.offered %}<span class="badge off">{{ chrome.t.svc_server_off }}</span>{% endif %}</span></li>
         {%- endfor %}
       </ul>
     </div></section>

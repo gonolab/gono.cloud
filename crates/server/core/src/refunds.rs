@@ -374,7 +374,7 @@ async fn grants_of_in(tx: &mut Tx, order_id: i64) -> Result<Vec<(Grant, i64)>> {
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT user_id, id, plan, tier, tier_rank, starts_at, ends_at, secs, shrunk_secs, \
          cut_secs, cut_by, revoked_at, revoked_by, order_id, source, source_ref, actor, \
-         granted_at FROM entitlement_grants WHERE order_id = ? ORDER BY id",
+         granted_at, perpetual FROM entitlement_grants WHERE order_id = ? ORDER BY id",
     )
     .bind(order_id)
     .fetch_all(&mut **tx)

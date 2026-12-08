@@ -244,6 +244,8 @@ allowed_endpoints = []
 # rank = 2                        # higher ranks are upgrades; unique within the product
 # seats = 10                      # instead of the product's
 # features = ["rich-clipboard"]   # [a-z0-9-]{1,32}, at most 16: licence tokens carry them
+# services = ["files", "webdav"]  # services of this server it opens while its time runs (service
+#                                 # grants; the product's `services` add to every tier's)
 #
 # [products.example-app.plans.pro-year]
 # What a grant adds: calendar months or days of a tier. Codes, orders and the admin UI name it.
@@ -251,6 +253,12 @@ allowed_endpoints = []
 # months = 12                     # or days = 7; exactly one of them
 # name = "Pro, yearly"            # Default: made from its length, "Yearly"
 # name_zh = "专业版按年"
+#
+# [products.example-app.plans.pro-licence]
+# A perpetual licence (templates/perpetual-licence): the tier for good, with months of updates.
+# kind = "perpetual"              # "period" (default) or "perpetual"
+# tier = "pro"
+# updates_months = 12             # instead of months or days; buying it again adds update time
 #
 # [products.example-app.sale]
 # The purchase page of a licence-only product (/account/purchase/example-app), with prices in
@@ -266,6 +274,8 @@ allowed_endpoints = []
 # pro-year = "98.80"              # below the list price; an account that pays it keeps it
 # [products.example-app.sale.seat_prices.CNY]
 # pro = "6.00"                    # an add-on seat per month, prorated to the day
+# [products.example-app.sale.renewal_prices.CNY]
+# pro-licence = "98.00"           # what a holder of the licence pays for more updates
 #
 # [products.example-app.plans.trial]
 # tier = "pro"

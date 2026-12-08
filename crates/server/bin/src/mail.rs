@@ -276,18 +276,43 @@ pub fn identity_bound(
     }
 }
 
+/// What a reminder of [`subscription_ending`] tells of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// A subscription ends.
+    Subscription,
+    /// A free trial ends.
+    Trial,
+    /// The update period of a perpetual licence ends; the licence stays.
+    Updates,
+}
+
+impl Ending {
+    /// What ends for `due`.
+    pub fn of(due: &gono_server_core::sales::Due) -> Self {
+        if due.trial {
+            Self::Trial
+        } else if due.perpetual {
+            Self::Updates
+        } else {
+            Self::Subscription
+        }
+    }
+}
+
 /// The reminder that the subscription of `username` to `product` ends at `paid_until`
 /// ([`gono_server_core::sales::REMIND_SECS`] before it), with the link to its purchase page;
-/// a free trial's end (`trial`) is told as such.
-/// The server keeps no language per account, so the message is in Chinese and in English; the
-/// end is given in `utc_offset` (seconds east of UTC, `[sales.<product>] utc_offset`).
+/// a free trial's end and the end of a perpetual licence's updates (`ending`) are told as
+/// such. The server keeps no language per account, so the message is in Chinese and in
+/// English; the end is given in `utc_offset` (seconds east of UTC, `[sales.<product>]
+/// utc_offset`).
 pub fn subscription_ending(
     base_url: &Url,
     username: &str,
     product: &gono_server_core::products::Product,
     paid_until: i64,
     utc_offset: i64,
-    trial: bool,
+    ending: Ending,
 ) -> Composed {
     let origin = origin(base_url);
     let link = format!(
@@ -299,10 +324,10 @@ pub fn subscription_ending(
         let t = lang.t();
         let name = product.name(lang == Lang::Zh);
         let end = crate::files::view::zoned(lang, paid_until, utc_offset);
-        let (subject, text) = if trial {
-            (t.mail_trial_ending_subject, t.mail_trial_ending_text)
-        } else {
-            (t.mail_ending_subject, t.mail_ending_text)
+        let (subject, text) = match ending {
+            Ending::Trial => (t.mail_trial_ending_subject, t.mail_trial_ending_text),
+            Ending::Updates => (t.mail_updates_ending_subject, t.mail_updates_ending_text),
+            Ending::Subscription => (t.mail_ending_subject, t.mail_ending_text),
         };
         (
             fill(subject, &[name]),
@@ -789,7 +814,14 @@ mod tests {
         let ends = 1_803_832_200;
         let products = gono_server_core::products::testing();
         let app = products.find("example-app").unwrap();
-        let mail = subscription_ending(&base_url, "alice", app, ends, 8 * 3600, false);
+        let mail = subscription_ending(
+            &base_url,
+            "alice",
+            app,
+            ends,
+            8 * 3600,
+            Ending::Subscription,
+        );
         assert_eq!(
             mail.subject,
             "Gono Cloud：示例应用订阅即将到期 / Example App subscription ends soon"
@@ -805,15 +837,22 @@ mod tests {
         ] {
             assert!(mail.text.contains(part), "{part} in {}", mail.text);
         }
-        let utc = subscription_ending(&base_url, "alice", app, ends, 0, false);
+        let utc = subscription_ending(&base_url, "alice", app, ends, 0, Ending::Subscription);
         assert!(
             utc.text.contains("Feb 28, 2027, 16:30 (UTC)"),
             "{}",
             utc.text
         );
-        let west = subscription_ending(&base_url, "alice", app, ends, -(5 * 3600 + 1800), false);
+        let west = subscription_ending(
+            &base_url,
+            "alice",
+            app,
+            ends,
+            -(5 * 3600 + 1800),
+            Ending::Subscription,
+        );
         assert!(west.text.contains("11:00 (UTC-05:30)"), "{}", west.text);
-        let trial = subscription_ending(&base_url, "alice", app, ends, 8 * 3600, true);
+        let trial = subscription_ending(&base_url, "alice", app, ends, 8 * 3600, Ending::Trial);
         assert_eq!(
             trial.subject,
             "Gono Cloud：示例应用免费试用即将结束 / Example App free trial ends soon"
@@ -823,5 +862,13 @@ mod tests {
             "{}",
             trial.text
         );
+        let updates = subscription_ending(&base_url, "alice", app, ends, 8 * 3600, Ending::Updates);
+        assert_eq!(
+            updates.subject,
+            "Gono Cloud：示例应用升级期即将结束 / Example App updates end soon"
+        );
+        for part in ["永久许可", "The licence stays yours", "renew\nupdates"] {
+            assert!(updates.text.contains(part), "{part} in {}", updates.text);
+        }
     }
 }

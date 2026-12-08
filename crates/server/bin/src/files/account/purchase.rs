@@ -1056,7 +1056,7 @@ fn upgrade_row(
     let (until, until_iso) = when(lang, now, quote.until.unwrap_or(now));
     Some(PlanRow {
         name: fill(t.buy_upgrade_to, &[&products::plan_name(t, lang, plan)]),
-        months: products::plan_length(t, plan.length()),
+        months: products::plan_term(t, plan),
         price: money(quote.amount, &quote.currency),
         list: (quote.amount < quote.subtotal).then(|| money(quote.subtotal, &quote.currency)),
         badge: badge(t, quote.basis),
@@ -1089,9 +1089,20 @@ fn plan_row(
     let plan = product.plan(&quote.plan)?;
     let lower = quote.price < quote.list;
     let (until, until_iso) = when(lang, now, plan.length().end(starts));
+    let (name, months) = match quote.renewal {
+        // A renewal of a perpetual licence the account holds buys more update time.
+        true => (
+            fill(t.buy_renew_updates, &[&products::plan_name(t, lang, plan)]),
+            products::plan_length(t, plan.length()),
+        ),
+        false => (
+            products::plan_name(t, lang, plan),
+            products::plan_term(t, plan),
+        ),
+    };
     Some(PlanRow {
-        name: products::plan_name(t, lang, plan),
-        months: products::plan_length(t, plan.length()),
+        name,
+        months,
         price: money(quote.amount, &quote.currency),
         list: lower.then(|| money(quote.list, &quote.currency)),
         badge: badge(t, quote.basis),

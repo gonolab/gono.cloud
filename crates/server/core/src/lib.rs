@@ -43,7 +43,8 @@
 //! - [`wechat`]: the WeChat mini program: the tickets that bind its users' identities and its
 //!   sessions.
 //! - [`s3`]: S3 buckets (names bound to folders) and S3 access keys.
-//! - [`services`]: the services an account may use, which admins turn on.
+//! - [`services`]: the services an account may use, which admins turn on and entitlements
+//!   grant ([`service_grants`]).
 //! - [`rescan`]: walking a user's tree on disk for `gono-cloud rescan`.
 //! - [`secret`]: random tokens and their digests.
 //! - [`sealing`]: secrets stored encrypted because the server must read them back.
@@ -88,6 +89,7 @@ pub mod s3;
 pub mod sales;
 pub mod sealing;
 pub mod secret;
+pub mod service_grants;
 pub mod services;
 pub mod settings;
 pub mod sign_in_codes;

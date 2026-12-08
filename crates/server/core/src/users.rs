@@ -148,7 +148,8 @@ pub struct User {
     pub created_via: CreatedVia,
     /// When the server deletes it, if it asked for its deletion; it is disabled until then.
     pub deleting_at: Option<i64>,
-    /// The services it may use.
+    /// The services it may use now: its switches ([`switches`]) and what its entitlements
+    /// grant ([`crate::service_grants`]).
     #[sqlx(flatten)]
     pub services: Services,
 }
@@ -186,10 +187,13 @@ pub struct NewUser<'a> {
     pub services: Services,
 }
 
-/// The columns of [`User`]; the last ones are [`crate::services::COLUMNS`].
-pub(crate) const USER_COLUMNS: &str = "id, username, display_name, enabled, is_admin, created_at, updated_at, \
-                            (password_hash IS NOT NULL) AS has_password, created_via, deleting_at, \
-                            service_files, service_webdav, service_s3, service_direct, service_relay";
+/// The columns of [`User`] from `users` as `u`; the last ones are the services the account may
+/// use now ([`crate::services::EFFECTIVE_USER_COLUMNS`]): its switches or an entitlement's.
+pub(crate) const USER_COLUMNS: &str = concat!(
+    "u.id, u.username, u.display_name, u.enabled, u.is_admin, u.created_at, u.updated_at, \
+     (u.password_hash IS NOT NULL) AS has_password, u.created_via, u.deleting_at, ",
+    crate::services::effective_user_columns!()
+);
 
 /// Returns the number of user accounts.
 pub async fn count(pool: &Pool) -> Result<i64> {
@@ -327,7 +331,7 @@ pub(crate) async fn insert_account(
 
 /// Returns every account, ordered by username.
 pub async fn list(pool: &Pool) -> Result<Vec<User>> {
-    let sql = format!("SELECT {USER_COLUMNS} FROM users ORDER BY username");
+    let sql = format!("SELECT {USER_COLUMNS} FROM users u ORDER BY username");
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await?)
@@ -335,7 +339,7 @@ pub async fn list(pool: &Pool) -> Result<Vec<User>> {
 
 /// Looks an account up by name.
 pub async fn find(pool: &Pool, username: &Username) -> Result<Option<User>> {
-    let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE username = ?");
+    let sql = format!("SELECT {USER_COLUMNS} FROM users u WHERE username = ?");
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(username.as_str())
         .fetch_optional(pool)
@@ -356,7 +360,7 @@ pub async fn credentials(
     pool: &Pool,
     username: &Username,
 ) -> Result<Option<(User, Option<String>)>> {
-    let sql = format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE username = ?");
+    let sql = format!("SELECT {USER_COLUMNS}, u.password_hash FROM users u WHERE username = ?");
     let row: Option<CredentialsRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(username.as_str())
         .fetch_optional(pool)
@@ -404,7 +408,7 @@ pub async fn delete(
 ) -> Result<User> {
     let mut tx = db::begin_immediate(pool).await?;
     keep_an_admin(&mut tx, username).await?;
-    let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE username = ?");
+    let sql = format!("SELECT {USER_COLUMNS} FROM users u WHERE username = ?");
     let user: Option<User> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(username.as_str())
         .fetch_optional(&mut *tx)
@@ -564,7 +568,20 @@ pub async fn has_email(pool: &Pool, user_id: i64) -> Result<bool> {
 
 /// The account with id `user_id`, if it exists.
 pub async fn by_id(pool: &Pool, user_id: i64) -> Result<Option<User>> {
-    let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?");
+    let sql = format!("SELECT {USER_COLUMNS} FROM users u WHERE id = ?");
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// The switches of account `user_id`: the services an admin turned on, without what its
+/// entitlements grant ([`crate::service_grants`]), which [`User::services`] includes.
+pub async fn switches(pool: &Pool, user_id: i64) -> Result<Option<Services>> {
+    let sql = format!(
+        "SELECT {} FROM users WHERE id = ?",
+        crate::services::COLUMNS
+    );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
         .fetch_optional(pool)
@@ -811,7 +828,7 @@ pub async fn sign_up(
         crate::identities::Bound::Bound(identity) => identity,
         _ => return Ok(SignedUp::AlreadyBound),
     };
-    let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?");
+    let sql = format!("SELECT {USER_COLUMNS} FROM users u WHERE id = ?");
     let user: User = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_one(&mut *tx)
@@ -931,7 +948,7 @@ pub async fn sign_up_with_email(
         now,
     )
     .await?;
-    let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?");
+    let sql = format!("SELECT {USER_COLUMNS} FROM users u WHERE id = ?");
     let user: User = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_one(&mut *tx)
@@ -1155,7 +1172,7 @@ pub async fn cancel_deletion(
 /// The accounts whose deletion is due at `now`.
 pub async fn due_deletions(pool: &Pool, now: i64) -> Result<Vec<User>> {
     let sql = format!(
-        "SELECT {USER_COLUMNS} FROM users WHERE deleting_at IS NOT NULL AND deleting_at <= ?"
+        "SELECT {USER_COLUMNS} FROM users u WHERE deleting_at IS NOT NULL AND deleting_at <= ?"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(now)
@@ -1183,7 +1200,9 @@ mod tests {
     #[test]
     fn user_columns_end_with_the_service_columns() {
         let columns: String = USER_COLUMNS.split_whitespace().collect();
-        let services: String = crate::services::COLUMNS.split_whitespace().collect();
+        let services: String = crate::services::EFFECTIVE_USER_COLUMNS
+            .split_whitespace()
+            .collect();
         assert!(columns.ends_with(&services), "{columns}");
     }
 }

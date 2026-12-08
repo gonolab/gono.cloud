@@ -284,7 +284,7 @@ pub async fn discard(pool: &Pool, id: i64, now: i64) -> Result<()> {
 /// The account that has `address` (stored form) for `channel`, if any.
 pub async fn account(pool: &Pool, channel: Channel, address: &str) -> Result<Option<User>> {
     let sql = format!(
-        "SELECT {USER_COLUMNS} FROM users WHERE {} = ?",
+        "SELECT {USER_COLUMNS} FROM users u WHERE {} = ?",
         channel.column()
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -365,7 +365,7 @@ pub async fn use_code(
     .execute(&mut *tx)
     .await?;
     let sql = format!(
-        "SELECT {USER_COLUMNS} FROM users WHERE {} = ?",
+        "SELECT {USER_COLUMNS} FROM users u WHERE {} = ?",
         channel.column()
     );
     let user: Option<User> = sqlx::query_as(sqlx::AssertSqlSafe(sql))

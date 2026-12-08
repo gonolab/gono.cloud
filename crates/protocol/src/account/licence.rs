@@ -21,6 +21,11 @@
 //! `expires_at` to the earlier of `issued_at` plus the token lifetime and `paid_until` plus its
 //! grace period, so a token never outlives what was paid for. `tier` and `features` say what
 //! the device may use; `plan` and `paid_until` are for display.
+//!
+//! **Perpetual licences** (`perpetual: true`) never lapse: their tokens expire after the token
+//! lifetime only, and devices renew them as any other. `updates_until` is the end of the
+//! licence's update period: a release of the product made before then is covered, a later one
+//! is not ([`Licence::covers_release`]).
 
 use std::collections::BTreeMap;
 
@@ -77,6 +82,13 @@ pub struct Licence {
     pub expires_at: i64,
     /// The token's own ID.
     pub id: String,
+    /// A perpetual licence: the account holds the tier for good. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub perpetual: bool,
+    /// Of a perpetual licence: the end of its update period, UNIX seconds. Releases of the
+    /// product made before then are covered. Left out of other tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates_until: Option<i64>,
     /// Fields the product's plugin added (`licence-claims`), by name: never one of the
     /// engine's ([`Licence::is_engine_field`]). Verifiers that do not know them ignore them.
     #[serde(flatten, default)]
@@ -117,6 +129,13 @@ impl Licence {
     /// Whether its tier includes `feature` (one of [`Licence::features`]).
     pub fn has_feature(&self, feature: &str) -> bool {
         self.features.iter().any(|each| each == feature)
+    }
+
+    /// Whether it covers a release of the product made at `released_at` (UNIX seconds): every
+    /// release for a licence that is not perpetual (its token expires with what was paid), and
+    /// for a perpetual licence the releases made before its update period ended.
+    pub fn covers_release(&self, released_at: i64) -> bool {
+        !self.perpetual || self.updates_until.is_some_and(|until| released_at < until)
     }
 }
 
@@ -245,8 +264,31 @@ mod tests {
             issued_at: 1_764_892_800,
             expires_at: 1_767_484_800,
             id: "l_Xq3MZb7RkT0aVd9L".to_owned(),
+            perpetual: false,
+            updates_until: None,
             claims: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn perpetual_licences_carry_their_update_period() {
+        let plain = serde_json::to_value(licence()).unwrap();
+        assert!(plain.get("perpetual").is_none() && plain.get("updates_until").is_none());
+        assert!(licence().covers_release(i64::MAX));
+        let perpetual = Licence {
+            perpetual: true,
+            updates_until: Some(1_830_297_600),
+            ..licence()
+        };
+        let value = serde_json::to_value(&perpetual).unwrap();
+        assert_eq!(value["perpetual"], true);
+        assert_eq!(value["updates_until"], 1_830_297_600);
+        let token = sign_with(&perpetual, |_| Ok::<_, ()>([7; SIGNATURE_BYTES])).unwrap();
+        let parts = split(&token).unwrap();
+        assert_eq!(parts.licence, perpetual);
+        assert!(parts.licence.claims.is_empty());
+        assert!(perpetual.covers_release(1_830_297_599));
+        assert!(!perpetual.covers_release(1_830_297_600));
     }
 
     #[test]

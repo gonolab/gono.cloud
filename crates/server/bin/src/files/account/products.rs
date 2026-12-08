@@ -55,6 +55,8 @@ pub struct ProductBlock {
     pub purchase: Option<String>,
     /// The notice that the subscription ends soon ([`ending`]).
     pub ending: Option<String>,
+    /// The services of this server the entitlement grants now: "Includes: Files, WebDAV".
+    pub services: Option<String>,
 }
 
 /// One registered device of a licence-only product.
@@ -83,6 +85,9 @@ pub fn offered(state: &AppState) -> bool {
 pub(crate) fn plan_name(t: &Text, lang: Lang, plan: &Plan) -> String {
     if let Some(name) = plan.configured_name(lang == Lang::Zh) {
         return name.to_owned();
+    }
+    if plan.is_perpetual() {
+        return t.plan_perpetual.to_owned();
     }
     match plan.length() {
         Length::Months(1) => t.plan_month.to_owned(),
@@ -117,6 +122,15 @@ pub(crate) fn plan_length(t: &Text, length: Length) -> String {
     }
 }
 
+/// What a plan gives: how long it runs, or for a perpetual plan the licence and its months of
+/// updates.
+pub(crate) fn plan_term(t: &Text, plan: &Plan) -> String {
+    match plan.is_perpetual() {
+        true => fill(t.buy_perpetual, &[&plan_length(t, plan.length())]),
+        false => plan_length(t, plan.length()),
+    }
+}
+
 /// The blocks of the tab, or `None` while the server does not offer it ([`offered`]).
 pub(super) async fn view(
     state: &AppState,
@@ -136,6 +150,15 @@ pub(super) async fn view(
             entitlements::product_view(&state.db, &state.products, visitor.user.user_id, slug, now)
                 .await?;
         let (plan, active) = match &view.entitlement {
+            // A perpetual licence never lapses; its update period does.
+            Some(entitlement) if entitlement.perpetual => {
+                let until = when(lang, now, entitlement.paid_until).0;
+                let text = match entitlement.runs(now) {
+                    true => t.prod_perpetual,
+                    false => t.prod_perpetual_ended,
+                };
+                (fill(text, &[&until]), true)
+            }
             Some(entitlement) if entitlement.is_active(now, grace) => {
                 let name = plan_name_of(state, t, lang, slug, &entitlement.plan);
                 let name = if entitlement.trial {
@@ -182,7 +205,18 @@ pub(super) async fn view(
             ending: view
                 .entitlement
                 .as_ref()
+                .filter(|entitlement| !entitlement.perpetual)
                 .and_then(|entitlement| ending(t, entitlement.paid_until, now)),
+            services: view
+                .entitlement
+                .as_ref()
+                .filter(|entitlement| !entitlement.services.is_none())
+                .map(|entitlement| {
+                    fill(
+                        t.prod_services,
+                        &[&crate::service_view::summary(t, entitlement.services)],
+                    )
+                }),
         });
     }
     Ok(Some(blocks))

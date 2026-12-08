@@ -437,6 +437,7 @@ pub(crate) fn refusal_text(t: &Text, refusal: quotes::Refusal) -> &'static str {
         quotes::Refusal::SignIn => t.pay_err_sign_in,
         quotes::Refusal::NothingToUpgrade => t.pay_err_nothing_to_upgrade,
         quotes::Refusal::NoSeats => t.pay_err_no_seats,
+        quotes::Refusal::Perpetual => t.pay_err_perpetual,
         quotes::Refusal::Coupon(coupons::Refusal::Unknown) => t.buy_coupon_unknown,
         quotes::Refusal::Coupon(
             coupons::Refusal::Disabled | coupons::Refusal::NotYet | coupons::Refusal::Ended,

@@ -1,10 +1,18 @@
 //! The services of an account as the pages show them (`gono_server_core::services`): their
-//! names and descriptions in the page's language, whether this server offers them at all, and
-//! whether the account has them.
+//! names and descriptions in the page's language, whether this server offers them at all,
+//! whether the account has them, and which entitlement grants them
+//! (`gono_server_core::service_grants`).
 
-use gono_server_core::services::{Service, Services};
+use gono_server_core::{
+    products::Products,
+    service_grants::ServiceGrant,
+    services::{Service, Services},
+};
 
-use crate::{app::AppState, i18n::Text};
+use crate::{
+    app::AppState,
+    i18n::{Lang, Text, fill},
+};
 
 /// One service of one account, for a page.
 #[derive(Debug, Clone)]
@@ -20,6 +28,8 @@ pub struct ServiceRow {
     /// This server offers it: the feature behind it is configured (the web file UI, the S3 API,
     /// remote connectivity). WebDAV is always offered.
     pub offered: bool,
+    /// What grants it besides the switch, in words ([`granted`]).
+    pub granted: Option<String>,
 }
 
 /// The name of `service` in the language of `t`.
@@ -54,8 +64,15 @@ pub fn offered(state: &AppState, service: Service) -> bool {
     }
 }
 
-/// Every service, with whether `services` has it and whether this server offers it.
-pub fn rows(t: &Text, state: &AppState, services: Services) -> Vec<ServiceRow> {
+/// Every service, with whether `services` (an account's switches) has it, whether this server
+/// offers it and what of `grants` grants it; `date` writes the end of a grant.
+pub fn rows(
+    t: &Text,
+    state: &AppState,
+    services: Services,
+    grants: &[ServiceGrant],
+    date: impl Fn(i64) -> String,
+) -> Vec<ServiceRow> {
     Service::ALL
         .into_iter()
         .map(|service| ServiceRow {
@@ -64,8 +81,32 @@ pub fn rows(t: &Text, state: &AppState, services: Services) -> Vec<ServiceRow> {
             note: note(t, service),
             on: services.has(service),
             offered: offered(state, service),
+            granted: granted(t, &state.products, grants, service, &date),
         })
         .collect()
+}
+
+/// What grants `service` among `grants` (an account's), in words: "Through Example Drive
+/// (Pro) until …", by the grant that lasts longest; `None` when none does.
+pub fn granted(
+    t: &Text,
+    products: &Products,
+    grants: &[ServiceGrant],
+    service: Service,
+    date: impl Fn(i64) -> String,
+) -> Option<String> {
+    let grant = grants
+        .iter()
+        .filter(|grant| grant.service == service)
+        .max_by_key(|grant| grant.ends_at)?;
+    let chinese = t.lang() == Lang::Zh;
+    let product = products.find(&grant.product);
+    let name = products.name(&grant.product, chinese);
+    let by = match product.filter(|product| product.tiers.len() > 1) {
+        Some(_) => format!("{name} ({})", grant.tier),
+        None => name,
+    };
+    Some(fill(t.svc_granted, &[&by, &date(grant.ends_at)]))
 }
 
 /// The names of the services `services` has, separated by commas, or "None".

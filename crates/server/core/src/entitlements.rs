@@ -16,6 +16,14 @@
 //!   `entitlement_periods` and rewritten whenever a grant is made, cut or revoked
 //!   ([`relayout_in`]); the entitlement's tier and plan at a moment are those of the period
 //!   around it, and `paid_until` is the end of the last period.
+//! - **Perpetual licences** (template T2, a plan of `kind = "perpetual"`): the first grant of
+//!   such a plan makes a licence of its tier (`entitlement_grants.perpetual`, kept on the
+//!   entitlement as `perpetual_tier`); its time on the time line is the licence's update
+//!   period, and later grants of the plan (renewals) add update time like any grant. The
+//!   entitlement never lapses ([`Entitlement::is_active`]): when no time of the licence's tier
+//!   or a higher one runs, its tier and plan are the licence's, and `paid_until` is the end of
+//!   the update period ([`Entitlement::updates_until`]). A full refund of the grant that made
+//!   the licence takes it back.
 //! - **Seats.** An entitlement has the base seats of the tier that runs (an admin may set them;
 //!   they count while that tier runs, [`set_seats`]) and the add-on seats bought for the rest
 //!   of a period ([`crate::quotes`], until `extra_seats_until`). At most [`MAX_SEATS`] in all.
@@ -26,6 +34,8 @@
 //!   than the end of its tier's run, so that devices learn of a downgrade. Seating writes
 //!   `licence.issued`; a renewal writes nothing. Counting and seating happen in one write
 //!   transaction ([`db::begin_immediate`]), so two devices never take the last seat together.
+//!   A perpetual licence's token expires after the token lifetime only, and carries
+//!   `perpetual` and `updates_until`.
 //! - **Releasing.** Signing a device out, revoking it, or moving it to another product deletes
 //!   its licence row ([`release_in`]), which frees its seat at once. The token it holds stays
 //!   valid until it expires: tokens are checked offline, so the token lifetime bounds how long
@@ -40,13 +50,14 @@ use sqlx::{AnyConnection, FromRow};
 use crate::{
     audit::{self, Actor, Record},
     config::LicenceConfig,
-    db::{self, Pool, Tx},
+    db::{self, Flag, Pool, Tx},
     devices::{self, Device},
     error::{Error, Result},
     events::{self, Event},
     hooks::{self, Adjust},
     licence::{self, Licence, LicenceKey},
     products::{Plan, Product, Products},
+    services::Services,
     timeline::{self, Bucket, Period},
 };
 
@@ -122,12 +133,28 @@ pub struct Entitlement {
     pub created_at: i64,
     /// When it last changed.
     pub updated_at: i64,
+    /// It holds a perpetual licence (template T2): it never lapses, and while no time of a
+    /// higher tier runs, its tier and plan are the licence's.
+    pub perpetual: bool,
+    /// Of a perpetual licence: the end of its update period (`paid_until`), before which the
+    /// product's releases are covered.
+    pub updates_until: Option<i64>,
+    /// The services of the server it grants now (template T3): those of the tier whose period
+    /// runs and of the product ([`crate::service_grants`]); none while no period runs.
+    pub services: Services,
 }
 
 impl Entitlement {
-    /// Whether it entitles the account at `now`, `grace` seconds after `paid_until` included.
+    /// Whether it entitles the account at `now`, `grace` seconds after `paid_until` included;
+    /// always for a perpetual licence.
     pub fn is_active(&self, now: i64, grace: i64) -> bool {
-        now < self.paid_until.saturating_add(grace)
+        self.perpetual || now < self.paid_until.saturating_add(grace)
+    }
+
+    /// Whether a period of its time line runs at `now` (`paid_until` has not passed): what
+    /// service grants and quotas follow, a perpetual licence's update period included.
+    pub fn runs(&self, now: i64) -> bool {
+        now < self.paid_until
     }
 }
 
@@ -145,10 +172,13 @@ struct EntitlementRow {
     extra_seats_until: Option<i64>,
     created_at: i64,
     updated_at: i64,
+    perpetual_tier: Option<String>,
+    perpetual_plan: Option<String>,
 }
 
 const ENTITLEMENT_COLUMNS: &str = "user_id, product, account_ref, plan, tier, paid_until, seats, \
-     seats_tier, extra_seats, extra_seats_until, created_at, updated_at";
+     seats_tier, extra_seats, extra_seats_until, created_at, updated_at, perpetual_tier, \
+     perpetual_plan";
 
 impl EntitlementRow {
     /// The entitlement at `now`, laid out as `periods`; `product` gives the seats of tiers.
@@ -162,9 +192,37 @@ impl EntitlementRow {
                 .find(|period| period.starts_at <= now)
                 .or(periods.first())
         });
-        let (plan, tier) = shown.map_or((self.plan.clone(), self.tier.clone()), |period| {
+        let (mut plan, mut tier) = shown.map_or((self.plan.clone(), self.tier.clone()), |period| {
             (period.plan.clone(), period.tier.clone())
         });
+        let mut tier_until = timeline::tier_until(periods, now).unwrap_or(paid_until);
+        let mut next_tier = timeline::next_tier(periods, now).map(str::to_owned);
+        let mut trial = current.is_some_and(|period| period.source == Source::Trial.as_str());
+        let services = match (product, current) {
+            (Some(product), Some(period)) => {
+                crate::service_grants::granted_by(product, &period.tier)
+            }
+            _ => Services::NONE,
+        };
+        let licence = self.perpetual_tier.clone().zip(self.perpetual_plan.clone());
+        if let Some((licence_tier, licence_plan)) = &licence {
+            let rank = |tier: &str| {
+                product
+                    .and_then(|product| product.tier(tier))
+                    .map_or(0, |tier| tier.rank)
+            };
+            if current.is_none_or(|period| rank(&period.tier) < rank(licence_tier)) {
+                // No time of the licence's tier or a higher one runs: the licence holds.
+                plan.clone_from(licence_plan);
+                tier.clone_from(licence_tier);
+                tier_until = paid_until;
+                next_tier = None;
+                trial = false;
+            } else if next_tier.is_none() && tier != *licence_tier {
+                // A higher tier runs until its time ends; the licence's tier follows.
+                next_tier = Some(licence_tier.clone());
+            }
+        }
         let base_seats = if tier == self.seats_tier {
             self.seats
         } else {
@@ -179,9 +237,9 @@ impl EntitlementRow {
             product: self.product,
             account_ref: self.account_ref,
             plan,
-            tier_until: timeline::tier_until(periods, now).unwrap_or(paid_until),
-            next_tier: timeline::next_tier(periods, now).map(str::to_owned),
-            trial: current.is_some_and(|period| period.source == Source::Trial.as_str()),
+            tier_until,
+            next_tier,
+            trial,
             tier,
             paid_until,
             seats: (base_seats + extra_seats).min(MAX_SEATS),
@@ -190,6 +248,9 @@ impl EntitlementRow {
             extra_seats_until: self.extra_seats_until,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            perpetual: licence.is_some(),
+            updates_until: licence.is_some().then_some(paid_until),
+            services,
         }
     }
 }
@@ -358,6 +419,11 @@ pub struct Grant {
     pub actor: String,
     /// When it was made.
     pub granted_at: i64,
+    /// It made a perpetual licence ([`crate::products::PlanKind::Perpetual`]): a grant of a
+    /// perpetual plan to an account without the licence of its tier. Its time is the licence's
+    /// update period; a grant that renews the licence adds update time and is not one.
+    #[sqlx(try_from = "Flag")]
+    pub perpetual: bool,
 }
 
 impl Grant {
@@ -386,7 +452,8 @@ impl Grant {
 }
 
 const GRANT_COLUMNS: &str = "id, plan, tier, tier_rank, starts_at, ends_at, secs, shrunk_secs, \
-     cut_secs, cut_by, revoked_at, revoked_by, order_id, source, source_ref, actor, granted_at";
+     cut_secs, cut_by, revoked_at, revoked_by, order_id, source, source_ref, actor, granted_at, \
+     perpetual";
 
 /// The grants of `user_id` for `product` inside a transaction, oldest first.
 pub(crate) async fn grants_in(
@@ -581,6 +648,10 @@ pub async fn grant_in(
         .execute(&mut **tx)
         .await?;
     }
+    // A perpetual plan makes a licence of its tier, or renews the one the account holds: then
+    // its grant only adds update time.
+    let licence = new.plan.is_perpetual()
+        && !crate::quotes::holds_licence_in(tx, user_id, slug, &tier.id).await?;
     let existing = grants_in(tx, user_id, slug).await?;
     let starts_at = start_of(&existing, tier.rank, now);
     let secs = new
@@ -596,8 +667,8 @@ pub async fn grant_in(
     let id = db::next_id(tx, "entitlement_grants").await?;
     sqlx::query(
         "INSERT INTO entitlement_grants (id, user_id, product, plan, tier, tier_rank, starts_at, \
-         ends_at, secs, order_id, source, source_ref, actor, granted_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ends_at, secs, order_id, source, source_ref, actor, granted_at, perpetual) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(user_id)
@@ -613,6 +684,7 @@ pub async fn grant_in(
     .bind(new.source_ref)
     .bind(new.actor.as_str())
     .bind(now)
+    .bind(licence)
     .execute(&mut **tx)
     .await?;
     relayout_in(tx, Some(new.product), user_id, slug, now).await?;
@@ -646,6 +718,11 @@ pub async fn grant_in(
         "source": new.source.as_str(),
         "source_ref": new.source_ref,
     });
+    if grant.perpetual {
+        details["perpetual"] = json!(true);
+    } else if new.plan.is_perpetual() {
+        details["updates"] = json!(true);
+    }
     if let Some(adjust) = new.adjust {
         details["adjusted"] = json!({
             "months": adjust.months,
@@ -762,21 +839,34 @@ pub(crate) async fn relayout_in(
         Some(product) if tier != row.seats_tier => (product.seats_of(&tier), tier.clone()),
         _ => (row.seats, row.seats_tier.clone()),
     };
+    let licence = perpetual_licence(&grants);
     sqlx::query(
         "UPDATE entitlements SET plan = ?, tier = ?, paid_until = ?, seats = ?, seats_tier = ?, \
-         updated_at = ? WHERE user_id = ? AND product = ?",
+         perpetual_tier = ?, perpetual_plan = ?, updated_at = ? WHERE user_id = ? AND product = ?",
     )
     .bind(&plan)
     .bind(&tier)
     .bind(paid_until)
     .bind(seats)
     .bind(&seats_tier)
+    .bind(licence.map(|grant| grant.tier.as_str()))
+    .bind(licence.map(|grant| grant.plan.as_str()))
     .bind(now)
     .bind(user_id)
     .bind(slug)
     .execute(&mut **tx)
     .await?;
+    crate::service_grants::refresh_in(tx, product, user_id, slug, &periods, now).await?;
     Ok(())
+}
+
+/// The perpetual licence `grants` hold: the perpetual grant of the highest rank that no full
+/// refund took back, the latest among those of that rank.
+fn perpetual_licence(grants: &[Grant]) -> Option<&Grant> {
+    grants
+        .iter()
+        .filter(|grant| grant.perpetual && grant.revoked_at.is_none())
+        .max_by_key(|grant| (grant.tier_rank, grant.id))
 }
 
 /// Cuts the grants of `left` (from [`crate::quotes::upgrade_in`]) for the upgrade order
@@ -1116,9 +1206,11 @@ pub async fn issue(
             return Ok(Issued::TooManyDevices(view));
         }
     }
-    let mut expires_at = now
-        .saturating_add(settings.lifetime)
-        .min(entitlement.paid_until.saturating_add(settings.grace));
+    // A perpetual licence never lapses: only the token's lifetime bounds it.
+    let mut expires_at = now.saturating_add(settings.lifetime);
+    if !entitlement.perpetual {
+        expires_at = expires_at.min(entitlement.paid_until.saturating_add(settings.grace));
+    }
     // Another tier follows: the device renews when it starts, and learns of it.
     if entitlement.next_tier.is_some() && entitlement.tier_until > now {
         expires_at = expires_at.min(entitlement.tier_until);
@@ -1140,6 +1232,8 @@ pub async fn issue(
         issued_at: now,
         expires_at,
         id: licence::random_id("l_"),
+        perpetual: entitlement.perpetual,
+        updates_until: entitlement.updates_until,
         claims,
     };
     let stored = StoredLicence {

@@ -823,10 +823,11 @@ fn is_code(code: &str) -> bool {
     (1..=256).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// What the mini program reads of `account` on the server of `state`: the account's switches
-/// (`services`), whether this server offers each service at all (`offered`, as the account page
-/// shows it), since when the WeChat is bound, whether the account has a web login password
-/// (without one it can delete itself), and whether it may still change its username.
+/// What the mini program reads of `account` on the server of `state`: the services the account
+/// may use now (`services`: its switches, or what an entitlement grants), whether this server
+/// offers each service at all (`offered`, as the account page shows it), since when the WeChat
+/// is bound, whether the account has a web login password (without one it can delete itself),
+/// and whether it may still change its username.
 fn account_json(state: &AppState, account: &Account) -> serde_json::Value {
     let services = account.services;
     let offered = |service| service_view::offered(state, service);
@@ -863,12 +864,36 @@ async fn account_with_products(state: &AppState, account: &Account) -> Response 
         Ok(products) => body["products"] = products,
         Err(err) => return database(&err, "read the account's products"),
     }
+    match gono_server_core::service_grants::of_user(&state.db, account.user_id).await {
+        Ok(grants) => body["granted"] = granted_json(state, &grants),
+        Err(err) => return database(&err, "read the account's service grants"),
+    }
     let now = db::unix_now();
     match crate::files::account::storage::status(state, account.user_id, now).await {
         Ok(status) => body["storage"] = crate::files::account::storage::json(&status, now),
         Err(err) => return database(&err, "read the account's storage"),
     }
     json(StatusCode::OK, &body)
+}
+
+/// `granted` of `GET account`: the services entitlements grant the account now, each with the
+/// product (and its name), the tier that runs and when the stretch that grants it ends.
+fn granted_json(
+    state: &AppState,
+    grants: &[gono_server_core::service_grants::ServiceGrant],
+) -> serde_json::Value {
+    grants
+        .iter()
+        .map(|grant| {
+            serde_json::json!({
+                "service": grant.service.as_str(),
+                "product": grant.product,
+                "name": state.products.name(&grant.product, true),
+                "tier": grant.tier,
+                "ends_at": grant.ends_at,
+            })
+        })
+        .collect()
 }
 
 /// The answer that hands over a new session.
@@ -1379,8 +1404,9 @@ pub async fn show_device(
 }
 
 /// The summary of a licence-only product for the account: `product`, its `name`, the
-/// `entitlement` (`plan`, `tier`, `paid_until`, `active`, and `plan_name`, the plan's name
-/// for people; `null` without one) and the `seats` (`taken`, `limit`).
+/// `entitlement` (`plan`, `tier`, `paid_until`, `active`, for a perpetual licence `perpetual`
+/// and `updates_until`, the `services` it grants now, and `plan_name`, the plan's name for
+/// people; `null` without one) and the `seats` (`taken`, `limit`).
 fn product_summary(
     state: &AppState,
     product: &str,

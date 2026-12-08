@@ -311,11 +311,14 @@ pub async fn complete(pool: &Pool, poll_token: &str, now: i64) -> Result<Option<
         .await?;
     // The account may have been disabled, or lost WebDAV, since it granted the flow: the flow
     // is used up without an app password then.
-    let user: Option<(Text, Flag, Flag)> =
-        sqlx::query_as("SELECT username, enabled, service_webdav FROM users WHERE id = ?")
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let user: Option<(Text, Flag, Flag)> = sqlx::query_as(concat!(
+        "SELECT u.username, u.enabled, ",
+        crate::services::effective!("webdav"),
+        " FROM users u WHERE u.id = ?"
+    ))
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some((Text(username), Flag(true), Flag(true))) = user else {
         tx.commit().await?;
         return Ok(None);
@@ -483,11 +486,14 @@ pub async fn complete_device(
         .bind(flow_id)
         .execute(&mut *tx)
         .await?;
-    let user: Option<(Text, Flag, Flag)> =
-        sqlx::query_as("SELECT username, enabled, service_direct FROM users WHERE id = ?")
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let user: Option<(Text, Flag, Flag)> = sqlx::query_as(concat!(
+        "SELECT u.username, u.enabled, ",
+        crate::services::effective!("direct"),
+        " FROM users u WHERE u.id = ?"
+    ))
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     let (Some((Text(username), Flag(true), direct)), Some(endpoint_id)) =
         (user, EndpointId::from_slice(&endpoint_id))
     else {

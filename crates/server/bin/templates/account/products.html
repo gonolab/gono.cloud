@@ -15,7 +15,7 @@
   <section class="panel" aria-labelledby="product-{{ product.slug }}-title">
     <div class="panel-head"><div><h2 id="product-{{ product.slug }}-title">{{ product.name }}</h2><p class="muted small">{{ chrome.t.products_note }}</p></div></div>
     <div class="panel-body">
-      <dl class="facts"><dt>{{ chrome.t.product_subscription }}</dt><dd>{% if product.active %}{{ product.plan }}{% else %}<span class="muted">{{ product.plan }}</span>{% endif %}</dd><dt>{{ chrome.t.product_seats_label }}</dt><dd>{{ product.seats }}</dd></dl>
+      <dl class="facts"><dt>{{ chrome.t.product_subscription }}</dt><dd>{% if product.active %}{{ product.plan }}{% else %}<span class="muted">{{ product.plan }}</span>{% endif %}{% if let Some(services) = product.services %}<div class="muted small">{{ services }}</div>{% endif %}</dd><dt>{{ chrome.t.product_seats_label }}</dt><dd>{{ product.seats }}</dd></dl>
       {%- if let Some(ending) = product.ending %}
       <div class="flash warn" role="status">{{ ending }}</div>
       {%- endif %}

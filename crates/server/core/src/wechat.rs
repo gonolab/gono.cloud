@@ -274,9 +274,9 @@ impl AccountRow {
 /// The account `user_id` with its `enabled` flag, inside `tx`.
 async fn account_in(tx: &mut db::Tx, user_id: i64) -> Result<Option<AccountRow>> {
     let sql = format!(
-        "SELECT id, username, display_name, enabled, {}, {} FROM users WHERE id = ?",
-        crate::services::COLUMNS,
-        account_columns("users")
+        "SELECT u.id, u.username, u.display_name, u.enabled, {}, {} FROM users u WHERE u.id = ?",
+        crate::services::EFFECTIVE_USER_COLUMNS,
+        account_columns("u")
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
@@ -693,7 +693,7 @@ pub async fn lookup(pool: &Pool, app_id: &str, token: &str, now: i64) -> Result<
          FROM mp_sessions s JOIN external_identities i ON i.id = s.identity_id \
          JOIN users u ON u.id = i.user_id \
          WHERE s.token_hash = ? AND i.provider = 'wechat' AND i.realm = ?",
-        crate::services::USER_COLUMNS,
+        crate::services::EFFECTIVE_USER_COLUMNS,
         account_columns("u")
     );
     let row: Option<SessionRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))

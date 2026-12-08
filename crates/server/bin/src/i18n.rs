@@ -705,6 +705,14 @@ texts! {
     pay_err_quantity: "The quantity is out of range.", "数量超出范围。";
     pay_err_sign_in: "Sign in to buy this.", "请登录后购买。";
     pay_err_nothing_to_upgrade: "There is no time of a lower tier to upgrade.", "没有可升级的较低档次时长。";
+    svc_granted: "Through {} until {}", "由{}提供，至 {}";
+    pay_err_perpetual: "A perpetual licence is bought at its price, not as an upgrade.", "永久许可按其价格购买，不能以升级方式购买。";
+    plan_perpetual: "Perpetual licence", "永久许可";
+    buy_perpetual: "Yours for good, with {} of updates", "永久使用，含 {}更新";
+    buy_renew_updates: "Renew updates: {}", "续期更新：{}";
+    prod_perpetual: "Perpetual licence, updates until {}", "永久许可，更新期至 {}";
+    prod_perpetual_ended: "Perpetual licence, updates ended {}", "永久许可，更新期已于 {} 结束";
+    prod_services: "Includes: {}", "包含：{}";
     pay_err_no_seats: "Add-on seats need a running subscription whose tier sells them.", "加购席位需要当前档次支持加购的有效订阅。";
     notice_trial_started: "Your free trial started.", "免费试用已开始。";
     product_trial: "{} (free trial)", "{}（免费试用）";
@@ -1438,6 +1446,8 @@ texts! {
     mail_identity_text: "Your {} account {} was linked to the account {} at\n{}, because it has this address. It signs in to\nthe account from now on, without two-step verification.\n\nIf this was you, there is nothing to do. If it was not, unbind it on\nthe account page (Ways to sign in), change your password, and secure\nthis mailbox: whoever can read it could do the same.\n", "你的 {} 账号 {} 已关联到 {}（{}）\n上的账号，因为它使用这个邮箱。以后可以用它登录这个账号，\n不需要两步验证。\n\n如果是你本人操作，无需处理。如果不是，请在账户页的\n“登录方式”中解除它，修改密码，并保护好这个邮箱：\n能读这个邮箱的人也能这样做。\n";
     mail_ending_subject: "{} subscription ends soon", "Gono Cloud：{}订阅即将到期";
     mail_ending_text: "Your {} subscription (account {} at {}) ends on\n{}.\n\nTo renew it, or to redeem a code, go to\n{}\n\nIf you renewed already, there is nothing to do.\n", "你的{}订阅（账号 {}，{}）将于\n{}到期。\n\n续费或兑换激活码，请前往\n{}\n\n如果已经续费，无需处理。\n";
+    mail_updates_ending_subject: "{} updates end soon", "Gono Cloud：{}升级期即将结束";
+    mail_updates_ending_text: "The update period of your {} licence (account {} at {}) ends on\n{}.\n\nThe licence stays yours: the versions released until then keep working. To renew\nupdates, or to redeem a code, go to\n{}\n\nIf you renewed already, there is nothing to do.\n", "你的{}永久许可（账号 {}，{}）的升级期将于\n{}结束。\n\n许可本身永久有效：此前发布的版本可一直使用。续费升级期或兑换激活码，请前往\n{}\n\n如果已经续费，无需处理。\n";
     mail_trial_ending_subject: "{} free trial ends soon", "Gono Cloud：{}免费试用即将结束";
     mail_trial_ending_text: "Your free trial of {} (account {} at {}) ends on\n{}.\n\nTo go on with a plan, or to redeem a code, go to\n{}\n\nIf you bought a plan already, there is nothing to do.\n", "你的{}免费试用（账号 {}，{}）将于\n{}结束。\n\n购买时长或兑换激活码，请前往\n{}\n\n如果已经购买，无需处理。\n";
     mail_quota_subject: "Gono Cloud: your account is over its storage quota", "Gono Cloud：你的账号超出了存储配额";

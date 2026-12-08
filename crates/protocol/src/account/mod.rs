@@ -119,6 +119,19 @@ pub struct Entitlement {
     /// What runs now is a free trial.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trial: bool,
+    /// A perpetual licence: the account holds `tier` for good, and `active` stays true after
+    /// `paid_until`. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub perpetual: bool,
+    /// Of a perpetual licence: the end of its update period, UNIX seconds (`paid_until`).
+    /// Releases of the product made before then are covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates_until: Option<i64>,
+    /// The server's services the entitlement gives the account now (`files`, `webdav`, `s3`,
+    /// `direct`, `relay`), as if an admin had switched them on: those of the tier whose time
+    /// runs. Left out when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<String>,
 }
 
 /// How many devices may hold a licence at once, and how many do.

@@ -1381,10 +1381,14 @@ pub async fn account_access(
     user_id: i64,
     require_two_factor: bool,
 ) -> Result<AccountAccess> {
-    let row: Option<(Flag, Flag, Flag, Flag)> = sqlx::query_as(
-        "SELECT u.enabled, u.service_direct, u.service_relay, t.user_id IS NOT NULL \
-         FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.id = ?",
-    )
+    let row: Option<(Flag, Flag, Flag, Flag)> = sqlx::query_as(concat!(
+        "SELECT u.enabled, ",
+        crate::services::effective!("direct"),
+        ", ",
+        crate::services::effective!("relay"),
+        ", t.user_id IS NOT NULL \
+         FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.id = ?"
+    ))
     .bind(user_id)
     .fetch_optional(pool)
     .await?;
@@ -1409,10 +1413,14 @@ pub async fn enabled_account_access(
     pool: &Pool,
     require_two_factor: bool,
 ) -> Result<Vec<(i64, AccountAccess)>> {
-    let rows: Vec<(i64, Flag, Flag, Flag)> = sqlx::query_as(
-        "SELECT u.id, u.service_direct, u.service_relay, t.user_id IS NOT NULL \
-         FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.enabled = 1",
-    )
+    let rows: Vec<(i64, Flag, Flag, Flag)> = sqlx::query_as(concat!(
+        "SELECT u.id, ",
+        crate::services::effective!("direct"),
+        ", ",
+        crate::services::effective!("relay"),
+        ", t.user_id IS NOT NULL \
+         FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.enabled = 1"
+    ))
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -1447,12 +1455,15 @@ pub async fn admissible(
     products: &Products,
     require_two_factor: bool,
 ) -> Result<Vec<(EndpointId, bool)>> {
-    let rows: Vec<(Vec<u8>, Text, Flag)> = sqlx::query_as(
-        "SELECT d.endpoint_id, d.product, u.service_relay FROM devices d \
+    let rows: Vec<(Vec<u8>, Text, Flag)> = sqlx::query_as(concat!(
+        "SELECT d.endpoint_id, d.product, ",
+        crate::services::effective!("relay"),
+        " FROM devices d \
          JOIN users u ON u.id = d.user_id LEFT JOIN two_factor t ON t.user_id = u.id \
-         WHERE d.app_password_id IS NOT NULL AND u.enabled = 1 \
-         AND u.service_direct = 1 AND (? = 0 OR t.user_id IS NOT NULL)",
-    )
+         WHERE d.app_password_id IS NOT NULL AND u.enabled = 1 AND ",
+        crate::services::effective!("direct"),
+        " AND (? = 0 OR t.user_id IS NOT NULL)"
+    ))
     .bind(require_two_factor)
     .fetch_all(pool)
     .await?;
@@ -1489,10 +1500,13 @@ pub async fn remote_access_accounts(
     pool: &Pool,
     require_two_factor: bool,
 ) -> Result<Vec<(i64, bool)>> {
-    let rows: Vec<(i64, Flag)> = sqlx::query_as(
-        "SELECT u.id, u.service_relay FROM users u LEFT JOIN two_factor t ON t.user_id = u.id \
-         WHERE u.enabled = 1 AND u.service_direct = 1 AND (? = 0 OR t.user_id IS NOT NULL)",
-    )
+    let rows: Vec<(i64, Flag)> = sqlx::query_as(concat!(
+        "SELECT u.id, ",
+        crate::services::effective!("relay"),
+        " FROM users u LEFT JOIN two_factor t ON t.user_id = u.id WHERE u.enabled = 1 AND ",
+        crate::services::effective!("direct"),
+        " AND (? = 0 OR t.user_id IS NOT NULL)"
+    ))
     .bind(require_two_factor)
     .fetch_all(pool)
     .await?;

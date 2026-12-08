@@ -16,10 +16,13 @@
 //!   counted against a cap of their own, and removing one signs it out.
 //! - **Tiers** ([`Tier`], `[products.<slug>.tiers.<id>]`) order what a product sells, from the
 //!   lowest rank up (basic, pro). A tier sets the seats of an entitlement and the features its
-//!   licence tokens carry; its quota and services are kept for the features that use them. A
-//!   product without tiers has one, [`DEFAULT_TIER`].
+//!   licence tokens carry, the storage quota of its accounts ([`crate::quota`]) and the
+//!   services of this server it opens ([`crate::service_grants`]). A product without tiers has
+//!   one, [`DEFAULT_TIER`].
 //! - **Plans** ([`Plan`], `[products.<slug>.plans.<id>]`) are what a grant adds: calendar
-//!   months or days of one tier. Entitlements, codes and orders keep a plan by its ID.
+//!   months or days of one tier. Entitlements, codes and orders keep a plan by its ID. A
+//!   perpetual plan ([`PlanKind::Perpetual`]) gives its tier for good, with `updates_months` of
+//!   updates; buying it again adds update time.
 //! - **A sale** (`[products.<slug>.sale]`, [`crate::sales::Sale`]) prices the plans of a
 //!   licence-only product, one price list per currency.
 
@@ -92,7 +95,8 @@ pub struct Tier {
     /// configuration). Kept for the quotas of storage plans.
     #[serde(default, deserialize_with = "size")]
     pub quota: Option<u64>,
-    /// The services an active entitlement of this tier switches on. Kept for service grants.
+    /// The services of this server a running period of this tier opens
+    /// ([`crate::service_grants`]).
     #[serde(default)]
     pub services: Vec<String>,
     /// What licence tokens of this tier carry in `features`: `[a-z0-9][a-z0-9._-]{0,63}`
@@ -143,6 +147,28 @@ impl Length {
     }
 }
 
+/// What a grant of a plan is ([`Plan::kind`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlanKind {
+    /// Time of its tier: the entitlement lapses when its time runs out. The default.
+    #[default]
+    Period,
+    /// A perpetual licence of its tier (template T2): the entitlement never lapses, and the
+    /// grant's time (`updates_months`) is its update period, which renewing lengthens.
+    Perpetual,
+}
+
+impl PlanKind {
+    /// The configured form: `period`, `perpetual`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Period => "period",
+            Self::Perpetual => "perpetual",
+        }
+    }
+}
+
 /// A plan of a product (`[products.<slug>.plans.<id>]`): what a grant adds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,12 +181,19 @@ pub struct Plan {
     /// product with tiers does not have.
     #[serde(default = "default_tier")]
     pub tier: String,
-    /// Calendar months it adds; exactly one of `months` and `days`.
+    /// `period` (the default) or `perpetual` ([`PlanKind`]).
+    #[serde(default)]
+    pub kind: PlanKind,
+    /// Calendar months it adds; exactly one of `months` and `days` for a period plan.
     #[serde(default)]
     pub months: Option<u32>,
     /// Days it adds.
     #[serde(default)]
     pub days: Option<u32>,
+    /// The calendar months of updates a perpetual plan gives with its licence, and each
+    /// renewal adds: its only length.
+    #[serde(default)]
+    pub updates_months: Option<u32>,
     /// Its name for people, `Monthly`; made from its length when unset.
     #[serde(default)]
     pub name: Option<String>,
@@ -183,13 +216,21 @@ fn default_tier() -> String {
 }
 
 impl Plan {
-    /// How long a grant of it runs. A plan that gives neither months nor days (which
-    /// [`Products::validate`] refuses) runs no time.
+    /// How long a grant of it runs on the time line: a perpetual plan's update period. A plan
+    /// that gives no length (which [`Products::validate`] refuses) runs no time.
     pub fn length(&self) -> Length {
+        if self.is_perpetual() {
+            return Length::Months(self.updates_months.unwrap_or(0));
+        }
         match (self.months, self.days) {
             (Some(months), _) => Length::Months(months),
             (None, days) => Length::Days(days.unwrap_or(0)),
         }
+    }
+
+    /// Whether it is a perpetual licence ([`PlanKind::Perpetual`]).
+    pub fn is_perpetual(&self) -> bool {
+        self.kind == PlanKind::Perpetual
     }
 
     /// Its configured name, in Chinese if `chinese` (the English one when it has no Chinese
@@ -250,8 +291,8 @@ pub struct Product {
     /// are key files.
     #[serde(default)]
     pub settings: PluginSettings,
-    /// The services an active entitlement switches on, beyond those of its tier. Kept for
-    /// service grants.
+    /// The services of this server a running period of any tier opens, beyond those of the tier
+    /// ([`crate::service_grants`]).
     #[serde(default)]
     pub services: Vec<String>,
     /// Its tiers, lowest rank first; one, [`DEFAULT_TIER`], when it declares none.
@@ -717,17 +758,46 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
                 "{table}: a plan ID is 1 to 32 lower-case letters, digits and '-'"
             ));
         }
-        match (plan.months, plan.days) {
-            (Some(_), Some(_)) | (None, None) => {
+        match (plan.kind, plan.months, plan.days, plan.updates_months) {
+            (PlanKind::Period, _, _, Some(_)) => {
+                fail(format!(
+                    "{table}: updates_months is for kind = \"perpetual\"; a period plan gives \
+                     months or days"
+                ));
+            }
+            (PlanKind::Period, Some(_), Some(_), _) | (PlanKind::Period, None, None, _) => {
                 fail(format!("{table}: give months or days, one of them"));
             }
-            (Some(months), None) if !(1..=MAX_PLAN_MONTHS).contains(&months) => {
+            (PlanKind::Period, Some(months), None, _)
+                if !(1..=MAX_PLAN_MONTHS).contains(&months) =>
+            {
                 fail(format!("{table}: months must be 1 to {MAX_PLAN_MONTHS}"));
             }
-            (None, Some(days)) if !(1..=MAX_PLAN_DAYS).contains(&days) => {
+            (PlanKind::Period, None, Some(days), _) if !(1..=MAX_PLAN_DAYS).contains(&days) => {
                 fail(format!("{table}: days must be 1 to {MAX_PLAN_DAYS}"));
             }
+            (PlanKind::Perpetual, months, days, _) if months.is_some() || days.is_some() => {
+                fail(format!(
+                    "{table}: a perpetual plan gives updates_months, not months or days"
+                ));
+            }
+            (PlanKind::Perpetual, _, _, None) => {
+                fail(format!(
+                    "{table}: a perpetual plan needs updates_months, the months of updates its \
+                     licence includes"
+                ));
+            }
+            (PlanKind::Perpetual, _, _, Some(months))
+                if !(1..=MAX_PLAN_MONTHS).contains(&months) =>
+            {
+                fail(format!(
+                    "{table}: updates_months must be 1 to {MAX_PLAN_MONTHS}"
+                ));
+            }
             _ => {}
+        }
+        if plan.is_perpetual() && plan.trial {
+            fail(format!("{table}: a perpetual plan cannot be a free trial"));
         }
         if product.tier(&plan.tier).is_none() {
             let tiers: Vec<&str> = product.tiers.iter().map(|tier| tier.id.as_str()).collect();
@@ -756,6 +826,11 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
                 Some(target) if target.trial => {
                     fail(format!(
                         "{table}: converts_to must name a plan that is no trial"
+                    ));
+                }
+                Some(target) if target.is_perpetual() => {
+                    fail(format!(
+                        "{table}: converts_to must name a period plan, not a perpetual one"
                     ));
                 }
                 Some(_) => {}

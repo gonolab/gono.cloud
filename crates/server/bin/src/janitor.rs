@@ -54,6 +54,10 @@
 //! ([`EventDelivery`]): in order per product and account, at least once, under the lease
 //! `events` and a claim per event, failures tried again with backoff up to a day and dead after
 //! seven days ([`events`]).
+//!
+//! **Services that entitlements grant** follow their time lines apart from the passes too, every
+//! [`service_grants::JOB_SECS`] ([`ServiceGrants`]), under the lease `service-grants`: the
+//! accounts whose granted services change by now get their rows of `service_grants` again.
 
 use std::{sync::Arc, time::Duration};
 
@@ -63,7 +67,7 @@ use gono_server_core::{
     plugin_store,
     products::Products,
     quota::{self, Quotas},
-    sales, sign_in_codes,
+    sales, service_grants, sign_in_codes,
     storage::DataLayout,
     users, web_sessions, wechat,
 };
@@ -381,7 +385,7 @@ impl Janitor {
                         product,
                         due.paid_until,
                         utc_offset,
-                        due.trial,
+                        mail::Ending::of(&due),
                     )
                 });
                 if let Err(err) = reminders
@@ -547,6 +551,53 @@ impl EventDelivery {
     pub fn spawn(self) -> JoinHandle<()> {
         tokio::spawn(async move {
             let mut ticks = tokio::time::interval(EVENT_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                self.run_once().await;
+            }
+        })
+    }
+}
+
+/// The most accounts one refresh of granted services takes; the rest wait for the next.
+pub const SERVICE_GRANTS_PER_PASS: i64 = 500;
+
+/// Keeps the services that entitlements grant in step with their time lines
+/// ([`service_grants`]): when a stretch that grants a service ends, the account loses it within
+/// [`service_grants::JOB_SECS`].
+#[derive(Debug, Clone)]
+pub struct ServiceGrants {
+    /// The database.
+    pub db: db::Pool,
+    /// The products, with the services their tiers grant.
+    pub products: Arc<Products>,
+}
+
+impl ServiceGrants {
+    /// Refreshes the accounts whose granted services change by now, if this instance holds the
+    /// job. Returns how many it refreshed.
+    pub async fn run_once(&self) -> usize {
+        let now = db::unix_now();
+        let secs = service_grants::JOB_SECS as i64 * 2;
+        if !holds(&self.db, "service-grants", secs, now).await {
+            return 0;
+        }
+        match service_grants::refresh_due(&self.db, &self.products, now, SERVICE_GRANTS_PER_PASS)
+            .await
+        {
+            Ok(refreshed) => refreshed,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot refresh the services that entitlements grant");
+                0
+            }
+        }
+    }
+
+    /// Starts the background task. It runs until the runtime shuts down.
+    pub fn spawn(self) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(Duration::from_secs(service_grants::JOB_SECS));
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticks.tick().await;

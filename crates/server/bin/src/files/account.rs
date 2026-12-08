@@ -100,6 +100,7 @@ use gono_server_core::{
     db, deletion,
     devices::{self, Device, EndpointId, RevokedBy},
     password,
+    service_grants::{self, ServiceGrant},
     services::Service,
     two_factor::{self, TurnedOff},
     users, web_sessions,
@@ -392,6 +393,8 @@ struct ServiceLine {
     offered: bool,
     /// Its tab, or the file UI ([`Tab::href`]).
     href: String,
+    /// What grants it besides its switch ([`service_view::granted`]).
+    granted: Option<String>,
 }
 
 /// Whether the overview's forms ask to confirm it is you ([`confirmation`]).
@@ -756,6 +759,10 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
                 Ok(status) => storage::view(state, visitor.lang(), &status, now),
                 Err(err) => return internal(visitor, "storage", &err),
             };
+            let grants = match service_grants::of_user(&state.db, visitor.user.user_id).await {
+                Ok(grants) => grants,
+                Err(err) => return internal(visitor, "service grants", &err),
+            };
             let t = visitor.t();
             let page = OverviewPage {
                 storage,
@@ -770,7 +777,7 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
                 blockers: review.blockers.iter().map(orders::blocker_line).collect(),
                 chrome,
                 frame,
-                services: service_lines(state, visitor),
+                services: service_lines(state, visitor, &grants, now),
                 methods,
                 email,
                 display_name: visitor.user.display_name.clone(),
@@ -847,8 +854,14 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
     }
 }
 
-/// The services of the visitor's account, for the overview.
-fn service_lines(state: &AppState, visitor: &Visitor) -> Vec<ServiceLine> {
+/// The services of the visitor's account, for the overview: those it may use (its switches or
+/// an entitlement's), with what grants them (`grants`).
+fn service_lines(
+    state: &AppState,
+    visitor: &Visitor,
+    grants: &[ServiceGrant],
+    now: i64,
+) -> Vec<ServiceLine> {
     let t = visitor.t();
     Service::ALL
         .into_iter()
@@ -858,6 +871,9 @@ fn service_lines(state: &AppState, visitor: &Visitor) -> Vec<ServiceLine> {
             on: visitor.user.services.has(service),
             offered: service_view::offered(state, service),
             href: Tab::href(service),
+            granted: service_view::granted(t, &state.products, grants, service, |at| {
+                when(visitor.lang(), now, at).0
+            }),
         })
         .collect()
 }

@@ -68,6 +68,8 @@ pub fn quote_json(quote: &Quote) -> Value {
         "amount": quote.amount,
         "secs": quote.secs,
         "until": quote.until,
+        "perpetual": quote.perpetual,
+        "renewal": quote.renewal,
     })
 }
 

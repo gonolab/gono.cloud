@@ -161,6 +161,13 @@ pub fn entitlement(entitlement: &entitlements::Entitlement, grace: i64, now: i64
         tier_until: Some(entitlement.tier_until),
         next_tier: entitlement.next_tier.clone(),
         trial: entitlement.trial,
+        perpetual: entitlement.perpetual,
+        updates_until: entitlement.updates_until,
+        services: entitlement
+            .services
+            .enabled()
+            .map(|service| service.as_str().to_owned())
+            .collect(),
     }
 }
 
