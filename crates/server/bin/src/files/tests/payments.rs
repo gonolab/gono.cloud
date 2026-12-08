@@ -267,6 +267,11 @@ percent_off = 100
 "
     );
     f.state.products = Arc::new(Products::from_toml(&registry).unwrap());
+    fake_channel(f)
+}
+
+/// Runs the fake channel `fake-pay` (CNY) as the server's only payment plugin.
+pub(super) fn fake_channel(f: &mut Fixture) -> Arc<Fake> {
     let fake = Fake::new();
     let mut set = Set::default();
     set.payments

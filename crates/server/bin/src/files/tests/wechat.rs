@@ -2681,6 +2681,50 @@ async fn the_mini_program_quotes_when_the_updates_of_a_perpetual_licence_end() {
 }
 
 #[tokio::test]
+async fn the_mini_program_quotes_the_upgrade_of_a_perpetual_licence() {
+    use gono_server_core::entitlements::{self, NewGrant, Source};
+
+    const QUOTE: &str = "/gono/v1/wechat/products/suite/quote?kind=upgrade&plan=pro";
+    let (mut f, api, _) = with_wechat(None).await;
+    super::offer_products(&mut f).await;
+    f.state.products = Arc::new(super::grants::products());
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+
+    // Without a licence of a lower tier, a perpetual plan is no upgrade.
+    let refused = mini.with_bearer("GET", QUOTE, &session).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.json()["error"], "perpetual");
+
+    let now = db::unix_now();
+    let (found, plan) = f.state.products.plan("suite", "standard").unwrap();
+    entitlements::grant(
+        &f.state.db,
+        &f.state.products,
+        alice(&f).await.id,
+        &NewGrant::of(found, plan, Source::Admin, audit::Actor::Cli),
+        now,
+    )
+    .await
+    .unwrap();
+    let quote = mini.with_bearer("GET", QUOTE, &session).await.json();
+    assert_eq!(quote["kind"], "upgrade", "{quote}");
+    assert_eq!(quote["perpetual"], true, "{quote}");
+    assert_eq!(quote["list"], 20_000, "{quote}");
+    assert_eq!(quote["licence_list"], 19_800, "{quote}");
+    assert_eq!(quote["credit"], 0, "{quote}");
+    assert_eq!(quote["amount"], 20_000, "{quote}");
+    assert_eq!(quote["replaces"], "standard", "{quote}");
+    assert_eq!(quote["updates_until"], quote["until"], "{quote}");
+    let prices = mini
+        .with_bearer("GET", "/gono/v1/wechat/products/suite/prices", &session)
+        .await
+        .json();
+    assert_eq!(prices["upgrades"][0]["plan"], "pro", "{prices}");
+    assert_eq!(prices["upgrades"][0]["amount"], 20_000, "{prices}");
+}
+
+#[tokio::test]
 async fn the_mini_program_shows_a_licence_only_product_and_removes_its_devices_with_a_fresh_code() {
     use gono_server_core::entitlements::{self, NewGrant, Source};
 

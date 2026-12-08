@@ -1,7 +1,7 @@
 //! Perpetual licences (template T2) against a real database (SQLite, or MySQL with
 //! `GONO_TEST_MYSQL_URL`): the licence that never lapses, renewals that add update time at the
-//! renewal price, the subscription above a licence, upgrades refused, refunds, the tokens, and
-//! the template's sample configuration.
+//! renewal price, the subscription above a licence, upgrades by the difference of the list
+//! prices (D44), refunds, the tokens, and the template's sample configuration.
 
 use std::sync::LazyLock;
 
@@ -29,8 +29,8 @@ const DAY: i64 = 86_400;
 const NOW: i64 = 1_796_428_800;
 const PRODUCT: &str = "tool";
 
-/// A product sold as perpetual licences of two tiers with 12 months of updates, a monthly
-/// subscription of the higher tier and a trial.
+/// A product sold as perpetual licences of two tiers with 12 months of updates, monthly
+/// subscriptions of both tiers, a trial, a launch offer and a coupon of half the price.
 static REGISTRY: LazyLock<Products> = LazyLock::new(|| {
     Products::from_toml(
         r#"
@@ -57,6 +57,10 @@ kind = "perpetual"
 tier = "pro"
 updates_months = 12
 
+[products.tool.plans.standard-month]
+tier = "standard"
+months = 1
+
 [products.tool.plans.pro-month]
 tier = "pro"
 months = 1
@@ -69,6 +73,7 @@ trial = true
 [products.tool.sale.prices.CNY]
 standard = "198"
 pro = "398"
+standard-month = "12"
 pro-month = "30"
 
 [products.tool.sale.renewal_prices.CNY]
@@ -80,6 +85,11 @@ ends = 2027-01-04T00:00:00Z
 
 [products.tool.sale.offer.prices.CNY]
 standard = "158"
+pro = "348"
+
+[products.tool.coupons.half]
+percent_off = 50
+plans = ["pro"]
 "#,
     )
     .unwrap()
@@ -132,17 +142,29 @@ async fn quote(
 
 /// Buys plan `plan` for `user_id` at `at`, paid at once.
 async fn buy(pool: &Pool, user_id: i64, plan: &str, at: i64) -> Order {
+    pay(pool, user_id, Kind::Plan, plan, None, at).await
+}
+
+/// Orders `plan` as `kind` with `coupon` for `user_id` at `at`, paid at once.
+async fn pay(
+    pool: &Pool,
+    user_id: i64,
+    kind: Kind,
+    plan: &str,
+    coupon: Option<&str>,
+    at: i64,
+) -> Order {
     let order = orders::create(
         pool,
         &REGISTRY,
         &NewOrder {
             user_id,
             product: PRODUCT,
-            kind: Kind::Plan,
+            kind,
             plan,
             quantity: 1,
             currency: "CNY",
-            coupon: None,
+            coupon,
             channel: "example-pay",
         },
         at,
@@ -178,6 +200,32 @@ async fn grant(
         &REGISTRY,
         user_id,
         &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        at,
+    )
+    .await
+    .unwrap()
+}
+
+/// Refunds all of `order` with `effect` at `at`.
+async fn refund(
+    pool: &Pool,
+    order: &Order,
+    effect: Effect,
+    at: i64,
+) -> Result<refunds::Refund, refunds::Refusal> {
+    refunds::refund(
+        pool,
+        &REGISTRY,
+        &NewRefund {
+            order_id: order.id,
+            amount: order.amount,
+            effect,
+            reason: "test",
+            actor: Actor::Admin,
+            admin: None,
+            channel_ref: None,
+            client_ip: None,
+        },
         at,
     )
     .await
@@ -265,7 +313,7 @@ async fn a_subscription_above_the_licence_falls_back_to_it() {
 }
 
 #[tokio::test]
-async fn holders_renew_at_the_renewal_price_and_cannot_upgrade() {
+async fn holders_renew_at_the_renewal_price() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
 
@@ -319,18 +367,227 @@ async fn holders_renew_at_the_renewal_price_and_cannot_upgrade() {
         Some(6_800)
     );
 
-    // Perpetual licences are not upgrades.
+    // A higher tier's licence bought as a plan costs its price, the offer's while it runs.
     let bob = user(&pool, "bob").await;
     grant(&pool, bob, "standard", NOW).await;
-    assert_eq!(
-        quote(&pool, Some(bob), &ask(Kind::Upgrade, "pro"), NOW + DAY).await,
-        Err(Refusal::Perpetual)
-    );
     let pro = quote(&pool, Some(bob), &ask(Kind::Plan, "pro"), NOW + DAY)
         .await
         .unwrap();
-    assert!(!pro.renewal);
-    assert_eq!(pro.price, 39_800);
+    assert!(!pro.renewal && pro.licence_list.is_none());
+    assert_eq!((pro.basis, pro.price), (Basis::Offer, 34_800));
+}
+
+/// After the launch offer (it ends 30 days after `NOW`).
+const AFTER_OFFER: i64 = NOW + 40 * DAY;
+
+#[tokio::test]
+async fn a_licence_is_upgraded_for_the_difference_and_its_updates_start_again() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let licence = buy(&pool, alice, "standard", AFTER_OFFER).await;
+    let renewal = buy(&pool, alice, "standard", AFTER_OFFER + DAY).await;
+    let updates = add_months(add_months(AFTER_OFFER, 12), 12);
+    assert_eq!((licence.amount, renewal.amount), (19_800, 6_800));
+    assert_eq!(
+        current(&pool, alice, AFTER_OFFER + DAY).await.updates_until,
+        Some(updates)
+    );
+
+    // Pro costs the difference of the two licences' list prices, whatever is left of the
+    // updates; nothing is credited, and the update period starts again with pro's.
+    let at = AFTER_OFFER + 100 * DAY;
+    let upgrade = quote(&pool, Some(alice), &ask(Kind::Upgrade, "pro"), at)
+        .await
+        .unwrap();
+    assert!(upgrade.perpetual && !upgrade.renewal);
+    assert_eq!(
+        (
+            upgrade.list,
+            upgrade.licence_list,
+            upgrade.offer,
+            upgrade.kept,
+            upgrade.credit,
+            upgrade.amount
+        ),
+        (20_000, Some(19_800), None, None, 0, 20_000)
+    );
+    assert_eq!(upgrade.replaces.as_deref(), Some("standard"));
+    assert_eq!(upgrade.until, Some(add_months(at, 12)));
+    let order = pay(&pool, alice, Kind::Upgrade, "pro", None, at).await;
+    assert_eq!((order.amount, order.credit), (20_000, 0));
+    assert_eq!(order.ends_at, Some(add_months(at, 12)));
+    assert_eq!(order.replaces.as_deref(), Some("standard"));
+
+    // The licence is pro's at once, with pro's update period alone.
+    let held = current(&pool, alice, at).await;
+    assert!(held.perpetual);
+    assert_eq!((held.tier.as_str(), held.plan.as_str()), ("pro", "pro"));
+    assert_eq!(held.updates_until, Some(add_months(at, 12)));
+    assert_eq!(held.seats, 4);
+    let later = add_months(at, 12) + DAY;
+    let after = current(&pool, alice, later).await;
+    assert_eq!((after.tier.as_str(), after.plan.as_str()), ("pro", "pro"));
+    assert!(!after.runs(later) && after.is_active(later, 0));
+    // Pro is held now: no second upgrade, and buying pro renews its updates.
+    assert_eq!(
+        quote(&pool, Some(alice), &ask(Kind::Upgrade, "pro"), at + DAY).await,
+        Err(Refusal::Perpetual)
+    );
+    assert!(
+        quote(&pool, Some(alice), &ask(Kind::Plan, "pro"), at + DAY)
+            .await
+            .unwrap()
+            .renewal
+    );
+
+    // The standard orders are refunded only after the upgrade, which took them over.
+    for lower in [&licence, &renewal] {
+        for effect in [Effect::Full, Effect::Keep] {
+            assert_eq!(
+                refund(&pool, lower, effect, at + DAY).await,
+                Err(refunds::Refusal::UpgradeFirst(order.id))
+            );
+        }
+    }
+
+    // Refunding the upgrade gives the standard licence back, with its old update period.
+    refund(&pool, &order, Effect::Full, at + DAY).await.unwrap();
+    let back = current(&pool, alice, at + DAY).await;
+    assert!(back.perpetual);
+    assert_eq!(
+        (back.tier.as_str(), back.plan.as_str()),
+        ("standard", "standard")
+    );
+    assert_eq!(back.updates_until, Some(updates));
+    assert_eq!(back.seats, 2);
+    refund(&pool, &renewal, Effect::Full, at + 2 * DAY)
+        .await
+        .unwrap();
+    assert_eq!(
+        current(&pool, alice, at + 2 * DAY).await.updates_until,
+        Some(add_months(AFTER_OFFER, 12))
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_takes_the_licence_over_after_its_updates_ended() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let licence = buy(&pool, alice, "standard", AFTER_OFFER).await;
+    let at = AFTER_OFFER + 500 * DAY;
+    let order = pay(&pool, alice, Kind::Upgrade, "pro", None, at).await;
+    assert_eq!(order.amount, 20_000);
+    let held = current(&pool, alice, at).await;
+    assert_eq!(held.tier, "pro");
+    assert_eq!(held.updates_until, Some(add_months(at, 12)));
+    // No update time was left to cut, but the licence was: its order waits for the upgrade's.
+    assert_eq!(
+        refund(&pool, &licence, Effect::Full, at + DAY).await,
+        Err(refunds::Refusal::UpgradeFirst(order.id))
+    );
+    refund(&pool, &order, Effect::Full, at + DAY).await.unwrap();
+    let back = current(&pool, alice, at + DAY).await;
+    assert_eq!(back.tier, "standard");
+    assert_eq!(back.updates_until, Some(add_months(AFTER_OFFER, 12)));
+}
+
+#[tokio::test]
+async fn offers_and_coupons_apply_to_the_difference() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    // A licence given for nothing is worth its plan's list price all the same.
+    grant(&pool, alice, "standard", NOW).await;
+
+    // While the offer runs, pro's offer price less standard's list price.
+    let offered = quote(&pool, Some(alice), &ask(Kind::Upgrade, "pro"), NOW + DAY)
+        .await
+        .unwrap();
+    assert_eq!(
+        (offered.list, offered.offer, offered.basis, offered.amount),
+        (20_000, Some(15_000), Basis::Offer, 15_000)
+    );
+    // A coupon of half takes half the difference, below the offer.
+    let half = Ask {
+        coupon: Some("half"),
+        ..ask(Kind::Upgrade, "pro")
+    };
+    let coupon = quote(&pool, Some(alice), &half, NOW + DAY).await.unwrap();
+    assert_eq!(
+        (coupon.coupon_price, coupon.basis, coupon.amount),
+        (Some(10_000), Basis::Coupon, 10_000)
+    );
+    assert_eq!(coupon.discount(), 10_000);
+
+    // Paid at the offer, the upgrade keeps no price: it is a difference, not pro's price.
+    let order = pay(&pool, alice, Kind::Upgrade, "pro", None, NOW + DAY).await;
+    assert_eq!(order.amount, 15_000);
+    assert!(!order.offer);
+    let locks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM price_locks WHERE user_id = ?")
+        .bind(alice)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(locks, 0);
+}
+
+#[tokio::test]
+async fn licences_and_subscriptions_give_no_credit_to_each_other() {
+    let (_dir, pool) = fixture().await;
+    // A licence, renewed, gives none toward a subscription.
+    let alice = user(&pool, "alice").await;
+    buy(&pool, alice, "standard", AFTER_OFFER).await;
+    buy(&pool, alice, "standard", AFTER_OFFER + DAY).await;
+    assert_eq!(
+        quote(
+            &pool,
+            Some(alice),
+            &ask(Kind::Upgrade, "pro-month"),
+            AFTER_OFFER + 2 * DAY
+        )
+        .await,
+        Err(Refusal::NothingToUpgrade)
+    );
+    // A subscription gives none toward a perpetual plan.
+    let bob = user(&pool, "bob").await;
+    buy(&pool, bob, "standard-month", AFTER_OFFER).await;
+    assert_eq!(
+        quote(
+            &pool,
+            Some(bob),
+            &ask(Kind::Upgrade, "pro"),
+            AFTER_OFFER + DAY
+        )
+        .await,
+        Err(Refusal::Perpetual)
+    );
+    // Signed out, there is nothing to upgrade from.
+    assert_eq!(
+        quote(&pool, None, &ask(Kind::Upgrade, "pro"), AFTER_OFFER).await,
+        Err(Refusal::SignIn)
+    );
+
+    // Beside a licence, the subscription's time is kept: the upgrade cuts the update time only,
+    // and the month runs after pro's update period.
+    let carol = user(&pool, "carol").await;
+    buy(&pool, carol, "standard", AFTER_OFFER).await;
+    buy(&pool, carol, "standard-month", AFTER_OFFER).await;
+    let at = AFTER_OFFER + 10 * DAY;
+    let order = pay(&pool, carol, Kind::Upgrade, "pro", None, at).await;
+    assert_eq!(order.amount, 20_000);
+    let grants = entitlements::grants(&pool, carol, PRODUCT).await.unwrap();
+    let cut: Vec<(&str, Option<i64>)> = grants
+        .iter()
+        .rev()
+        .map(|grant| (grant.plan.as_str(), grant.cut_by))
+        .collect();
+    assert_eq!(
+        cut,
+        [
+            ("standard", Some(order.id)),
+            ("standard-month", None),
+            ("pro", None)
+        ]
+    );
 }
 
 #[tokio::test]
@@ -339,38 +596,19 @@ async fn a_full_refund_of_the_licence_takes_it_back() {
     let alice = user(&pool, "alice").await;
     let licence = buy(&pool, alice, "standard", NOW + 31 * DAY).await;
     let renewal = buy(&pool, alice, "standard", NOW + 32 * DAY).await;
-    let refund = |order: Order, at: i64| {
-        let pool = pool.clone();
-        async move {
-            refunds::refund(
-                &pool,
-                &REGISTRY,
-                &NewRefund {
-                    order_id: order.id,
-                    amount: order.amount,
-                    effect: Effect::Full,
-                    reason: "test",
-                    actor: Actor::Admin,
-                    admin: None,
-                    channel_ref: None,
-                    client_ip: None,
-                },
-                at,
-            )
-            .await
-            .unwrap()
-            .unwrap()
-        }
-    };
 
     // Refunding the renewal takes back its update time only.
-    refund(renewal, NOW + 33 * DAY).await;
+    refund(&pool, &renewal, Effect::Full, NOW + 33 * DAY)
+        .await
+        .unwrap();
     let held = current(&pool, alice, NOW + 33 * DAY).await;
     assert!(held.perpetual);
     assert_eq!(held.updates_until, Some(add_months(NOW + 31 * DAY, 12)));
 
     // Refunding the order that made the licence takes it back.
-    refund(licence, NOW + 34 * DAY).await;
+    refund(&pool, &licence, Effect::Full, NOW + 34 * DAY)
+        .await
+        .unwrap();
     let gone = current(&pool, alice, NOW + 34 * DAY).await;
     assert!(!gone.perpetual);
     assert!(!gone.is_active(NOW + 34 * DAY, 0));

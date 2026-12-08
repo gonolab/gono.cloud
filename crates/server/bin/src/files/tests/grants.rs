@@ -1,6 +1,6 @@
 //! What entitlements give beyond a period of paid time: perpetual licences on the purchase page
-//! and the products tab (template T2), and the services they grant on the account page
-//! (template T3).
+//! and the products tab (template T2), their upgrades by the difference of the list prices
+//! (D44), and the services they grant on the account page (template T3).
 
 use std::sync::Arc;
 
@@ -17,7 +17,8 @@ use gono_server_core::{
 
 use super::{Browser, Fixture, fixture, offer_products};
 
-/// The test products, a perpetual licence on sale and a membership that grants services.
+/// The test products, a perpetual licence on sale, licences of two tiers, and a membership that
+/// grants services.
 pub(super) fn products() -> Products {
     Products::from_toml(&format!(
         r#"{}
@@ -34,6 +35,35 @@ licence = "198.00"
 
 [products.tool.sale.renewal_prices.CNY]
 licence = "68.00"
+
+[products.suite]
+name = "Suite"
+class = "licence-only"
+
+[products.suite.tiers.standard]
+rank = 1
+
+[products.suite.tiers.pro]
+rank = 2
+
+[products.suite.plans.standard]
+kind = "perpetual"
+tier = "standard"
+updates_months = 12
+name = "Standard licence"
+
+[products.suite.plans.pro]
+kind = "perpetual"
+tier = "pro"
+updates_months = 12
+name = "Pro licence"
+
+[products.suite.sale]
+channels = ["fake-pay"]
+
+[products.suite.sale.prices.CNY]
+standard = "198.00"
+pro = "398.00"
 
 [products.plus]
 name = "Plus"
@@ -103,6 +133,49 @@ async fn perpetual_licences_are_bought_once_and_their_updates_renewed() {
     assert!(text.contains("Perpetual licence, updates until"), "{text}");
     // No "ends soon" notice for a licence that does not end.
     assert!(!text.contains("This subscription ends within"), "{text}");
+}
+
+#[tokio::test]
+async fn a_lower_licence_is_upgraded_for_the_difference_of_the_list_prices() {
+    let mut f = fixture().await;
+    f.state.products = Arc::new(products());
+    offer_products(&mut f).await;
+    super::payments::fake_channel(&mut f);
+    let alice = alice(&f).await;
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    let text = browser.get("/account/purchase/suite").await.text();
+    assert!(!text.contains("Upgrade to Pro licence"), "{text}");
+
+    grant(&f, alice, "suite", "standard").await;
+    let text = browser.get("/account/purchase/suite").await.text();
+    for shown in [
+        "<b>Upgrade to Pro licence</b>",
+        "<b>¥200.00</b>",
+        "Less ¥198.00 for your licence",
+        "A perpetual licence of a lower tier counts for its plan&#39;s list price now",
+        "Updates until then; the licence stays yours",
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    // No subscription: the note on the time left does not apply.
+    assert!(!text.contains("The time left of a lower tier"), "{text}");
+
+    let text = browser
+        .get("/account/purchase/suite/checkout?kind=upgrade&plan=pro&currency=CNY")
+        .await
+        .text();
+    for shown in [
+        "Upgrade to Pro licence",
+        "¥398.00",
+        "Less your current licence",
+        "¥198.00",
+        "One-time payment of ¥200.00.",
+        "If paid now, the licence is yours for good, with updates until",
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    assert!(!text.contains("If paid now, it runs until"), "{text}");
 }
 
 #[tokio::test]
