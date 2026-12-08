@@ -954,4 +954,111 @@ mod tests {
         );
         assert!(left[0].next_at > now);
     }
+    #[tokio::test]
+    async fn members_are_told_when_their_seat_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::testing::database(dir.path()).await;
+        let registry = Arc::new(
+            Products::from_toml(
+                r#"
+[products.team]
+name = "Team"
+name_zh = "团队版"
+class = "licence-only"
+organizations = true
+seats = 3
+services = ["files"]
+
+[products.team.tiers.team]
+rank = 1
+
+[products.team.plans.team-month]
+tier = "team"
+months = 1
+"#,
+            )
+            .unwrap(),
+        );
+        let alice = user(&pool, "alice").await;
+        let bob = user(&pool, "bob").await;
+        let carol = user(&pool, "carol").await;
+        for member in [bob, carol] {
+            sqlx::query("UPDATE users SET email = ? WHERE id = ?")
+                .bind(format!("{member}@example.com"))
+                .bind(member)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let now = db::unix_now();
+        let by = credits::By::from(Actor::Cli);
+        let acme = organizations::create(&pool, "Acme", alice, &by, now)
+            .await
+            .unwrap()
+            .unwrap();
+        for member in [bob, carol] {
+            let invitation = organizations::invite(&pool, acme.id, &by, now)
+                .await
+                .unwrap()
+                .unwrap();
+            organizations::accept(&pool, &invitation.code, member, &by, now)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let (product, plan) = registry.plan("team", "team-month").unwrap();
+        entitlements::grant(
+            &pool,
+            &registry,
+            acme.holder_id,
+            &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+            now,
+        )
+        .await
+        .unwrap();
+        for member in [bob, carol] {
+            organizations::assign(&pool, &registry, acme.id, "team", member, &by, now)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // Bob's seat is taken back; Carol leaves of her own accord.
+        organizations::unassign(&pool, acme.id, "team", bob, &by, now)
+            .await
+            .unwrap();
+        organizations::leave(&pool, acme.id, carol, &by, false, now)
+            .await
+            .unwrap()
+            .unwrap();
+        let mailer = Arc::new(mail::MemoryMailer::default());
+        let job = ServiceGrants {
+            db: pool.clone(),
+            products: Arc::clone(&registry),
+            mailer: Some(mailer.clone()),
+            base_url: Url::parse("https://cloud.example.com").unwrap(),
+            utc_offset: 8 * 3600,
+        };
+        mailer.fail(true);
+        job.run_once().await;
+        assert!(mailer.sent().is_empty());
+        // A failed send is tried again.
+        mailer.fail(false);
+        job.run_once().await;
+        let sent = mailer.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].to, format!("{bob}@example.com"));
+        assert!(sent[0].subject.contains("团队版"), "{}", sent[0].subject);
+        assert!(sent[0].subject.contains("your seat of Team ended"));
+        assert!(sent[0].text.contains("the organization took it back."));
+        assert!(sent[0].text.contains("组织收回了该席位。"));
+        assert!(sent[0].text.contains("Acme"));
+        assert!(
+            sent[0]
+                .text
+                .contains("https://cloud.example.com/account/products")
+        );
+        // Told once.
+        job.run_once().await;
+        assert_eq!(mailer.sent().len(), 1);
+    }
 }
