@@ -223,14 +223,17 @@ compatible within a major version: released clients keep working with newer serv
   written every minute and charged by the hour at the prices of one product, with an allowance
   each month while a plan of it runs. Fractions of a minor unit carry over.
 - **Prepaid credits**: plans with `credits = true` are top-ups that add their list price to the
-  account's credits, in one currency per account. Usage spends them; when they run low the
-  account is told once (`credits.low`, a mail), and once spent its metered services fall to
-  their free tier (the relay's limited rate; the file services closed with the grace period of
-  storage quotas) until a top-up. Refunding a top-up takes its credits back.
-- **Postpaid bills**: an admin lets an account pay afterwards, with an optional cap a month. Its
-  usage goes on a monthly bill, issued when the month ends (`bill.issued`, a mail), reminded a
-  day before it is due and overdue `[billing] due_days` (7) later (`bill.overdue`), when the
-  account falls to its free tier until it pays. Bills are paid as orders through the payment
+  account's credits, in one currency per account. While they last, the account may use the
+  metered product's `services` without an admin's switch. Usage spends them; when they run low
+  the account is told once (`credits.low`, a mail), and once spent its metered services fall to
+  their free tier (direct connections with the relay's limited rate; the file services closed
+  with the grace period of storage quotas, reason `unfunded`) until a top-up. Refunding a top-up
+  takes its credits back.
+- **Postpaid bills**: an admin lets an account pay afterwards, with an optional cap a month,
+  which grants the metered services like credits. Its usage goes on a monthly bill, issued when
+  the month ends (`bill.issued`, a mail), reminded a day before it is due and overdue
+  `[billing] due_days` (7) later (`bill.overdue`), when the account falls to its free tier until
+  it pays, whatever else grants it services. Bills are paid as orders through the payment
   channels. An unpaid bill stops the account's deletion; deleting it forfeits its credits.
 - The billing tab of the account page (`/account/billing`): credits or postpaid terms, this
   month's usage and prices by meter, bills with their pages and payment, and the ledger. The
@@ -244,8 +247,9 @@ compatible within a major version: released clients keep working with newer serv
   world); template T1 forwards them.
 - **Template T5** (`templates/metered-usage`): a metered product to copy, with a monthly plan
   that includes an allowance, top-ups of credits and prices for the four meters.
-- Migration 45: `usage_counters`, `billing_accounts`, `credit_entries`, `bills` and
-  `usage_charges`.
+- Migration 45: `usage_counters`, `billing_accounts`, `credit_entries`, `bills`,
+  `usage_charges` and `metered_services`, and the grace reason `unfunded` of `storage_usage`
+  (the table is built again).
 
 ### Changed
 
@@ -261,6 +265,10 @@ compatible within a major version: released clients keep working with newer serv
   `storage_usage` instead of summing the account's files on every request.
 - `[billing] retention_years` also keeps the credits ledgers and bills of deleted accounts,
   without the account; `gono-cloud config check` shows `[billing]` and the meters.
+- The services an account may use are its switches **or** what it is granted (funded metered
+  usage), read by every check through one expression; an admin's switch always holds. The admin
+  UI and `gono-cloud user services` show and change the switches alone; the account page, the
+  account API and the mini program show the services the account may use now.
 
 ## [3.3.0] - 2026-12-07
 

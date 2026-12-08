@@ -27,12 +27,16 @@ metered-usage/
   next hour, so nothing is lost or charged twice.
 - **The monthly plan's allowance** (`included`) is free each month while a plan of the product
   runs: an amount a month for traffic and requests, a size stored for storage.
+- **Services**: while its usage is paid for (credits left, or postpaid within its cap), an
+  account may use the product's `services` (here the web files, WebDAV, S3 and the relay)
+  without an admin switching them on. Every account with credits or a bill keeps the free tier:
+  direct connections, with the relay at its limited rate. An admin's switches always hold.
 - **Prepaid credits**: a paid order of a `credits = true` plan adds its list price to the
   account's credits. An account keeps one currency. When the credits run low (below a fifth of
   the last top-up) its user is told once, by mail and the `credits.low` event; once they are
   spent, the metered services fall to their free tier: the relay at its limited rate, and the
   file services closed (the files kept, with the grace period and notices of storage quotas).
-  A top-up lifts it at once.
+  A top-up opens them again at once.
 - **Postpaid bills**: an admin lets an account pay afterwards (the user page of the admin UI),
   with an optional cap a month. Its usage goes on a bill per month, issued when the month ends
   (`bill.issued`, a mail) and due `[billing] due_days` later; a reminder goes out a day before.

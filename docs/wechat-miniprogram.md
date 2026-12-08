@@ -286,9 +286,10 @@ The session's account. `Authorization: Bearer <session>`.
 ```
 
 - `username` is the login name; `display_name` what clients show. `services` are the
-  account's switches (`files`: the web file UI, `webdav`: WebDAV and the Nextcloud clients,
-  `s3`: the S3 API, `direct`: remote access for devices, `relay`: the relay at the full rate),
-  whether or not this server offers each.
+  services the account may use now: its switches, or what funded metered usage grants it
+  (`files`: the web file UI, `webdav`: WebDAV and the Nextcloud clients, `s3`: the S3 API,
+  `direct`: remote access for devices, `relay`: the relay at the full rate), whether or not this
+  server offers each.
 - `offered` says, for the same five, whether this server offers the service at all, as the
   account page shows it: `files` while the web file UI is on, `webdav` always, `s3` while the
   S3 API is configured, `direct` and `relay` while remote access is. An account can use a

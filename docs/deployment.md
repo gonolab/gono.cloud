@@ -318,6 +318,10 @@ admin's own included. A running server applies a change to the next request; ope
 channels and relay connections follow at once after a change in the admin UI, and within 30
 seconds after one made with the command line.
 
+An account may also use a service it is **granted**: metered usage grants the services of the
+metered product while the account's credits or postpaid terms pay for them ("Metered usage").
+An admin's switch always holds, whatever the account owes; the switches never record a grant.
+
 Run as root (`sudo gono-cloud ...`), the commands refuse to touch an installation that belongs to
 the service user: files they would create, such as the database's write-ahead log or a new
 user's directories, would belong to root and could no longer be written by the server.
@@ -455,11 +459,12 @@ quota = "200 GB"   # while a plan of this tier runs
   [wechat-miniprogram.md](wechat-miniprogram.md)).
 - **Grace periods.** Every ten minutes the server looks at what accounts store. An account over
   its quota starts a grace period of `grace_days`; so does one that stores files while the file
-  services a plan gave it lapsed and no admin switched one on. It is told by mail (`[smtp]`)
+  services a plan gave it lapsed, or those its metered usage gave it while paid for ("Metered
+  usage"), and no admin switched one on. It is told by mail (`[smtp]`)
   when the grace period starts, after 30 and 90 days, then every 30 days, and 30, 7 and 1 days
   before it ends; a notice missed while mail was off is not sent late, only the latest due one.
   The account page and the mini program show the grace period without mail. It ends when the
-  account fits again, by a renewal, a larger plan or deleting files.
+  account fits again, by a renewal, a larger plan, a top-up or deleting files.
 - **Nothing is deleted on its own.** After a grace period ended, `gono quota cleanup` lists, for
   every such account, what is beyond its quota: its unfinished uploads, then its files, least
   recently modified first, until it fits (all of them when its file services lapsed). Only
@@ -497,6 +502,9 @@ which every instance counts per account and writes to the database every minute:
 | `requests` | S3 requests that were let in | the bucket's owner, or the access key's account |
 
 ```toml
+[products.my-cloud]
+services = ["files", "webdav", "s3", "relay"]   # what funded usage grants
+
 [products.my-cloud.meters.relay_bytes]
 unit = "1 GB"            # what a price is for: a size, or for requests a number like 10000
 included = "20 GB"       # free each month while a plan of the product runs; storage: a size stored
@@ -518,6 +526,11 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   top-up or an admin (setting its currency) opens; until then its usage is counted and shown but
   not charged. Each billing account has one currency, which stays while it holds credits or owes
   a bill.
+- **Services.** While its usage is paid for (credits above zero, or postpaid within its cap and
+  with no bill overdue) an account may use the metered product's `services` without an admin
+  switching them on. Every account with a billing account keeps the **free tier**: direct
+  connections, with the relay at the limited rate, when the product's services include the
+  relay or direct connections. The server reads the product's services when it starts.
 - **Prepaid credits.** A paid order of a plan with `credits = true` adds its list price to the
   account's credits; such plans have no offer price and give no time. Usage spends the credits
   hour by hour, and the ledger on the account page lists every top-up, charge, adjustment and
@@ -525,13 +538,15 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   mail and the `credits-low` event). Once they are spent, its **metered services fall to their
   free tier**: the relay carries its devices at the limited rate, and the file services (web
   files, WebDAV, S3) are closed, with the grace period and notices of storage quotas for its
-  files. A top-up, or an admin's adjustment, lifts it at once. Refunding a top-up takes its
+  files (reason "not paid for"). A top-up, or an admin's adjustment, lifts it at once. Services
+  an admin switched on stay on. Refunding a top-up takes its
   credits back, even below zero.
 - **Postpaid bills.** On an account's page in the admin UI, an admin lets it pay afterwards,
   with an optional cap a month. Its usage then goes on the bill of the month. When the month
   ends the bill is issued (a mail, `bill-issued`), due `due_days` later, with a reminder a day
   before. A bill not paid by its due date is overdue (a mail, `bill-overdue`) and the account
-  falls to its free tier until it pays. Usage beyond the cap is not billed, and the account is
+  falls to its free tier until it pays, whatever else grants it services; only an admin's
+  switches hold. Usage beyond the cap is not billed, and the account is
   at its free tier for the rest of the month. A bill is paid as an order through the payment
   channels (`/account/billing`, the mini program); a full refund of that order reopens it.
 - **Deleting an account.** Its own deletion (the account page, the mini program) is refused

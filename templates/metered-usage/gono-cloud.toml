@@ -14,8 +14,9 @@ name = "My Cloud"
 name_zh = "我的云"
 site_name = "My Cloud"
 class = "licence-only"            # sold on the account pages; no devices of its own
-# The services a running plan opens (service grants). Metering never opens a service: it only
-# holds the metered ones at their free tier while credits are spent or a bill is overdue.
+# The services an account may use while its usage is paid for (credits left, or postpaid within
+# its cap), without an admin switching them on. Spent credits, the cap or an overdue bill take
+# it down to the free tier: direct connections with the relay at the limited rate.
 services = ["files", "webdav", "s3", "relay"]
 
 # A monthly plan for those who use the cloud every month: it includes an allowance of each meter
