@@ -3749,3 +3749,115 @@ async fn the_mini_program_places_orders_and_pays_them_through_a_channel() {
     assert_eq!(free.json()["order"]["status"], "paid");
     assert_eq!(free.json()["payment"], Value::Null);
 }
+
+#[tokio::test]
+async fn the_mini_program_shows_credits_usage_and_bills_and_pays_a_bill() {
+    use gono_server_core::{
+        audit::Actor,
+        bills::{self, ISSUE_AFTER_SECS},
+        credits,
+        metering::{self, HOUR, Meter},
+    };
+
+    let (mut f, api, _) = with_wechat(None).await;
+    super::offer_products(&mut f).await;
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+    // Not found while the server meters nothing.
+    assert_eq!(
+        mini.with_bearer("GET", "/gono/v1/wechat/billing", &session)
+            .await
+            .error(),
+        (StatusCode::NOT_FOUND, "not_found".to_owned())
+    );
+
+    super::billing::metered(&mut f);
+    let mini = Mini::new(&f);
+    let alice = alice(&f).await.id;
+    let body = mini
+        .with_bearer("GET", "/gono/v1/wechat/billing", &session)
+        .await
+        .json();
+    assert_eq!(body["product"], "example-app");
+    assert_eq!(body["account"], Value::Null);
+    assert_eq!(body["usage"][0]["meter"], "relay_bytes");
+    assert_eq!(body["usage"][0]["price"], 80);
+    assert_eq!(body["usage"][0]["unit"], "1 GB");
+    assert_eq!(body["bills"], json!([]));
+    assert_eq!(body["more"], false);
+
+    // A postpaid account with a bill issued for 12 GB relayed 40 days ago.
+    credits::set_currency(&f.state.db, alice, "CNY", Actor::Admin.into(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    credits::set_postpaid(&f.state.db, alice, true, None, Actor::Admin.into(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let hour = metering::hour_of(db::unix_now() - 40 * 86_400);
+    super::billing::count(&f, alice, Meter::RelayBytes, hour, 12_000_000_000).await;
+    metering::charge(&f.state.db, &f.state.products, hour + 3 * HOUR, 100)
+        .await
+        .unwrap();
+    let month = metering::month_of(hour, 8 * HOUR);
+    let issued = bills::issue_due(
+        &f.state.db,
+        &f.state.products,
+        7,
+        month.1 + ISSUE_AFTER_SECS,
+        100,
+    )
+    .await
+    .unwrap();
+    let number = issued[0].number.clone();
+
+    let body = mini
+        .with_bearer("GET", "/gono/v1/wechat/billing", &session)
+        .await
+        .json();
+    assert_eq!(body["account"]["postpaid"], true);
+    assert_eq!(body["account"]["limited"], Value::Null);
+    assert_eq!(body["bills"][0]["number"], number.as_str());
+    assert_eq!(body["bills"][0]["state"], "issued");
+    assert_eq!(body["bills"][0]["amount"], 960);
+    let bill = mini
+        .with_bearer("GET", &format!("/gono/v1/wechat/bills/{number}"), &session)
+        .await
+        .json();
+    assert_eq!(bill["lines"][0]["meter"], "relay_bytes");
+    assert_eq!(bill["lines"][0]["amount"], 960);
+    assert_eq!(bill["methods"][0]["pay"], "fake-pay:app");
+
+    // An unpaid bill stops the deletion.
+    let review = mini
+        .with_bearer("GET", "/gono/v1/wechat/account/deletion", &session)
+        .await
+        .json();
+    assert_eq!(review["blockers"], json!(["unpaid_bill"]));
+    assert_eq!(review["blocking"][0]["number"], number.as_str());
+
+    let pay = format!("/gono/v1/wechat/bills/{number}/pay");
+    assert_eq!(
+        mini.act("POST", &pay, &session, &json!({ "pay": "fake-pay:qr" }))
+            .await
+            .error(),
+        (StatusCode::CONFLICT, "no_method".to_owned())
+    );
+    let placed = mini
+        .act("POST", &pay, &session, &json!({ "pay": "fake-pay:app" }))
+        .await;
+    assert_eq!(placed.status, StatusCode::CREATED, "{}", placed.json());
+    let placed = placed.json();
+    assert_eq!(placed["order"]["amount"], 960);
+    assert_eq!(
+        placed["payment"]["package"],
+        format!("prepay_id={}", placed["order"]["number"].as_str().unwrap())
+    );
+    assert_eq!(
+        mini.with_bearer("GET", "/gono/v1/wechat/bills/B1NOSUCH", &session)
+            .await
+            .error(),
+        (StatusCode::NOT_FOUND, "not_found".to_owned())
+    );
+}

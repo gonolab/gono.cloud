@@ -2999,3 +2999,143 @@ async fn admins_set_quotas_and_list_the_accounts_over_them() {
     let status = quotas.status(f.alice, db::unix_now()).await.unwrap();
     assert_eq!((status.own, status.limit.bytes), (None, None));
 }
+
+#[tokio::test]
+async fn admins_set_the_currency_credits_and_postpaid_terms_of_an_account() {
+    use gono_server_core::credits;
+
+    let mut f = fixture().await;
+    let mut browser = Browser::new(&f.state);
+    browser.root().await;
+    // No panel while the server meters nothing.
+    let page = browser.get(&path("/users/alice")).await;
+    assert!(!page.body.contains(r#"id="billing""#), "{}", page.body);
+
+    f.state.products = Arc::new(
+        gono_server_core::products::Products::from_toml(&format!(
+            "{SELLING}
+[products.example-app.meters.relay_bytes]
+unit = \"1 GB\"
+prices.CNY = \"0.80\"
+"
+        ))
+        .unwrap(),
+    );
+    let mut browser = Browser::new(&f.state);
+    let csrf_now = browser.root().await;
+    let page = browser.get(&path("/users/alice")).await;
+    for shown in [
+        r#"id="billing""#,
+        "No billing account yet",
+        r#"<option value="CNY" selected>CNY</option>"#,
+        "Relayed traffic",
+    ] {
+        assert!(page.body.contains(shown), "{shown}: {}", page.body);
+    }
+    let post = |what: &'static str| path(&format!("/users/alice/billing/{what}"));
+
+    // Credits need a billing account first.
+    let refused = browser
+        .post(
+            &post("adjust"),
+            &[("csrf", &csrf_now), ("amount", "10.00"), ("note", "")],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        refused.body.contains("set its currency first"),
+        "{}",
+        refused.body
+    );
+    let unknown = browser
+        .post(
+            &post("currency"),
+            &[("csrf", &csrf_now), ("currency", "EUR")],
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let saved = browser
+        .post(
+            &post("currency"),
+            &[("csrf", &csrf_now), ("currency", "CNY")],
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        saved.header("location"),
+        path("/users/alice?done=billing#billing")
+    );
+
+    let bad = browser
+        .post(
+            &post("adjust"),
+            &[("csrf", &csrf_now), ("amount", "lots"), ("note", "")],
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
+    for amount in ["10.00", "-2.50"] {
+        let adjusted = browser
+            .post(
+                &post("adjust"),
+                &[("csrf", &csrf_now), ("amount", amount), ("note", "welcome")],
+            )
+            .await;
+        assert_eq!(adjusted.status, StatusCode::SEE_OTHER, "{}", adjusted.body);
+    }
+    let postpaid = browser
+        .post(
+            &post("postpaid"),
+            &[("csrf", &csrf_now), ("postpaid", "on"), ("cap", "500")],
+        )
+        .await;
+    assert_eq!(postpaid.status, StatusCode::SEE_OTHER);
+    let account = credits::get(&f.state.db, f.alice).await.unwrap().unwrap();
+    assert_eq!(account.balance, 750);
+    assert!(account.postpaid);
+    assert_eq!(account.cap, Some(50_000));
+    // The same currency again changes nothing.
+    let kept = browser
+        .post(
+            &post("currency"),
+            &[("csrf", &csrf_now), ("currency", "CNY")],
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::SEE_OTHER);
+
+    let page = browser.get(&path("/users/alice?done=billing")).await;
+    for shown in [
+        "The billing account was changed.",
+        "¥7.50",
+        "Postpaid, billed monthly",
+        r#"value="500.00""#,
+        "welcome",
+        "Adjustment",
+    ] {
+        assert!(page.body.contains(shown), "{shown}: {}", page.body);
+    }
+    // Every change is audited with the admin's name.
+    let audited: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, details FROM audit_log WHERE user_id = ? AND kind LIKE 'credits.%' \
+         ORDER BY id",
+    )
+    .bind(f.alice)
+    .fetch_all(&f.state.db)
+    .await
+    .unwrap();
+    let kinds: Vec<&str> = audited.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "credits.currency",
+            "credits.adjusted",
+            "credits.adjusted",
+            "credits.postpaid",
+        ]
+    );
+    assert!(
+        audited
+            .iter()
+            .all(|(_, details)| details.contains("\"admin\":\"root\"")),
+        "{audited:?}"
+    );
+}

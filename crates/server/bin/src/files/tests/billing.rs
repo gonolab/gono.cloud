@@ -1,0 +1,308 @@
+//! Metered usage on the account page (`/account/billing`): credits bought on the purchase page,
+//! usage charged to them, the ledger, and a postpaid bill paid on its page through a payment
+//! channel.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use gono_server_core::{
+    audit::Actor,
+    bills::{self, ISSUE_AFTER_SECS},
+    credits, db,
+    metering::{self, Count, HOUR, Meter},
+    orders::{self, Status},
+    products::Products,
+};
+use gono_server_plugins::{Payment, Plugins, Set};
+
+use super::{Browser, Fixture, commerce::REGISTRY, fixture, offer_products, payments::Fake};
+
+const GB: u64 = 1_000_000_000;
+
+/// [`REGISTRY`] with meters, a credits plan and the channel `fake-pay`.
+pub(super) fn registry() -> String {
+    format!(
+        "{}
+[products.example-app.plans.credits-50]
+tier = \"basic\"
+credits = true
+name = \"Credits ¥50\"
+
+[products.example-app.sale]
+channels = [\"fake-pay\"]
+utc_offset = \"+08:00\"
+
+[products.example-app.meters.relay_bytes]
+unit = \"1 GB\"
+included = \"10 GB\"
+prices.CNY = \"0.80\"
+
+[products.example-app.meters.requests]
+unit = 10000
+prices.CNY = \"0.01\"
+",
+        REGISTRY.replace(
+            "[products.example-app.sale.prices.CNY]\n",
+            "[products.example-app.sale.prices.CNY]\ncredits-50 = \"50\"\n",
+        )
+    )
+}
+
+/// The products of [`registry`], sold through a fake channel.
+pub(super) fn metered(f: &mut Fixture) -> Arc<Fake> {
+    f.state.products = Arc::new(Products::from_toml(&registry()).unwrap());
+    let fake = Fake::new();
+    let mut set = Set::default();
+    set.payments
+        .insert("fake-pay".to_owned(), Arc::clone(&fake) as Arc<dyn Payment>);
+    set.currencies
+        .insert("fake-pay".to_owned(), vec!["CNY".to_owned()]);
+    f.state.plugins = Arc::new(Plugins::new(set));
+    fake
+}
+
+/// Writes `amount` of `meter` for `user` in the hour starting at `hour`.
+pub(super) async fn count(f: &Fixture, user: i64, meter: Meter, hour: i64, amount: u64) {
+    metering::flush(
+        &f.state.db,
+        "test",
+        hour,
+        &[Count {
+            user_id: user,
+            meter,
+            amount,
+        }],
+    )
+    .await
+    .unwrap();
+}
+
+/// Charges what ended by `at`.
+async fn charge(f: &Fixture, at: i64) {
+    metering::charge(&f.state.db, &f.state.products, at, 100)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_billing_tab_sells_credits_and_charges_usage_to_them() {
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    // Not listed while the server meters nothing.
+    let overview = browser.get("/account/").await.text();
+    assert!(
+        !overview.contains("href=\"/account/billing\""),
+        "{overview}"
+    );
+    assert_eq!(
+        browser.get("/account/billing").await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let fake = metered(&mut f);
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+    let overview = browser.get("/account/").await.text();
+    assert!(overview.contains("href=\"/account/billing\""), "{overview}");
+    let page = browser.get("/account/billing").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let text = page.text();
+    for shown in [
+        "<title>Billing – Gono Cloud</title>",
+        "No credits yet.",
+        "href=\"/account/purchase/example-app?currency=CNY\"",
+        "Relayed traffic",
+        "¥0.80 per 1 GB",
+        "10.0 GB a month included",
+        "Requests",
+        "¥0.01 per 10000",
+        "No entries yet.",
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    assert!(!text.contains("Download"), "{text}");
+
+    // The purchase page lists the credits with the plans; the checkout says what they are.
+    let purchase = browser.get("/account/purchase/example-app").await.text();
+    assert!(
+        purchase.contains("¥50.00 of credits for metered usage"),
+        "{purchase}"
+    );
+    let checkout = browser
+        .get("/account/purchase/example-app/checkout?kind=plan&plan=credits-50&currency=CNY")
+        .await
+        .text();
+    assert!(
+        checkout.contains("It adds ¥50.00 to this account&#39;s credits"),
+        "{checkout}"
+    );
+    assert!(
+        !checkout.contains("If paid now, it runs until"),
+        "{checkout}"
+    );
+    let placed = browser
+        .post(
+            "/account/purchase/example-app/checkout",
+            &[
+                ("csrf", csrf.as_str()),
+                ("kind", "plan"),
+                ("plan", "credits-50"),
+                ("currency", "CNY"),
+                ("pay", "fake-pay:qr"),
+            ],
+        )
+        .await;
+    assert_eq!(placed.status, StatusCode::SEE_OTHER, "{}", placed.text());
+    let order_page = placed.location().to_owned();
+    fake.pay("tx-credits");
+    let paid = browser
+        .post(&format!("{order_page}/check"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(paid.location(), format!("{order_page}?done=paid"));
+
+    // Usage before now is charged to them.
+    let alice = super::commerce::alice_id(&f).await;
+    let now = db::unix_now();
+    let hour = metering::hour_of(now) - 2 * HOUR;
+    count(&f, alice, Meter::RelayBytes, hour, 12 * GB).await;
+    charge(&f, now).await;
+    let account = credits::get(&f.state.db, alice).await.unwrap().unwrap();
+    // 12 GB at ¥0.80, nothing included without a plan.
+    assert_eq!(account.balance, 5000 - 960);
+
+    let text = browser.get("/account/billing").await.text();
+    for shown in [
+        "Prepaid credits",
+        "<b>¥40.40</b>",
+        "Top-up",
+        "+¥50.00",
+        "Usage",
+        "¥-9.60",
+        &format!("href=\"{order_page}\""),
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    let month = metering::month_of(now, 8 * HOUR);
+    if hour >= month.0 {
+        assert!(text.contains("12.0 GB"), "{text}");
+    }
+
+    // Spent, the services fall to their free tier and the tab says so.
+    count(&f, alice, Meter::RelayBytes, hour + HOUR, 60 * GB).await;
+    charge(&f, now + HOUR).await;
+    let text = browser.get("/account/billing").await.text();
+    assert!(
+        text.contains("Your credits are spent: metered services are at their free tier"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_postpaid_bill_is_paid_on_its_page() {
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    let fake = metered(&mut f);
+    let alice = super::commerce::alice_id(&f).await;
+    credits::set_currency(&f.state.db, alice, "CNY", Actor::Admin.into(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    credits::set_postpaid(&f.state.db, alice, true, None, Actor::Admin.into(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    // 12 GB relayed 40 days ago: last month's bill or the one before, issued since.
+    let now = db::unix_now();
+    let hour = metering::hour_of(now - 40 * 86_400);
+    count(&f, alice, Meter::RelayBytes, hour, 12 * GB).await;
+    charge(&f, hour + 3 * HOUR).await;
+    let month = metering::month_of(hour, 8 * HOUR);
+    let issued = bills::issue_due(
+        &f.state.db,
+        &f.state.products,
+        7,
+        month.1 + ISSUE_AFTER_SECS,
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(issued.len(), 1);
+    let bill = &issued[0];
+    assert_eq!(bill.amount, 960);
+
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+    let text = browser.get("/account/billing").await.text();
+    let href = format!("/account/billing/bills/{}", bill.number);
+    for shown in [
+        "Postpaid, billed monthly",
+        &format!("href=\"{href}\""),
+        "<span class=\"badge warn\">To pay</span>",
+        "¥9.60",
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    // No top-up for a postpaid account.
+    assert!(!text.contains("/account/purchase/example-app"), "{text}");
+
+    let page = browser.get(&href).await.text();
+    for shown in [
+        &format!("Bill {}", bill.number) as &str,
+        "Relayed traffic",
+        "12.0 GB",
+        "value=\"fake-pay:qr\" checked",
+        "Pay ¥9.60",
+    ] {
+        assert!(page.contains(shown), "{shown} is missing: {page}");
+    }
+    // Another account's bill is not found.
+    assert_eq!(
+        browser.get("/account/billing/bills/B1NOSUCH").await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let pay = format!("{href}/pay");
+    let refused = browser
+        .post(&pay, &[("csrf", &csrf), ("pay", "nope")])
+        .await;
+    assert_eq!(refused.status, StatusCode::OK);
+    assert!(refused.text().contains("flash bad"), "{}", refused.text());
+    let placed = browser
+        .post(&pay, &[("csrf", &csrf), ("pay", "fake-pay:qr")])
+        .await;
+    assert_eq!(placed.status, StatusCode::SEE_OTHER, "{}", placed.text());
+    let order_page = placed.location().to_owned();
+    let id: i64 = order_page.rsplit('/').next().unwrap().parse().unwrap();
+    let order = orders::get(&f.state.db, id).await.unwrap().unwrap();
+    assert_eq!(order.status, Status::Pending);
+    assert_eq!(order.plan, bill.number);
+    assert_eq!(order.amount, 960);
+    let shown = browser.get(&order_page).await.text();
+    assert!(shown.contains(&format!("Bill {}", bill.number)), "{shown}");
+
+    fake.pay("tx-bill");
+    let paid = browser
+        .post(&format!("{order_page}/check"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(paid.location(), format!("{order_page}?done=paid"));
+    let after = bills::by_number(&f.state.db, &bill.number)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.state, bills::State::Paid);
+    assert_eq!(after.order_id, Some(id));
+    let text = browser.get("/account/billing").await.text();
+    assert!(
+        text.contains("<span class=\"badge off\">Paid</span>"),
+        "{text}"
+    );
+    // A paid bill has nothing to pay.
+    let page = browser.get(&href).await.text();
+    assert!(!page.contains("fake-pay:qr"), "{page}");
+    let again = browser
+        .post(&pay, &[("csrf", &csrf), ("pay", "fake-pay:qr")])
+        .await;
+    assert_eq!(again.location(), href);
+}
