@@ -904,14 +904,17 @@ account page first. While they are not empty, `account/delete` answers `409 dele
 ### Billing: `billing`, `bills`
 
 While the server meters usage (`docs/deployment.md`, "Metered usage"), the mini program shows
-the account's credits, usage, bills and ledger, and pays bills. Credits are bought as the
-plans of the metered product with `credits = true`, through `prices` and `orders` above.
+the account's credits, usage, bills and ledger, and pays bills, of each product with meters:
+each is paid for on its own. Credits are bought as the plans of the product with
+`credits = true`, through `prices` and `orders` above.
 
-**`GET /gono/v1/wechat/billing`** (`?before=<entry id>` for older entries):
+**`GET /gono/v1/wechat/billing`** (`?product=<slug>`, the first product with meters by default;
+`?before=<entry id>` for older entries):
 
 ```json
 {
   "product": "my-cloud",
+  "products": [ { "slug": "my-cloud", "name": "我的云" } ],
   "account": { "currency": "CNY", "balance": 4040, "postpaid": false, "cap": null,
                "limited": null, "low": false },
   "month": { "start": 1796054400, "end": 1798732800 },
@@ -930,15 +933,18 @@ plans of the metered product with `credits = true`, through `prices` and `orders
 }
 ```
 
-`account` is `null` until a first top-up or an admin opens a billing account. `limited` is
-`credits`, `overdue` or `cap` while the account's metered services are at their free tier
+`product` is the product shown; `products` lists every product with meters, to switch between
+with `?product=` when there are several. `account` is `null` until a first top-up of the
+product or an admin opens a billing account of it. `limited` is
+`credits`, `overdue` or `cap` while the product's metered services are at their free tier
 (spent credits, an overdue bill, the month's cap), `low` that its credits run low. `usage` has
 a row per meter the product prices, this month in the sale's time zone: `used` in the meter's
-counter unit (bytes; byte-hours for `storage_gb_days`; requests), `included` what the plan's
-allowance covered, `amount` what was charged, `price` the price of a `unit` in minor units.
+counter unit (bytes; byte-hours for `storage_gb_days`, 24 000 000 000 to a GB-day; requests),
+`included` what the plan's allowance covered, `amount` what was charged, `price` the price of
+a `unit` (`"1 GB-day"` for storage) in minor units.
 Entries are `top_up`, `usage`, `adjustment` (an admin's, with its `note`), `refund` or
 `forfeit`, latest first; `more` says older ones exist. `404 not_found` while the server meters
-nothing.
+nothing, or for a `product` without meters.
 
 **`GET /gono/v1/wechat/bills/<number>`**: one bill, its `lines` per meter (`meter`, `used`,
 `included`, `amount`), and while it is to be paid, `methods` as `prices` has them, in the bill's
@@ -946,7 +952,8 @@ currency:
 
 ```json
 {
-  "bill": { "number": "B3K7QXM2TPA", "period_start": 1793462400, "period_end": 1796054400,
+  "bill": { "number": "B3K7QXM2TPA", "product": "my-cloud",
+            "period_start": 1793462400, "period_end": 1796054400,
             "amount": 960, "forgiven": 0, "currency": "CNY", "state": "issued",
             "issued_at": 1796055420, "due_at": 1796660220, "paid_at": null, "order": null },
   "lines": [ { "meter": "relay_bytes", "used": 12000000000, "included": 0, "amount": 960 } ],
@@ -1011,6 +1018,7 @@ happen on the account page (`/account/organization`) only.
       "ended_at": 1796432000, "reason": "taken_back" }
   ],
   "account": null,
+  "accounts": [],
   "bills": [],
   "orders": []
 }
@@ -1029,8 +1037,9 @@ what it manages: `members`; `invitations` waiting
 (`open` is false once expired: withdraw it); `products`, each product sold to organizations
 with the organization's `entitlement` (as in `products` of `GET account`, `null` before it
 buys), its `seats` for members and the `assigned` ones; `history`, the latest 20 periods of the
-organization's seats, as `seat_history`; `account`, the organization's billing
-account (`{currency, balance, postpaid, cap, limited}`, `null` without one); and its latest
+organization's seats, as `seat_history`; `accounts`, the organization's billing accounts, one
+per product with meters (`{product, currency, balance, postpaid, cap, limited}`), and
+`account`, the one of the first product with meters (`null` without one); and its latest
 `bills` and `orders`, as `billing` and `orders` list them, which the payer opens and pays with
 `bills/<number>` and `orders/<id>`.
 

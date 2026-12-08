@@ -322,9 +322,10 @@ channels and relay connections follow at once after a change in the admin UI, an
 seconds after one made with the command line.
 
 An account may also use a service it is **granted**. An entitlement grants services while its time
-runs ([Service grants](#service-grants)), and metered usage grants the services of the metered
-product while the account's credits or postpaid terms pay for them ("Metered usage"); an overdue
-bill takes the metered grant down to the free tier and leaves what entitlements grant. An admin's
+runs ([Service grants](#service-grants)), and metered usage grants the services of a product with
+meters while the account's credits or postpaid terms of that product pay for them ("Metered
+usage"); an overdue bill takes that product's metered grant down to the free tier and leaves what
+entitlements and other products grant. An admin's
 switch always holds, whatever the account owes. The switches stay the admin's and never record a
 grant: `user services` and the admin UI show and change them, and show beside each service which
 entitlement grants it.
@@ -508,23 +509,24 @@ database from a backup. Both may run while the server runs.
 
 ## Metered usage
 
-A server may sell usage by the meter: one product (the metered product) prices four meters,
-which every instance counts per account and writes to the database every minute:
+A server may sell usage by the meter: a product with meters prices up to four meters, which
+every instance counts per account and writes to the database every minute:
 
 | Meter | What it counts | For whom |
 |---|---|---|
 | `relay_bytes` | bytes relayed between devices at the full rate (the limited rate is free) | the devices' account |
 | `download_bytes` | bytes of downloads over WebDAV, the web file UI and direct links, and of S3 `GetObject` | the account that downloads; for S3 the bucket's owner, anonymous downloads included |
-| `storage_gb_days` | what the account stores ("Quotas"), sampled every hour | the account |
-| `requests` | S3 requests that were let in | the bucket's owner, or the access key's account |
+| `storage_gb_days` | what the account stores ("Quotas"), sampled every hour, in GB-days | the account |
+| `requests` | requests of WebDAV (direct links and the API of the Nextcloud apps included), of the web file UI and of S3 that were let in | the account; for S3 the bucket's owner, or the access key's account |
 
 ```toml
 [products.my-cloud]
-services = ["files", "webdav", "s3", "relay"]   # what funded usage grants
+services = ["files", "webdav", "s3", "relay"]   # what funded usage grants, and what it meters
 
 [products.my-cloud.meters.relay_bytes]
-unit = "1 GB"            # what a price is for: a size, or for requests a number like 10000
-included = "20 GB"       # free each month while a plan of the product runs; storage: a size stored
+unit = "1 GB"            # what a price is for: a size, a number of requests like 10000, or for
+                         # storage a size stored for days like "1 GB-day"
+included = "20 GB"       # free each month while a plan of the product runs ("300 GB-days")
 prices.CNY = "0.80"      # a unit in each currency of the product's sale
 
 [products.my-cloud.plans.credits-50]
@@ -534,26 +536,41 @@ credits = true           # a top-up, priced in [products.my-cloud.sale.prices.CN
 due_days = 7             # how long an issued bill waits for its payment, 1 to 90
 ```
 
+- **Several products.** Several products may have meters (D45). Each meters the usage of the
+  services it grants (`services`; the relay's traffic is the relay's): a request of WebDAV is
+  metered by the product that grants WebDAV, a download of the web file UI by the one that
+  grants the web files. Usage is charged once, so `config check` refuses two products with
+  meters that grant the same service (direct connections, which are free, excepted), more than
+  one product with `storage_gb_days` (an account's storage is one amount over the file
+  services), and a meter that counts none of its product's services. Each product with meters
+  is paid for on its own: an account has a billing account per product (currency, credits,
+  postpaid terms, cap), a ledger and monthly bills per product, and credits bought as a plan of
+  one product pay for that product's usage only. To split the file services from the relay, give
+  one product `services = ["files", "webdav", "s3"]` and another `services = ["relay"]`.
 - **Charging.** Every hour the server charges the hours that ended (two minutes after, so that
-  every instance wrote its counts) at the meters' prices, in the account's currency. Fractions
-  of a minor unit carry over to the next hour. Storage is priced per size stored for a day, and
-  charged by the hour. The allowance (`included`) holds each month, in the sale's `utc_offset`,
-  for the hours a plan of the product ran.
-- **Billing accounts.** An account is charged once it has a billing account, which a first
-  top-up or an admin (setting its currency) opens; until then its usage is counted and shown but
-  not charged. Each billing account has one currency, which stays while it holds credits or owes
-  a bill.
-- **Services.** While its usage is paid for (credits above zero, or postpaid within its cap and
-  with no bill overdue) an account may use the metered product's `services` without an admin
-  switching them on. Every account with a billing account keeps the **free tier**: direct
-  connections, with the relay at the limited rate, when the product's services include the
-  relay or direct connections. The server reads the product's services when it starts.
+  every instance wrote its counts) at the meters' prices, in the currency of the account's billing
+  account of the product. Fractions of a minor unit carry over to the next hour. Storage is
+  sampled every hour and priced per size stored for a day (`unit = "1 GB-day"`): 24 hours of
+  1 GB are one GB-day, and the bills and the usage page show GB-days. The allowance (`included`)
+  holds each month, in the sale's `utc_offset`, for the hours a plan of the product ran; for
+  storage it is in GB-days too (`"300 GB-days"`: 10 GB stored all month).
+- **Billing accounts.** An account is charged for a product once it has a billing account of
+  it, which a first top-up of the product or an admin (setting its currency) opens; until then
+  its usage is counted and shown but not charged. Each billing account has one currency, which
+  stays while it holds credits or owes a bill.
+- **Services.** While its usage of a product is paid for (credits above zero, or postpaid within
+  its cap and with no bill of the product overdue) an account may use the product's `services`
+  without an admin switching them on. Every account with a billing account keeps the **free
+  tier**: direct connections, with the relay at the limited rate, when the product's services
+  include the relay or direct connections. The server reads the products' services when it
+  starts.
 - **Prepaid credits.** A paid order of a plan with `credits = true` adds its list price to the
   account's credits; such plans have no offer price, give no time and never renew automatically.
   Usage spends the credits hour by hour, and the ledger on the account page lists every top-up,
   charge, adjustment and refund. When the credits fall below a fifth of the last top-up the
-  account is told once (a mail and the `credits-low` event). Once they are spent, its **metered
-  services fall to their free tier**: the relay carries its devices at the limited rate, and the
+  account is told once (a mail and the `credits-low` event; with several products with meters,
+  the mail names the product). Once they are spent, the product's **metered services fall to
+  their free tier**: the relay carries its devices at the limited rate, and the
   file services (web files, WebDAV, S3) are closed, with the grace period and notices of storage
   quotas for its files (reason "not paid for"). A top-up, or an admin's adjustment, lifts it at
   once. Services an admin switched on stay on. Refunding a top-up takes its credits back, even
@@ -561,9 +578,9 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
 - **Postpaid bills.** On an account's page in the admin UI, an admin lets it pay afterwards,
   with an optional cap a month. Its usage then goes on the bill of the month. When the month
   ends the bill is issued (a mail, `bill-issued`), due `due_days` later, with a reminder a day
-  before. A bill not paid by its due date is overdue (a mail, `bill-overdue`) and the account's
-  metered services fall to their free tier until it pays; what its entitlements grant (their
-  services, licences, its files) and an admin's switches hold. Usage beyond the cap is not
+  before. A bill not paid by its due date is overdue (a mail, `bill-overdue`) and the services
+  its product meters fall to their free tier until it pays; what its entitlements and other
+  products grant (their services, licences, its files) and an admin's switches hold. Usage beyond the cap is not
   billed, and the account is
   at its free tier for the rest of the month. A bill is paid as an order through the payment
   channels (`/account/billing`, the mini program); a full refund of that order reopens it.
@@ -575,10 +592,18 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   out.
 
 The account page has a **Billing** tab (credits or postpaid terms, this month's usage and the
-prices, the bills and the ledger), the admin UI shows the same on the account's page with
+prices, the bills and the ledger), which switches between the products with meters
+(`?product=<slug>`); the admin UI shows the same on the account's page, a panel per product, with
 forms for its currency, its credits (audited `credits.adjusted`, with a note the account sees)
 and its postpaid terms, and `gono-cloud config check` lists the meters. Counters are kept for
 400 days. [templates/metered-usage](../templates/metered-usage/) is a metered product to copy.
+
+Upgrading from a server where one product had meters: migration 80 keeps the credits, ledger,
+bills and counters, and the server gives them to its first product with meters (by slug) when it
+starts. Start it once with the configuration it ran with before adding a second product with
+meters whose slug comes first. Storage meters change unit: `unit` and `included` of
+`storage_gb_days` are now sizes stored for days (`"1 GB-day"`, `"300 GB-days"`), and
+`config check` refuses a plain size there.
 
 ## Service management
 
@@ -1395,8 +1420,9 @@ name = "Example Remote"
   where a channel of the sale signs mandates, and `config check` warns about one without
   `converts_to`.
 - **Credits and meters.** `credits = true` makes a plan a top-up of prepaid credits instead of
-  time, and `[products.<slug>.meters.<meter>]` prices metered usage; one product may have
-  meters ([Metered usage](#metered-usage)).
+  time, and `[products.<slug>.meters.<meter>]` prices metered usage of the product's services;
+  several products may have meters, each for services of its own ([Metered
+  usage](#metered-usage)).
 - **Plugins.** `plugin` names the product's plugin, a component file whose SHA-256
   `plugin_sha256` gives; `allow_grant` lets it grant its own product, `http_hosts` are the
   hosts it may reach, `keys` its key files by name and `settings` a table it reads
@@ -1517,12 +1543,13 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   then the one that runs longer; at a tie its own. The products tab says when a product comes
   "Through the organization …", and the account API and the mini program name the
   organization.
-- **Bills.** An admin may make an organization postpaid, with one currency and an optional
-  cap a month (the holder's page in the admin UI, or `gono-cloud org billing Acme --currency
-  CNY --postpaid on --cap 500`; [Metered usage](#metered-usage)). Its members' metered usage
-  then goes on the organization's monthly bill instead of their own credits or bills, the
-  payer pays it, and while one is overdue every member's metered services fall to their free
-  tier.
+- **Bills.** An admin may make an organization postpaid for a product with meters, with one
+  currency and an optional cap a month (the holder's page in the admin UI, or `gono-cloud org
+  billing Acme --currency CNY --postpaid on --cap 500`, with `--product <slug>` when several
+  products have meters; [Metered usage](#metered-usage)). Its members' usage of that product
+  then goes on the organization's monthly bill of the product instead of their own credits or
+  bills, the payer pays it, and while one is overdue every member's services of that product
+  fall to their free tier.
 - **Deleting.** A member's deletion makes it leave. The payer's deletion is refused (on the
   account page, in the mini program, by an admin and by `gono-cloud user delete`) until it
   hands the organization over or dissolves it. Dissolving (the payer on the tab, an admin, or

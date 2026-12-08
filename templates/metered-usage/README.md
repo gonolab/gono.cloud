@@ -19,14 +19,17 @@ metered-usage/
   - `download_bytes`: bytes downloaded over WebDAV, the web file UI and direct links (counted
     for the account that downloads) and from S3 (counted for the bucket's owner, anonymous
     downloads included);
-  - `storage_gb_days`: what the account stores, sampled every hour;
-  - `requests`: S3 requests, counted for the bucket's owner (or the access key's account).
-- **Prices** are per unit (`unit`) in each currency of the sale. One product of a server has
-  meters; its sale's `utc_offset` decides where a month starts.
+  - `storage_gb_days`: what the account stores, sampled every hour and charged in GB-days (a GB
+    stored for a day);
+  - `requests`: requests of S3 (counted for the bucket's owner, or the access key's account), of
+    WebDAV and the Nextcloud apps, and of the web file UI.
+- **Prices** are per unit (`unit`) in each currency of the sale; its `utc_offset` decides where
+  a month starts.
 - **Every hour** the server charges the hours that ended. Fractions of a cent are carried to the
   next hour, so nothing is lost or charged twice.
 - **The monthly plan's allowance** (`included`) is free each month while a plan of the product
-  runs: an amount a month for traffic and requests, a size stored for storage.
+  runs: bytes of traffic, requests, and GB-days of storage (`"300 GB-days"`: 10 GB kept for a
+  month of 30 days).
 - **Services**: while its usage is paid for (credits left, or postpaid within its cap), an
   account may use the product's `services` (here the web files, WebDAV, S3 and the relay)
   without an admin switching them on. Every account with credits or a bill keeps the free tier:
@@ -51,6 +54,27 @@ metered-usage/
   `[billing] retention_years`, as orders are.
 
 `docs/deployment.md` ("Metered usage") has the details.
+
+## Several metered products
+
+A server may sell several products with meters, each paid for on its own: its own credits (and
+currency), its own postpaid terms, cap and bills. Each meters the usage of the services it
+grants (`services`): the relay's traffic for `relay_bytes`, and the downloads and requests of the
+web files, WebDAV and S3, each by the service they went through. So that usage is charged once,
+no two products with meters may grant the same metered service, and only one may meter storage
+(an account's storage is one amount over the file services); `gono-cloud config check` refuses
+the rest. To sell relaying apart from storage, for example, split this product in two:
+
+```toml
+[products.my-cloud]
+services = ["files", "webdav", "s3"]      # download_bytes, storage_gb_days, requests
+
+[products.my-relay]
+services = ["relay"]                      # relay_bytes
+```
+
+Each gets its own sale, credits plans and meters; an overdue bill or spent credits of one take
+only its own services to the free tier.
 
 ## Making it yours
 

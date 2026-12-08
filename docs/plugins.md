@@ -585,8 +585,8 @@ plugins; a product without such a plugin gets none, and none are kept for it:
 | `mandate-created` | an auto-renewal of the product was signed |
 | `mandate-cancelled` | a signed auto-renewal ended (cancelled by the account, at the channel, by the deletion of the account, or by the server) |
 | `mandate-charge-failed` | a renewal charge failed, with the channel's reason |
-| `credits-low` | the account's prepaid credits run low (below a fifth of its last top-up), once until the next top-up; to the metered product (`balance`) |
-| `bill-issued` | a monthly bill of metered usage was issued (`number`, `amount`, `due-at`); to the metered product |
+| `credits-low` | the account's prepaid credits of the product run low (below a fifth of its last top-up), once until the next top-up; to the product with meters whose credits they are (`balance`) |
+| `bill-issued` | a monthly bill of metered usage was issued (`number`, `amount`, `due-at`); to the product with meters whose bill it is |
 | `bill-overdue` | it was not paid by its due date, and the account fell to its free tier (`number`, `amount`) |
 | `member-joined` | an account joined an organization holding the product (`invited`: with an invitation; `payer`: made its payer) |
 | `member-left` | a member left such an organization (`left`, `removed` by the payer or an admin, `dissolved`) |
@@ -641,8 +641,8 @@ while a membership runs; `templates/storage-plans` (T4) sells storage by size;
 `templates/metered-usage` (T5) sells usage, paid with prepaid credits or on monthly bills;
 `templates/team-seats` (T6) sells seats to organizations, whose payer assigns them to members.
 The engine does all five from the configuration, so they have sample configurations and pages
-but no plugin; to add rules, start from the plugin of T1. A plugin of a metered product hears
-`credits-low`, `bill-issued` and `bill-overdue`; an organization's grants and events carry its
+but no plugin; to add rules, start from the plugin of T1. A plugin of a product with meters hears
+`credits-low`, `bill-issued` and `bill-overdue` of its own credits and bills; an organization's grants and events carry its
 holder's account, its members' and seats' events the member's ("Organizations" in
 [Events](#events)). A plugin of a perpetual product sees
 the licence in its grants (`adjust-grant` gets the plan, whose kind the configuration says) and

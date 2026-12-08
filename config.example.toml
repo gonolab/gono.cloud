@@ -297,11 +297,14 @@ allowed_endpoints = []
 #
 # [products.example-app.meters.relay_bytes]
 # Metered usage, charged hourly to prepaid credits or to a monthly bill (docs/deployment.md,
-# "Metered usage"). At most one product has meters, and it needs a sale: its currencies price
-# them. The meters: relay_bytes (full-rate relaying), download_bytes (S3, direct links, WebDAV
-# and the file UI), storage_gb_days (sampled hourly) and requests (S3 calls).
-# unit = "1 GB"                   # what a price is for; for requests a number like 10000
-# included = "10 GB"              # free each month with an active plan; storage: a size stored
+# "Metered usage"). A product with meters needs a sale, whose currencies price them, and meters
+# the usage of the services it grants: several products may have meters, each for services of
+# its own, paid for on its own. The meters: relay_bytes (full-rate relaying), download_bytes
+# (S3, direct links, WebDAV and the file UI), storage_gb_days (sampled hourly, in GB-days) and
+# requests (S3, WebDAV, direct links and the file UI).
+# unit = "1 GB"                   # what a price is for; for requests a number like 10000;
+#                                 # for storage a size stored for days, like "1 GB-day"
+# included = "10 GB"              # free each month with an active plan; storage: "300 GB-days"
 # prices.CNY = "0.80"
 #
 # [products.example-app.plans.credits-50]
