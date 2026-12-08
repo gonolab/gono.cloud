@@ -1721,6 +1721,7 @@ texts! {
     mail_updates_ending_text: "The update period of your {} licence (account {} at {}) ends on\n{}.\n\nThe licence stays yours: the versions released until then keep working. To renew\nupdates, or to redeem a code, go to\n{}\n\nIf you renewed already, there is nothing to do.\n", "你的{}永久许可（账号 {}，{}）的升级期将于\n{}结束。\n\n许可本身永久有效：此前发布的版本可一直使用。续费升级期或兑换激活码，请前往\n{}\n\n如果已经续费，无需处理。\n";
     mail_trial_ending_subject: "{} free trial ends soon", "Gono Cloud：{}免费试用即将结束";
     mail_trial_ending_text: "Your free trial of {} (account {} at {}) ends on\n{}.\n\nTo go on with a plan, or to redeem a code, go to\n{}\n\nIf you bought a plan already, there is nothing to do.\n", "你的{}免费试用（账号 {}，{}）将于\n{}结束。\n\n购买时长或兑换激活码，请前往\n{}\n\n如果已经购买，无需处理。\n";
+    mail_metered_about: "This is about {}: each product with metered usage has credits and\nbills of its own.\n\n", "本邮件涉及{}：每个按量计费的产品各有自己的额度和账单。\n\n";
     mail_credits_low_subject: "Gono Cloud: your credits are running low", "Gono Cloud：你的额度快用完了";
     mail_credits_low_text: "The account {} at {}\nhas {} of credits left for metered usage.\n\nTo top them up, go to\n{}\n", "账号 {}（{}）\n用于按量计费的额度只剩 {}。\n\n充值请前往\n{}\n";
     mail_limited_subject: "Gono Cloud: your metered services are limited", "Gono Cloud：你的按量计费服务已受限";

@@ -677,21 +677,44 @@ fn billing_link(base_url: &Url, product: &str) -> String {
     )
 }
 
-/// `subject`, naming `product` when several products have meters: each is paid for on its own
-/// (D45), so a notice says whose credits or bill it is about.
+/// The name of `product` when several products have meters: each is paid for on its own
+/// (D45), so a notice says whose credits or bill it is about, in its subject and its text.
+fn metered_name(
+    products: &gono_server_core::products::Products,
+    product: &str,
+    lang: Lang,
+) -> Option<String> {
+    products
+        .metered()
+        .nth(1)
+        .map(|_| products.name(product, lang == Lang::Zh))
+}
+
+/// `subject`, naming `product` when several products have meters ([`metered_name`]).
 fn subject_of(
     subject: String,
     products: &gono_server_core::products::Products,
     product: &str,
     lang: Lang,
 ) -> String {
-    if products.metered().nth(1).is_none() {
-        return subject;
+    match (metered_name(products, product, lang), lang) {
+        (None, _) => subject,
+        (Some(name), Lang::Zh) => format!("{subject}（{name}）"),
+        (Some(name), Lang::En) => format!("{subject} ({name})"),
     }
-    let name = products.name(product, lang == Lang::Zh);
-    match lang {
-        Lang::Zh => format!("{subject}（{name}）"),
-        Lang::En => format!("{subject} ({name})"),
+}
+
+/// `text`, opening with the product it is about when several products have meters
+/// ([`metered_name`]).
+fn text_of(
+    text: String,
+    products: &gono_server_core::products::Products,
+    product: &str,
+    lang: Lang,
+) -> String {
+    match metered_name(products, product, lang) {
+        None => text,
+        Some(name) => format!("{}{text}", fill(lang.t().mail_metered_about, &[&name])),
     }
 }
 
@@ -712,13 +735,14 @@ pub fn credits_notice(
     bilingual(|lang| {
         let t = lang.t();
         let subject = |subject: &str| subject_of(subject.to_owned(), products, product, lang);
+        let text = |text: String| text_of(text, products, product, lang);
         match notice {
             Notice::Low => (
                 subject(t.mail_credits_low_subject),
-                fill(
+                text(fill(
                     t.mail_credits_low_text,
                     &[username, &origin, balance, &link],
-                ),
+                )),
             ),
             Notice::Limited(limit) => {
                 let why = match limit {
@@ -728,7 +752,7 @@ pub fn credits_notice(
                 };
                 (
                     subject(t.mail_limited_subject),
-                    fill(t.mail_limited_text, &[username, &origin, &why, &link]),
+                    text(fill(t.mail_limited_text, &[username, &origin, &why, &link])),
                 )
             }
         }
@@ -791,6 +815,7 @@ pub fn bill_notice(
                 ),
             ),
         };
+        let text = text_of(text, products, &bill.product, lang);
         match note(lang) {
             Some(note) => (subject, format!("{text}\n{note}\n")),
             None => (subject, text),
@@ -828,6 +853,10 @@ impl Autopay<'_> {
         subject_of(subject, self.products, self.product, lang)
     }
 
+    fn text(&self, text: String, lang: Lang) -> String {
+        text_of(text, self.products, self.product, lang)
+    }
+
     fn channel(&self, lang: Lang) -> &str {
         match lang {
             Lang::Zh => self.channel_zh,
@@ -851,18 +880,21 @@ impl Autopay<'_> {
             let due = crate::files::view::zoned(lang, due, self.utc_offset);
             (
                 self.subject(fill(t.mail_autopay_failed_subject, &[number]), lang),
-                fill(
-                    t.mail_autopay_failed_text,
-                    &[
-                        self.username,
-                        &origin,
-                        number,
-                        amount,
-                        self.channel(lang),
-                        reason,
-                        &due,
-                        &link,
-                    ],
+                self.text(
+                    fill(
+                        t.mail_autopay_failed_text,
+                        &[
+                            self.username,
+                            &origin,
+                            number,
+                            amount,
+                            self.channel(lang),
+                            reason,
+                            &due,
+                            &link,
+                        ],
+                    ),
+                    lang,
                 ),
             )
         })
@@ -876,9 +908,12 @@ impl Autopay<'_> {
             let t = lang.t();
             (
                 self.subject(t.mail_autopay_ended_subject.to_owned(), lang),
-                fill(
-                    t.mail_autopay_ended_text,
-                    &[self.username, &origin, self.channel(lang), why(t), &link],
+                self.text(
+                    fill(
+                        t.mail_autopay_ended_text,
+                        &[self.username, &origin, self.channel(lang), why(t), &link],
+                    ),
+                    lang,
                 ),
             )
         })
@@ -1175,6 +1210,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn metered_mails_name_their_product_when_several_have_meters() {
+        use gono_server_core::{credits::Notice, products::Products};
+
+        let base_url = Url::parse("https://cloud.example.com/").unwrap();
+        let drive = "[products.drive]\nname = \"Drive\"\nclass = \"licence-only\"\n\
+                     services = [\"files\", \"s3\"]\n\
+                     [products.drive.plans.credits-50]\ncredits = true\n\
+                     [products.drive.sale.prices.CNY]\ncredits-50 = \"50\"\n\
+                     [products.drive.meters.download_bytes]\nunit = \"1 GB\"\n\
+                     prices.CNY = \"0.50\"\n";
+        let relay = "[products.relay-pack]\nname = \"Relay pack\"\nname_zh = \"中继包\"\n\
+                     class = \"licence-only\"\nservices = [\"relay\"]\n\
+                     [products.relay-pack.plans.credits-10]\ncredits = true\n\
+                     [products.relay-pack.sale.prices.CNY]\ncredits-10 = \"10\"\n\
+                     [products.relay-pack.meters.relay_bytes]\nunit = \"1 GB\"\n\
+                     prices.CNY = \"0.80\"\n";
+        let two = Products::from_toml(&format!("{drive}{relay}")).unwrap();
+        let low = credits_notice(
+            &base_url,
+            "alice",
+            (&two, "relay-pack"),
+            &Notice::Low,
+            "¥1.00",
+            "",
+        );
+        assert_eq!(
+            low.subject,
+            "Gono Cloud：你的额度快用完了（中继包） / Gono Cloud: your credits are running low \
+             (Relay pack)"
+        );
+        for part in [
+            "本邮件涉及中继包：每个按量计费的产品各有自己的额度和账单。\n\n账号 alice",
+            "This is about Relay pack: each product with metered usage has credits and\nbills \
+             of its own.\n\nThe account alice",
+        ] {
+            assert!(low.text.contains(part), "{part} in {}", low.text);
+        }
+        // With one product with meters, there is nothing to tell apart.
+        let one = Products::from_toml(drive).unwrap();
+        let low = credits_notice(
+            &base_url,
+            "alice",
+            (&one, "drive"),
+            &Notice::Low,
+            "¥1.00",
+            "",
+        );
+        assert!(!low.subject.contains("Drive"), "{}", low.subject);
+        assert!(low.text.starts_with("账号 alice"), "{}", low.text);
+        assert!(!low.text.contains("This is about"), "{}", low.text);
     }
 
     #[test]
