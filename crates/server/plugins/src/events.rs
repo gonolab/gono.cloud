@@ -64,6 +64,14 @@ pub enum EventKind {
     BillIssued(BillIssued),
     #[cfg_attr(feature = "runtime", component(name = "bill-overdue"))]
     BillOverdue(BillOverdue),
+    #[cfg_attr(feature = "runtime", component(name = "member-joined"))]
+    MemberJoined(MemberEvent),
+    #[cfg_attr(feature = "runtime", component(name = "member-left"))]
+    MemberLeft(MemberEvent),
+    #[cfg_attr(feature = "runtime", component(name = "seat-assigned"))]
+    SeatAssigned(SeatEvent),
+    #[cfg_attr(feature = "runtime", component(name = "seat-removed"))]
+    SeatRemoved(SeatEvent),
 }
 
 /// `order.paid`.
@@ -200,4 +208,82 @@ pub struct BillIssued {
 pub struct BillOverdue {
     pub number: String,
     pub amount: Money,
+}
+
+/// `member.joined` and `member.left`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct MemberEvent {
+    pub organization: i64,
+    pub name: String,
+    pub reason: MemberReason,
+}
+
+/// How a member joined, or why it left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(enum)
+)]
+#[repr(u8)]
+pub enum MemberReason {
+    #[cfg_attr(feature = "runtime", component(name = "invited"))]
+    Invited,
+    #[cfg_attr(feature = "runtime", component(name = "payer"))]
+    Payer,
+    #[cfg_attr(feature = "runtime", component(name = "left"))]
+    Left,
+    #[cfg_attr(feature = "runtime", component(name = "removed"))]
+    Removed,
+    #[cfg_attr(feature = "runtime", component(name = "dissolved"))]
+    Dissolved,
+}
+
+/// `seat.assigned` and `seat.removed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct SeatEvent {
+    pub organization: i64,
+    pub name: String,
+    pub product: String,
+    pub tier: String,
+    pub reason: SeatReason,
+}
+
+/// Why a seat was given, or why it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(enum)
+)]
+#[repr(u8)]
+pub enum SeatReason {
+    #[cfg_attr(feature = "runtime", component(name = "assigned"))]
+    Assigned,
+    #[cfg_attr(feature = "runtime", component(name = "renewed"))]
+    Renewed,
+    #[cfg_attr(feature = "runtime", component(name = "taken-back"))]
+    TakenBack,
+    #[cfg_attr(feature = "runtime", component(name = "left"))]
+    Left,
+    #[cfg_attr(feature = "runtime", component(name = "removed"))]
+    Removed,
+    #[cfg_attr(feature = "runtime", component(name = "reduced"))]
+    Reduced,
+    #[cfg_attr(feature = "runtime", component(name = "lapsed"))]
+    Lapsed,
+    #[cfg_attr(feature = "runtime", component(name = "dissolved"))]
+    Dissolved,
 }

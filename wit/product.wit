@@ -293,6 +293,17 @@ interface events {
         bill-issued(bill-issued),
         /// A bill was not paid by its due date: metered services fell to their free tier.
         bill-overdue(bill-overdue),
+        /// The account joined an organization that holds the product: to the plugin of each
+        /// product the organization holds an entitlement of, lapsed or not.
+        member-joined(member-event),
+        /// The account left an organization that holds the product.
+        member-left(member-event),
+        /// The account uses its organization's entitlement to the product through a seat from
+        /// now on, as if it held it itself.
+        seat-assigned(seat-event),
+        /// The account's seat of the product ended: what it gave ends (services at once,
+        /// licence tokens when they expire).
+        seat-removed(seat-event),
     }
 
     record order-paid {
@@ -355,6 +366,63 @@ interface events {
     record bill-overdue {
         number: string,
         amount: money,
+    }
+
+    /// `member-joined` and `member-left`.
+    record member-event {
+        /// The organization's id.
+        organization: s64,
+        /// Its name.
+        name: string,
+        reason: member-reason,
+    }
+
+    enum member-reason {
+        /// Joined: it accepted an invitation.
+        invited,
+        /// Joined: an admin made it the payer.
+        payer,
+        /// Left: it left.
+        left,
+        /// Left: the payer or an admin removed it.
+        removed,
+        /// Left: the organization was dissolved.
+        dissolved,
+    }
+
+    /// `seat-assigned` and `seat-removed`.
+    record seat-event {
+        /// The organization's id.
+        organization: s64,
+        /// Its name.
+        name: string,
+        /// The seat's product: the plugin's own.
+        product: string,
+        /// The tier the seat gives, or gave.
+        tier: string,
+        reason: seat-reason,
+    }
+
+    enum seat-reason {
+        /// Assigned: the payer or an admin assigned it.
+        assigned,
+        /// Assigned: the organization's entitlement is active again (renewed), and the seat was
+        /// still assigned.
+        renewed,
+        /// Removed: the payer or an admin took it back.
+        taken-back,
+        /// Removed: the member left the organization.
+        left,
+        /// Removed: the payer or an admin removed the member from the organization.
+        removed,
+        /// Removed: the organization has fewer seats than it assigned (its add-on seats ended,
+        /// or it moved to a tier with fewer); the latest assignments went first.
+        reduced,
+        /// Removed: the organization's entitlement ended. The seat stays assigned: it is given
+        /// again (`renewed`) when the entitlement is renewed.
+        lapsed,
+        /// Removed: the organization was dissolved.
+        dissolved,
     }
 }
 

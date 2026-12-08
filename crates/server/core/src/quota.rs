@@ -23,7 +23,9 @@
 //!   `[quota] grace_days` from then, with notices when it starts, after 30 and 90 days, then
 //!   monthly, and 30, 7 and 1 days before it ends ([`notice_days`]). So does an account that
 //!   stores files while the file services a tier gave it lapsed (D18; `over_reason` =
-//!   `service`), or those metered usage gave it (its credits ran out, its cap is reached or a
+//!   `service`), its own tier's or an organization's through a seat (D41: the seat was taken
+//!   back, it left, the organization's entitlement ended or it was dissolved; renewing,
+//!   upgrading or a seat given again ends it), or those metered usage gave it (its credits ran out, its cap is reached or a
 //!   bill is overdue; `unfunded`, [`crate::credits`]): its whole store is then over. Getting
 //!   back under the quota (renewing, upgrading, deleting files) ends the grace period.
 //! - **Cleanup** ([`plan_cleanup`]): after the grace period, `gono-cloud quota cleanup` lists
@@ -924,8 +926,9 @@ async fn review_one(
 
 /// Of `users` (with the tiers `tiers` running at `now`), those whose file services a tier gave
 /// lapsed (D18): a tier that gave a file service (the web files, WebDAV or S3, through its own
-/// or its product's services) ran for the account before, none that runs now gives one, and no
-/// admin switched one on.
+/// or its product's services) ran for the account before, its own or through an organization's
+/// seat (D41: a seat it holds of an entitlement that ended, or one that ended, which the
+/// history of seats keeps), none that runs now gives one, and no admin switched one on.
 async fn closed_services(
     quotas: &Quotas,
     users: &[i64],
@@ -960,7 +963,9 @@ async fn closed_services(
         let placeholders = vec!["?"; chunk.len()].join(", ");
         // No file service now, by the expression every check reads: neither a switch nor a
         // grant (`service_grants`, funded metered usage) opens one.
-        // A tier of its own, or of an organization whose seat it holds, ran before.
+        // A tier of its own ran before; or one of an organization whose seat it holds; or a
+        // seat it held ended (D41, the history of seats): taken back, it left, its
+        // organization's entitlement ended or the organization was dissolved.
         let closed_now = format!(
             "NOT {} AND NOT {} AND NOT {}",
             crate::services::effective!("files"),
@@ -975,17 +980,19 @@ async fn closed_services(
              JOIN organizations o ON o.id = s.org_id \
              JOIN entitlement_periods p ON p.user_id = o.holder_id AND p.product = s.product \
              JOIN users u ON u.id = s.user_id WHERE s.user_id IN ({placeholders}) \
-             AND p.ends_at <= ? AND {closed_now}"
+             AND p.ends_at <= ? AND {closed_now} \
+             UNION SELECT DISTINCT h.user_id, h.product, h.tier \
+             FROM organization_seat_history h JOIN users u ON u.id = h.user_id \
+             WHERE h.user_id IN ({placeholders}) AND h.ended_at <= ? AND {closed_now}"
         );
         let mut query = sqlx::query_as::<_, (i64, Text, Text)>(sqlx::AssertSqlSafe(sql));
-        for user in chunk {
-            query = query.bind(user);
+        for _ in 0..3 {
+            for user in chunk {
+                query = query.bind(user);
+            }
+            query = query.bind(now);
         }
-        query = query.bind(now);
-        for user in chunk {
-            query = query.bind(user);
-        }
-        for (user, product, tier) in query.bind(now).fetch_all(quotas.pool()).await? {
+        for (user, product, tier) in query.fetch_all(quotas.pool()).await? {
             if gives_storage(&product.0, &tier.0) {
                 closed.insert(user);
             }

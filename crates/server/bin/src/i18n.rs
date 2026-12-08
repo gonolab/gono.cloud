@@ -1690,6 +1690,13 @@ texts! {
     mail_postponed_text: "The account {} at {} asked to be deleted, but\n{}\nIts deletion is postponed to {}, and the account stays disabled\nuntil then. To settle this, sign in: you are asked whether to keep the\naccount, which undoes the request. Ask for the deletion again\nafterwards.\n{}\n", "账号 {}（{}）申请了注销，但\n{}\n注销推迟到 {}，在此之前账号保持停用。\n请先登录处理：登录时会询问是否保留账号，保留即撤销注销申请；\n处理完毕后可再次申请注销。\n{}\n";
     mail_postponed_bill: "- the bill {} of {} is not paid;", "- 账单 {}（{}）尚未支付；";
     mail_postponed_organization: "- it pays for the organization {}: hand it to another member or\n  dissolve it first;", "- 它是组织 {} 的付款人：请先把组织转交给其他成员或解散组织；";
+    mail_seat_subject: "Gono Cloud: your seat of {} ended", "Gono Cloud：你的{}席位已结束";
+    mail_seat_text: "The seat of {} that the organization {} gave the account {}\nat {} ended on {}: {}\n\nWhat the seat gave ends with it: the services it opened are closed, and\nthe licences the account's devices hold run until they expire. Files\nstored through those services are kept for a grace period; a notice\nfollows if the account still stores some.\n\nTo use {} again, ask the organization's payer for a seat, or buy it\nfor the account itself:\n{}\n", "{}席位（由组织 {} 分配给账号 {}，\n{}）已于 {}结束：{}\n\n席位提供的内容随之结束：它开通的服务已关闭，设备上已有的许可证在到期前仍可使用。\n通过这些服务存储的文件会保留一段宽限期；如果账号仍存有文件，将另行通知。\n\n如需继续使用{}，请联系组织的付款人重新分配席位，或为本账号自行购买：\n{}\n";
+    mail_seat_taken_back: "the organization took it back.", "组织收回了该席位。";
+    mail_seat_removed: "the account was removed from the organization.", "该账号已被移出组织。";
+    mail_seat_reduced: "the organization has fewer seats now, and this one was freed.", "组织的席位减少了，该席位已被释放。";
+    mail_seat_lapsed: "the organization's plan ended.", "组织购买的时长已结束。";
+    mail_seat_dissolved: "the organization was dissolved.", "该组织已解散。";
     mail_renewing_subject: "{} renews automatically soon", "Gono Cloud：{}即将自动续费";
     mail_renewing_text: "Your {} subscription (account {} at {}) renews automatically on\n{}: {} is charged through {}.\n\nTo cancel auto-renewal, go to\n{}\nThe time already paid stays.\n", "你的{}订阅（账号 {}，{}）将于\n{}自动续费：扣费 {}，扣款方式：{}。\n\n取消自动续费，请前往\n{}\n已付费的时长保留。\n";
     mail_price_subject: "{}: accept the new price to keep renewing", "Gono Cloud：{}价格调整，需要你确认";

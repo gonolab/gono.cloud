@@ -352,12 +352,87 @@ pub fn event_of(queued: &outbox::Queued) -> Option<events::Event> {
             number,
             amount: Money { amount, currency },
         }),
+        outbox::Event::MemberJoined {
+            organization,
+            name,
+            reason,
+        } => EventKind::MemberJoined(events::MemberEvent {
+            organization,
+            name,
+            reason: member_reason(&reason)?,
+        }),
+        outbox::Event::MemberLeft {
+            organization,
+            name,
+            reason,
+        } => EventKind::MemberLeft(events::MemberEvent {
+            organization,
+            name,
+            reason: member_reason(&reason)?,
+        }),
+        outbox::Event::SeatAssigned {
+            organization,
+            name,
+            product,
+            tier,
+            reason,
+        } => EventKind::SeatAssigned(events::SeatEvent {
+            organization,
+            name,
+            product,
+            tier,
+            reason: seat_reason(&reason)?,
+        }),
+        outbox::Event::SeatRemoved {
+            organization,
+            name,
+            product,
+            tier,
+            reason,
+        } => EventKind::SeatRemoved(events::SeatEvent {
+            organization,
+            name,
+            product,
+            tier,
+            reason: seat_reason(&reason)?,
+        }),
     };
     Some(events::Event {
         id: queued.id,
         account: queued.user_id,
         at: queued.at,
         kind,
+    })
+}
+
+/// The reason of a membership event as stored (`invited`, ...); `None` for one this server
+/// does not know.
+fn member_reason(reason: &str) -> Option<events::MemberReason> {
+    use events::MemberReason;
+    Some(match reason {
+        "invited" => MemberReason::Invited,
+        "payer" => MemberReason::Payer,
+        "left" => MemberReason::Left,
+        "removed" => MemberReason::Removed,
+        "dissolved" => MemberReason::Dissolved,
+        _ => return None,
+    })
+}
+
+/// The reason of a seat event as stored (`assigned`, `taken_back`, ...); `None` for one this
+/// server does not know.
+fn seat_reason(reason: &str) -> Option<events::SeatReason> {
+    use events::SeatReason;
+    Some(match reason {
+        "assigned" => SeatReason::Assigned,
+        "renewed" => SeatReason::Renewed,
+        "taken_back" => SeatReason::TakenBack,
+        "left" => SeatReason::Left,
+        "removed" => SeatReason::Removed,
+        "reduced" => SeatReason::Reduced,
+        "lapsed" => SeatReason::Lapsed,
+        "dissolved" => SeatReason::Dissolved,
+        _ => return None,
     })
 }
 

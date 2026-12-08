@@ -182,6 +182,57 @@ pub enum Event {
         /// Its currency.
         currency: String,
     },
+    /// The account joined an organization that holds the product ([`crate::organizations`]).
+    #[serde(rename = "member.joined")]
+    MemberJoined {
+        /// The organization's id.
+        organization: i64,
+        /// Its name.
+        name: String,
+        /// How: `invited` (it accepted an invitation) or `payer` (an admin made it the payer).
+        reason: String,
+    },
+    /// The account left an organization that holds the product.
+    #[serde(rename = "member.left")]
+    MemberLeft {
+        /// The organization's id.
+        organization: i64,
+        /// Its name.
+        name: String,
+        /// Why: `left`, `removed` (by the payer or an admin) or `dissolved`.
+        reason: String,
+    },
+    /// The account uses its organization's entitlement to the product through a seat from now
+    /// on.
+    #[serde(rename = "seat.assigned")]
+    SeatAssigned {
+        /// The organization's id.
+        organization: i64,
+        /// Its name.
+        name: String,
+        /// The product.
+        product: String,
+        /// The tier the seat gives.
+        tier: String,
+        /// Why: `assigned` (by the payer or an admin) or `renewed` (the organization's
+        /// entitlement is active again, and the seat was still assigned).
+        reason: String,
+    },
+    /// The account's seat of the product ended
+    /// ([`SeatEnd`](crate::organizations::SeatEnd)).
+    #[serde(rename = "seat.removed")]
+    SeatRemoved {
+        /// The organization's id.
+        organization: i64,
+        /// Its name.
+        name: String,
+        /// The product.
+        product: String,
+        /// The tier the seat gave.
+        tier: String,
+        /// Why: `taken_back`, `left`, `removed`, `reduced`, `lapsed` or `dissolved`.
+        reason: String,
+    },
 }
 
 impl Event {
@@ -203,6 +254,10 @@ impl Event {
             Self::CreditsLow { .. } => "credits.low",
             Self::BillIssued { .. } => "bill.issued",
             Self::BillOverdue { .. } => "bill.overdue",
+            Self::MemberJoined { .. } => "member.joined",
+            Self::MemberLeft { .. } => "member.left",
+            Self::SeatAssigned { .. } => "seat.assigned",
+            Self::SeatRemoved { .. } => "seat.removed",
         }
     }
 
