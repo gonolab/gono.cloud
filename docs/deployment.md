@@ -233,8 +233,8 @@ Opening `https://cloud.example.com/` in a browser leads to the **web file UI** a
 `/apps/files/`. Every user signs in there with their web login password and can browse, search,
 preview, upload (drag and drop, folders, large files in resumable chunks), download (folders as
 `.zip`), create folders, rename, move, delete and mark favorites. The **account page**
-(`/account/`, "Account" in the masthead) has a tab for the account and one for each service a
-user sets up there:
+(`/account/`, "Account" in the masthead) has a tab for the account, one for each service a
+user sets up there, and tabs for what it buys:
 
 | Tab | What it shows |
 |---|---|
@@ -243,7 +243,9 @@ user sets up there:
 | S3 (`/account/s3`) | The user's buckets and access keys ([s3.md](s3.md)). |
 | Direct connections (`/account/direct`) | The devices registered for remote access ("Remote access" below). |
 | Relay (`/account/relay`) | The relay's address, whether it carries the account's devices at full speed (the relay service) or only at the limited rate (direct connections alone), the devices connected to it now and the sessions they reported. It needs direct connections, which admit the devices to the relay already. |
-| Products (`/account/products`) | The licence-only products ([Products](#products)): the account's subscription, its seats and the devices signed in, each with "Remove", which signs the device out and frees its seat ("Licences" below). Listed only while the server issues licences; it needs no service. |
+| Products (`/account/products`) | The licence-only products ([Products](#products)): the account's subscription, its seats and the devices signed in, each with "Remove", which signs the device out and frees its seat ("Licences" below), and the account's orders. Listed only while the server issues licences; it needs no service. |
+| Billing (`/account/billing`) | Metered usage: the account's credits or postpaid terms, its usage, its bills and the ledger ("Metered usage" below). Listed only while a product has meters; it needs no service. |
+| Organization (`/account/organization`) | The organization the account belongs to or pays for: its members and seats, and for the payer its purchases, orders and bills ("Organizations" below). Listed only while a product is sold to organizations or has meters; it needs no service. |
 
 The forms of the overview that change how the account signs in or is recovered (binding and
 unbinding WeChat, Google or GitHub, adding, replacing and removing the email address, two-step
@@ -254,10 +256,11 @@ Unbinding opens a page that says what it does. An account keeps at least one way
 the last third-party identity of an account without a web login password cannot be unbound
 until the account has a password.
 
-Every tab is listed for every account. A tab whose service the account lacks says so and that
-an administrator turns it on ("Managing accounts" below), and its forms are refused; one whose
-feature this server does not offer (the S3 API, or remote access for the last two tabs) says
-that instead. Without
+The tabs of the services are listed for every account. A tab whose service the account lacks
+says so and that an administrator turns it on ("Managing accounts" below), and its forms are
+refused; one whose feature this server does not offer (the S3 API, or remote access for Direct
+connections and Relay) says that instead. Products, Billing and Organization are listed only
+while the server offers what they show. Without
 the files service the masthead has no search box and its logo leads to the account page. The
 pages work without JavaScript; with it, uploads and the theme switch need no page reloads. They
 follow the browser's language (English or Chinese) and its light or dark mode.
@@ -1473,7 +1476,7 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   upgrades and add-on seats of the products with `organizations = true`, through the payment
   channels as for itself (one-time payments: no auto-renewal, no trial, no credits and no
   codes to give for an organization). The payer sees and pays the organization's orders and
-  bills on the Orders and Billing tabs. An admin may also grant the holder a plan, as any
+  bills on the Organization tab. An admin may also grant the holder a plan, as any
   account.
 - **Seats.** The seats of an organization's entitlement (its tier's `seats`, or the product's,
   with add-on seats) count members, not devices. The payer assigns them to members, on the
