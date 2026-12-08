@@ -269,6 +269,7 @@ allowed_endpoints = []
 # payment channel of the sale charges, else the first. Needs [licence].
 # terms_url = "https://example.com/terms"
 # utc_offset = "+08:00"           # the time zone of the offer's end and of reminders
+# channels = ["wechat-pay"]       # payment channels ([payments.<id>]) that take its orders
 # [products.example-app.sale.prices.CNY]
 # pro-year = "198.80"
 # [products.example-app.sale.offer]
@@ -466,6 +467,14 @@ key_file = "two-factor.key"
 # id = "Rk3nTq8vW2yZ5aB7cD9eF1gH3jK5mN7pQ9rS1tU3vW5"
 # keywords = { product = "thing1", amount = "amount2", until = "time3", time = "time4" }
 
+# Phone apps of the products that sign in with WeChat's own login (OpenSDK), one table each:
+# their AppID on WeChat's Open Platform and the file of its AppSecret. Needs the mini program
+# bound to the same Open Platform account, and [relay] enabled. Default: none. See "WeChat" in
+# docs/deployment.md.
+# [[wechat.mobile_apps]]
+# app_id = "wx0123456789abcdef"
+# secret_file = "wechat-app-secret"
+
 [oauth.google]
 # Sign-in with Google (OpenID Connect, scopes "openid email profile") on the sign-in pages, the
 # Login Flow v2 page and /manage/login, and binding Google on the account page. Register the
@@ -520,3 +529,18 @@ key_file = "two-factor.key"
 # Key files by name (relative paths start in this file's directory); the plugin names them and
 # never sees their bytes. Keep them 0600 or 0640.
 # keys = { merchant = "keys/wechatpay/apiclient_key.pem", platform = "keys/wechatpay/pub_key.pem", api-v3 = "keys/wechatpay/api-v3.key" }
+#
+# A channel from a file, pinned by its SHA-256. A store channel maps the store's product ids to
+# the product and plan each buys. A channel of the mini program's virtual payment also sets
+# `wechat = true` to use the `wechat` import (needs [wechat]).
+# [payments.example-store]
+# plugin = "plugins/example-store.wasm"
+# plugin_sha256 = "9f2c..."      # what gono-cloud plugin check prints
+# currencies = ["CNY"]
+# [payments.example-store.skus]
+# "example.pro.month" = { product = "example-app", plan = "pro-month" }
+
+# [pages]
+# Public pages of the products, Markdown files written by the operator: /products/<slug>/<page>,
+# the purchase page's text and a footer (docs/deployment.md, "Product pages"). Default: none.
+# dir = "pages"                   # relative to this file
