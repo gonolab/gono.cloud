@@ -527,11 +527,17 @@ key_file = "two-factor.key"
 # currencies = ["CNY"]
 # The only hosts the plugin may send HTTPS requests to.
 # http_hosts = ["api.mch.weixin.qq.com"]
-# Handed to the plugin as JSON. No secrets: those are key files.
-# settings = { mchid = "1900000000", serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1", appid = "wx0000000000000000", platform_key_id = "PUB_KEY_ID_0000000000000000000000000000" }
+# Handed to the plugin as JSON. No secrets: those are key files. `papay` turns on auto-renewal
+# (委托代扣, docs/plugins.md, "Auto-renewal") for a merchant that has it: plan_id is the
+# template's ID (模板ID); bills_plan_id, optional, a template of non-fixed amounts (非固定金额)
+# for automatic payment of bills (docs/deployment.md, "Automatic payment of bills"); sign_type
+# how API v2 requests are signed ("HMAC-SHA256", the default, or "MD5"). Leave papay out
+# without 委托代扣.
+# settings = { mchid = "1900000000", serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1", appid = "wx0000000000000000", platform_key_id = "PUB_KEY_ID_0000000000000000000000000000", papay = { plan_id = "12535", bills_plan_id = "12536", sign_type = "HMAC-SHA256" } }
 # Key files by name (relative paths start in this file's directory); the plugin names them and
-# never sees their bytes. Keep them 0600 or 0640.
-# keys = { merchant = "keys/wechatpay/apiclient_key.pem", platform = "keys/wechatpay/pub_key.pem", api-v3 = "keys/wechatpay/api-v3.key" }
+# never sees their bytes. Keep them 0600 or 0640. api-v2 (the API v2 key, a file of its 32
+# characters) only with papay.
+# keys = { merchant = "keys/wechatpay/apiclient_key.pem", platform = "keys/wechatpay/pub_key.pem", api-v3 = "keys/wechatpay/api-v3.key", api-v2 = "keys/wechatpay/api-v2.key" }
 #
 # A channel from a file, pinned by its SHA-256. A store channel maps the store's product ids to
 # the product and plan each buys. A channel of the mini program's virtual payment also sets
