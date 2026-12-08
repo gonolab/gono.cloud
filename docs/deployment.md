@@ -1436,7 +1436,8 @@ services = ["s3", "relay"]          # this tier adds these
   the lease `service-grants`; open relay connections follow within another 30). The server
   also rewrites every grant when it starts, so a tier that gained or lost a service counts from
   then on. A lapse of the file services starts the account's grace period like a lapse of a
-  storage plan ([Quotas](#quotas)): its files stay until a cleanup after `grace_days`.
+  storage plan ([Quotas](#quotas)): its files stay, closed to reads and downloads, until the
+  services open again or a cleanup after `grace_days`.
 - **Where it shows.** The account page marks each service an entitlement grants with the
   product and the end of its time ("Through Example Plus until …"), the products tab and the
   admin UI list the services of each entitlement, `gono-cloud user services NAME` prints what
