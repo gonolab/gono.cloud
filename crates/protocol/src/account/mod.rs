@@ -132,6 +132,11 @@ pub struct Entitlement {
     /// runs. Left out when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<String>,
+    /// The organization whose seat gives the account the entitlement, by its name; left out
+    /// for the account's own. A member with a seat holds the organization's plan and tier,
+    /// with the devices of a member's seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
 }
 
 /// How many devices may hold a licence at once, and how many do.

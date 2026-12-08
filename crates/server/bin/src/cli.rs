@@ -80,6 +80,10 @@ pub enum Command {
     #[command(subcommand)]
     Mandates(MandatesCommand),
 
+    /// Organizations: a payer and members, who get seats of the products it buys.
+    #[command(subcommand)]
+    Org(OrgCommand),
+
     /// Manage the S3 API: access keys and buckets.
     #[command(subcommand)]
     S3(S3Command),
@@ -740,6 +744,114 @@ pub enum MandatesCommand {
     Cancel {
         /// Its number in the list (`12`) or the one its payment channel knows (`M…`).
         mandate: String,
+    },
+}
+
+/// `gono-cloud org ...`. An organization is named by its number (`12`) or its exact name.
+#[derive(Debug, Subcommand)]
+pub enum OrgCommand {
+    /// List the organizations with their payers and members.
+    List,
+
+    /// Show an organization: its payer, holder account, members, seats, orders and bills.
+    Show {
+        /// Its number or its name.
+        org: String,
+    },
+
+    /// Create an organization with its payer, its first member. The payer manages it on the
+    /// account page.
+    Create {
+        /// Its name: 1 to 64 characters.
+        name: String,
+
+        /// The account that pays for it; it must belong to no organization.
+        #[arg(long, value_name = "USERNAME")]
+        payer: Username,
+    },
+
+    /// Rename an organization.
+    Rename {
+        /// Its number or its name.
+        org: String,
+
+        /// The new name.
+        name: String,
+    },
+
+    /// Make another account the payer: a member, or an account of no organization, which
+    /// joins it. The payer before stays a member.
+    SetPayer {
+        /// Its number or its name.
+        org: String,
+
+        /// The new payer.
+        username: Username,
+    },
+
+    /// Remove a member (not the payer) with its seats.
+    Remove {
+        /// Its number or its name.
+        org: String,
+
+        /// The member.
+        username: Username,
+    },
+
+    /// Assign a seat of a product the organization holds to a member.
+    Assign {
+        /// Its number or its name.
+        org: String,
+
+        /// The member.
+        username: Username,
+
+        /// The product, which `organizations = true` sells to organizations.
+        #[arg(long)]
+        product: String,
+    },
+
+    /// Take a seat back from a member.
+    Unassign {
+        /// Its number or its name.
+        org: String,
+
+        /// The member.
+        username: Username,
+
+        /// The product.
+        #[arg(long)]
+        product: String,
+    },
+
+    /// Set the organization's billing account for metered usage: its currency, and postpaid
+    /// monthly bills with an optional cap a month, which its members' usage goes on (D24).
+    Billing {
+        /// Its number or its name.
+        org: String,
+
+        /// Open the billing account in this currency, for example `CNY`.
+        #[arg(long, value_name = "CODE")]
+        currency: Option<String>,
+
+        /// `on` or `off`: postpaid monthly bills.
+        #[arg(long, value_name = "ON|OFF")]
+        postpaid: Option<String>,
+
+        /// The cap a month of postpaid bills, for example `500.00`; `none` for no cap.
+        #[arg(long, value_name = "AMOUNT")]
+        cap: Option<String>,
+    },
+
+    /// Dissolve an organization: its members leave, its time ends without a refund, its
+    /// orders and bills stay anonymized. Refused while one of its bills is to be paid.
+    Dissolve {
+        /// Its number or its name.
+        org: String,
+
+        /// Confirm it.
+        #[arg(long)]
+        yes: bool,
     },
 }
 

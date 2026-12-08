@@ -18,6 +18,7 @@
 //! | `GET /gono/v1/wechat/orders`, `GET /gono/v1/wechat/orders/<id>` | The account's orders ([`commerce`]). |
 //! | `GET /gono/v1/wechat/account/deletion` | What deleting the account would end, and what stops it ([`commerce`]). |
 //! | `GET /gono/v1/wechat/billing`, `GET /gono/v1/wechat/bills/<number>`, `POST .../pay` | Credits, usage, bills and the ledger of metered usage, and paying a bill ([`billing`]). |
+//! | `GET /gono/v1/wechat/organization`, `POST .../join`, `.../leave`, `.../invitations`, `.../seats`, ... | The account's organization and seats; joining and leaving; the payer's members, invitations, seats, bills and orders ([`organization`]). |
 //! | `POST /gono/v1/wechat/codes/redeem` | Redeems an activation code for the session's account, with the session alone ([`crate::codes`]). |
 //! | `POST /gono/v1/wechat/unbind` | Unbinds the WeChat from the account (every session of it ends), with a fresh code; never its last way in. |
 //! | `POST /gono/v1/wechat/signup` | With `[wechat] allow_signup`: creates an account (no service, no password, a generated username) for the WeChat of a signup token, and opens a session. |
@@ -90,6 +91,7 @@ pub mod app_login;
 pub mod billing;
 pub mod commerce;
 pub mod messages;
+pub mod organization;
 pub mod pay;
 pub mod renewal;
 pub mod sign_in;
@@ -712,6 +714,38 @@ pub fn routes(wechat: Option<&WeChat>) -> Router<AppState> {
             .route(
                 &format!("{API_PATH}/account/deletion"),
                 get(commerce::deletion_review).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization"),
+                get(organization::page).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization/join"),
+                post(organization::join).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization/leave"),
+                post(organization::leave).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization/invitations"),
+                post(organization::invite).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization/invitations/{{id}}/withdraw"),
+                post(organization::withdraw).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization/members/{{user_id}}/remove"),
+                post(organization::remove).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization/seats"),
+                post(organization::assign).fallback(not_found),
+            )
+            .route(
+                &format!("{API_PATH}/organization/seats/remove"),
+                post(organization::unassign).fallback(not_found),
             )
             .route(
                 &format!("{API_PATH}/codes/redeem"),
@@ -1419,8 +1453,9 @@ pub async fn show_device(
 
 /// The summary of a licence-only product for the account: `product`, its `name`, the
 /// `entitlement` (`plan`, `tier`, `paid_until`, `active`, for a perpetual licence `perpetual`
-/// and `updates_until`, the `services` it grants now, and `plan_name`, the plan's name for
-/// people; `null` without one) and the `seats` (`taken`, `limit`).
+/// and `updates_until`, the `services` it grants now, `plan_name`, the plan's name for
+/// people, and `organization` for an organization's seat; `null` without one) and the
+/// `seats` (`taken`, `limit`).
 fn product_summary(
     state: &AppState,
     product: &str,
@@ -1435,6 +1470,9 @@ fn product_summary(
         json["plan_name"] =
             crate::files::account::products::plan_name_of(state, t, Lang::Zh, product, &e.plan)
                 .into();
+        if let Some(organization) = &view.organization {
+            json["organization"] = organization.as_str().into();
+        }
         json
     });
     serde_json::json!({

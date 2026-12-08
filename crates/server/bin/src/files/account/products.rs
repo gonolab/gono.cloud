@@ -169,6 +169,13 @@ pub(super) async fn view(
                 } else {
                     name
                 };
+                // A seat of an organization's entitlement.
+                let name = match &view.organization {
+                    Some(organization) => {
+                        format!("{name} · {}", fill(t.product_through_org, &[organization]))
+                    }
+                    None => name,
+                };
                 (
                     fill(
                         t.product_paid_until,

@@ -26,6 +26,8 @@
 //! | `GET  <p>/codes` | The batches of activation codes (see [`codes`]). |
 //! | `POST <p>/codes/look-up` | What became of one code. |
 //! | `POST <p>/codes/<batch>/disable`, `.../enable` | Refuse a batch's unused codes, or accept them again. |
+//! | `GET  <p>/organizations`, `POST` the same | The organizations, and creating one (see [`organizations`]). |
+//! | `GET  <p>/organizations/<id>` | One organization: payer, members, seats, orders and bills; rename it, change its payer, remove members, assign seats, dissolve it. |
 //!
 //! The S3 requests answer 404 while the S3 API is off, and the user page shows S3 buckets and
 //! access keys only while it is on.
@@ -53,6 +55,7 @@ mod billing;
 mod codes;
 mod entitlements;
 mod mandates;
+mod organizations;
 mod pages;
 mod plugins;
 mod quota;
@@ -211,6 +214,8 @@ impl Admin {
             on_sales: false,
             plugins_tab: session.plugins_tab,
             on_plugins: false,
+            orgs_tab: session.orgs_tab,
+            on_orgs: false,
             csrf: session.csrf.clone(),
             version: env!("CARGO_PKG_VERSION"),
             nextcloud: status::version_string(),
@@ -290,6 +295,38 @@ pub fn routes(prefix: &str) -> Router<AppState> {
         .route(
             &format!("{p}/coupons/{{batch}}/enable"),
             post(sales::enable_coupons),
+        )
+        .route(
+            &format!("{p}/organizations"),
+            get(organizations::page).post(organizations::create),
+        )
+        .route(
+            &format!("{p}/organizations/{{id}}"),
+            get(organizations::org_page),
+        )
+        .route(
+            &format!("{p}/organizations/{{id}}/name"),
+            post(organizations::rename),
+        )
+        .route(
+            &format!("{p}/organizations/{{id}}/payer"),
+            post(organizations::set_payer),
+        )
+        .route(
+            &format!("{p}/organizations/{{id}}/members/{{user_id}}/remove"),
+            post(organizations::remove),
+        )
+        .route(
+            &format!("{p}/organizations/{{id}}/seats"),
+            post(organizations::assign),
+        )
+        .route(
+            &format!("{p}/organizations/{{id}}/seats/remove"),
+            post(organizations::unassign),
+        )
+        .route(
+            &format!("{p}/organizations/{{id}}/dissolve"),
+            post(organizations::dissolve),
         )
         .route(&format!("{p}/plugins"), get(plugins::page))
         .route(
@@ -397,6 +434,9 @@ struct Session {
     sales_tab: bool,
     /// Show "Plugins" in the navigation: plugins are loaded.
     plugins_tab: bool,
+    /// Show "Organizations" in the navigation
+    /// ([`crate::files::account::organization::offered`]).
+    orgs_tab: bool,
 }
 
 /// The response a guard sends instead of the page (boxed: a `Response` is large).
@@ -445,6 +485,7 @@ async fn session(state: &AppState, admin: &Admin, headers: &HeaderMap) -> Result
         codes_tab: crate::files::account::products::offered(state),
         sales_tab: sales::offered(state),
         plugins_tab: !state.plugins.current().inspections.is_empty(),
+        orgs_tab: crate::files::account::organization::offered(state),
     })
 }
 
@@ -488,6 +529,12 @@ pub(crate) fn core_message(t: &Text, err: &CoreError) -> String {
         CoreError::InvalidLabel(_) => t.err_label_invalid.to_owned(),
         CoreError::InvalidScopes(detail) => fill(t.err_scopes, &[detail]),
         CoreError::InvalidPath { path, .. } => fill(t.err_invalid_path, &[path]),
+        CoreError::PaysForOrganization(_, organization) => {
+            fill(t.err_pays_for_organization, &[organization])
+        }
+        CoreError::OrganizationHolder(_, organization) => {
+            fill(t.err_organization_holder, &[organization])
+        }
         other => other.to_string(),
     }
 }

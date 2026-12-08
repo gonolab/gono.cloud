@@ -554,6 +554,17 @@ pub async fn set_enabled(pool: &Pool, username: &Username, enabled: bool) -> Res
     if !enabled {
         keep_an_admin(&mut tx, username).await?;
     }
+    // An organization's holder stays disabled: nobody signs in as it.
+    let holder: Option<Text> = sqlx::query_scalar(
+        "SELECT o.name FROM organizations o JOIN users u ON u.id = o.holder_id \
+         WHERE u.username = ?",
+    )
+    .bind(username.as_str())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let (true, Some(name)) = (enabled, holder) {
+        return Err(Error::OrganizationHolder(username.clone(), name.0));
+    }
     // Enabling an account also undoes a deletion it waits for: a disabled account is what
     // waiting for one means.
     let result = sqlx::query(

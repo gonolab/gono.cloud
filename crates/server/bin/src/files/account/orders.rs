@@ -172,9 +172,20 @@ pub(super) async fn rows(
     visitor: &Visitor,
     now: i64,
 ) -> gono_server_core::Result<Vec<OrderRow>> {
+    rows_of(state, visitor, visitor.user.user_id, now).await
+}
+
+/// The orders of account `user_id` (the visitor's, or the organization's it pays for), newest
+/// first: at most [`LISTED`].
+pub(super) async fn rows_of(
+    state: &AppState,
+    visitor: &Visitor,
+    user_id: i64,
+    now: i64,
+) -> gono_server_core::Result<Vec<OrderRow>> {
     let t = visitor.t();
     let lang = visitor.lang();
-    let orders = orders::of_user(&state.db, visitor.user.user_id).await?;
+    let orders = orders::of_user(&state.db, user_id).await?;
     Ok(orders
         .iter()
         .filter(|order| order.status != Status::Closed)

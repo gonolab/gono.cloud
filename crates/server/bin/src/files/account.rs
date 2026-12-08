@@ -10,6 +10,7 @@
 //! | `GET /account/relay` | Relay: its address, the rate it reads the account's devices at, those connected to it now and the sessions they reported (see [`relay`]). |
 //! | `GET /account/products` | Products: the licence-only products, with the account's entitlement, seats and devices of each (see [`products`]). |
 //! | `GET /account/billing` | Billing, while the server meters usage: credits or postpaid terms, this month's usage, bills and the ledger (see [`billing`]). |
+//! | `GET /account/organization` | Organization, while a product is sold to organizations or the server meters usage: the organization the account belongs to, joining one, and for its payer its members, invitations, seats, orders and bills (see [`organization`]). |
 //! | `POST /account/display-name` | Change the display name. |
 //! | `POST /account/password` | Change the web login password (needs the current one). The other browser sessions end; this one stays. |
 //! | `POST /account/username` | Change the username of an account made by a sign-up, until a device or app signed in to it (once a day). |
@@ -77,6 +78,7 @@ pub(crate) mod checkout;
 pub(crate) mod email;
 pub(crate) mod methods;
 pub(crate) mod orders;
+pub(crate) mod organization;
 pub(crate) mod products;
 pub(crate) mod purchase;
 pub(crate) mod relay;
@@ -146,11 +148,13 @@ pub enum Tab {
     Products,
     /// Metered usage: credits or postpaid terms, usage, bills and the ledger.
     Billing,
+    /// The organization the account belongs to, or pays for.
+    Organization,
 }
 
 impl Tab {
     /// Every tab, in the order of the tab bar.
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Overview,
         Self::Webdav,
         Self::S3,
@@ -158,6 +162,7 @@ impl Tab {
         Self::Relay,
         Self::Products,
         Self::Billing,
+        Self::Organization,
     ];
 
     /// Where the tab lives: [`OVERVIEW`], `/account/webdav`, ...
@@ -170,6 +175,7 @@ impl Tab {
             Self::Relay => format!("{ACCOUNT}/relay"),
             Self::Products => format!("{ACCOUNT}/products"),
             Self::Billing => format!("{ACCOUNT}/billing"),
+            Self::Organization => organization::PATH.to_owned(),
         }
     }
 
@@ -188,7 +194,7 @@ impl Tab {
     /// limited rate, and the tab says whether the relay service raises it.
     fn service(self) -> Option<Service> {
         match self {
-            Self::Overview | Self::Products | Self::Billing => None,
+            Self::Overview | Self::Products | Self::Billing | Self::Organization => None,
             Self::Webdav => Some(Service::Webdav),
             Self::S3 => Some(Service::S3),
             Self::Direct | Self::Relay => Some(Service::Direct),
@@ -205,6 +211,7 @@ impl Tab {
             Self::Relay => t.svc_relay,
             Self::Products => t.account_products,
             Self::Billing => t.account_billing,
+            Self::Organization => t.account_organization,
         }
     }
 
@@ -375,6 +382,7 @@ impl AccountFrame {
                 .filter(|each| match each {
                     Tab::Products => products::offered(state),
                     Tab::Billing => billing::offered(state),
+                    Tab::Organization => organization::offered(state),
                     _ => true,
                 })
                 .map(|each| TabLink {
@@ -869,6 +877,8 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
         },
         // A page of its own ([`billing::page`]), whose forms show their errors there.
         Tab::Billing => Tab::Billing.back(),
+        // So is this one ([`organization::page`]).
+        Tab::Organization => Tab::Organization.back(),
     }
 }
 

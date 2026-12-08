@@ -177,6 +177,53 @@ pub fn routes() -> Router<AppState> {
             post(account::billing::pay),
         )
         .route(
+            account::organization::PATH,
+            get(account::organization::page),
+        )
+        .route(
+            &format!("{}/join", account::organization::PATH),
+            post(account::organization::join),
+        )
+        .route(
+            &format!("{}/leave", account::organization::PATH),
+            post(account::organization::leave),
+        )
+        .route(
+            &format!("{}/name", account::organization::PATH),
+            post(account::organization::rename),
+        )
+        .route(
+            &format!("{}/invitations", account::organization::PATH),
+            post(account::organization::invite),
+        )
+        .route(
+            &format!(
+                "{}/invitations/{{id}}/withdraw",
+                account::organization::PATH
+            ),
+            post(account::organization::withdraw),
+        )
+        .route(
+            &format!("{}/members/{{user_id}}/remove", account::organization::PATH),
+            post(account::organization::remove),
+        )
+        .route(
+            &format!("{}/payer", account::organization::PATH),
+            post(account::organization::hand_over),
+        )
+        .route(
+            &format!("{}/seats", account::organization::PATH),
+            post(account::organization::assign),
+        )
+        .route(
+            &format!("{}/seats/remove", account::organization::PATH),
+            post(account::organization::unassign),
+        )
+        .route(
+            &format!("{}/dissolve", account::organization::PATH),
+            post(account::organization::dissolve),
+        )
+        .route(
             &format!("{ACCOUNT}/purchase/{{product}}"),
             get(account::purchase::page),
         )

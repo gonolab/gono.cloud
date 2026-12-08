@@ -87,7 +87,8 @@ pub fn rows(
 }
 
 /// What grants `service` among `grants` (an account's), in words: "Through Example Drive
-/// (Pro) until …", by the grant that lasts longest; `None` when none does.
+/// (Pro) until …", by the grant that lasts longest, with the organization of a seat's grant:
+/// "Through Example Drive (Pro, Acme) until …"; `None` when none does.
 pub fn granted(
     t: &Text,
     products: &Products,
@@ -102,9 +103,16 @@ pub fn granted(
     let chinese = t.lang() == Lang::Zh;
     let product = products.find(&grant.product);
     let name = products.name(&grant.product, chinese);
-    let by = match product.filter(|product| product.tiers.len() > 1) {
-        Some(_) => format!("{name} ({})", grant.tier),
-        None => name,
+    let mut notes = Vec::new();
+    if product.is_some_and(|product| product.tiers.len() > 1) {
+        notes.push(grant.tier.clone());
+    }
+    if let Some(organization) = &grant.organization {
+        notes.push(organization.clone());
+    }
+    let by = match notes.is_empty() {
+        true => name,
+        false => format!("{name} ({})", notes.join(", ")),
     };
     Some(fill(t.svc_granted, &[&by, &date(grant.ends_at)]))
 }

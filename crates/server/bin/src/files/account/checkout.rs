@@ -26,6 +26,11 @@
 //!
 //! The query and the form carry what is bought: `kind` (`plan`, `upgrade`, `seats`, `codes`),
 //! `plan`, `quantity`, `currency`, `coupon` and `trial`.
+//!
+//! **For an organization** (`org=1`, from the organization tab): the payer buys for the
+//! organization it pays for, whose holder account is the buyer ([`buyer`]): its prices, its
+//! time line, its order, which the payer sees and pays. Organizations pay once: no
+//! auto-renewal and no trials.
 
 use std::net::SocketAddr;
 
@@ -39,6 +44,7 @@ use axum::{
 use gono_server_core::{
     coupons, db, entitlements, mandates,
     orders::{self, Order},
+    organizations,
     products::Plan,
     quotes::{self, Ask, Kind, Quote},
     trials,
@@ -73,6 +79,10 @@ pub struct Item {
     /// The trial (`trial_mandate`) that auto-renewal of `plan` starts.
     #[serde(default)]
     trial: String,
+    /// Not empty: bought for the organization the buyer pays for
+    /// ([`super::organization`]), one-time only.
+    #[serde(default)]
+    org: String,
 }
 
 impl Item {
@@ -120,7 +130,13 @@ impl Item {
             ("currency", self.currency.clone()),
             ("coupon", self.coupon.clone()),
             ("trial", self.trial.clone()),
+            ("org", self.org.clone()),
         ]
+    }
+
+    /// It is bought for the buyer's organization.
+    fn for_org(&self) -> bool {
+        !self.org.trim().is_empty()
     }
 
     /// The trial plan asked for, if any.
@@ -226,6 +242,21 @@ struct GoPage {
 
 page!(CheckoutPage, GoPage);
 
+/// The account that buys `item`: the visitor's, or for an organization (`org=1`) its holder,
+/// with its name. `None` when the visitor pays for no organization.
+async fn buyer(
+    state: &AppState,
+    visitor: &Visitor,
+    item: &Item,
+) -> Result<Option<(i64, Option<String>)>, gono_server_core::Error> {
+    if !item.for_org() {
+        return Ok(Some((visitor.user.user_id, None)));
+    }
+    Ok(organizations::paid_by(&state.db, visitor.user.user_id)
+        .await?
+        .map(|organization| (organization.holder_id, Some(organization.name))))
+}
+
 /// `GET /account/purchase/<product>/checkout`.
 pub async fn page(
     State(state): State<AppState>,
@@ -260,8 +291,16 @@ pub async fn pay(
     let t = visitor.t();
     let item = &form.item;
     let again = |error: String| render(&state, &visitor, &headers, &product, item, Some(error));
+    let buyer = match buyer(&state, &visitor, item).await {
+        Ok(Some((buyer, _))) => buyer,
+        Ok(None) => return not_found(&visitor),
+        Err(err) => return internal(&visitor, "check out", &err),
+    };
     if on_sale.sale.terms_url.is_some() && form.agree.is_empty() {
         return again(t.pay_err_agree.to_owned()).await;
+    }
+    if item.for_org() && (!form.renew.is_empty() || item.trial().is_some()) {
+        return again(t.pay_err_method.to_owned()).await;
     }
     if !form.renew.is_empty() || item.trial().is_some() {
         return sign(&state, &visitor, peer, &headers, &product, &form).await;
@@ -271,7 +310,7 @@ pub async fn pay(
     };
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     let purchase = Purchase {
-        user_id: visitor.user.user_id,
+        user_id: buyer,
         ask,
         pay,
         client: payments::client_of(&headers),
@@ -490,15 +529,27 @@ async fn render_with(
     let t = visitor.t();
     let lang = visitor.lang();
     let now = db::unix_now();
-    let back = format!(
-        "{}/purchase/{product}?currency={}",
-        super::ACCOUNT,
-        encode_query(&item.currency)
-    );
+    let (buyer, organization) = match buyer(state, visitor, item).await {
+        Ok(Some(buyer)) => buyer,
+        Ok(None) => return not_found(visitor),
+        Err(err) => return internal(visitor, "checkout", &err),
+    };
+    let back = match organization {
+        Some(_) => super::organization::PATH.to_owned(),
+        None => format!(
+            "{}/purchase/{product}?currency={}",
+            super::ACCOUNT,
+            encode_query(&item.currency)
+        ),
+    };
+    let tab = match organization {
+        Some(_) => Tab::Organization,
+        None => Tab::Products,
+    };
     let engine = Engine::of(state);
     let mut page = CheckoutPage {
         chrome: visitor.chrome(Nav::Account),
-        frame: AccountFrame::new(state, visitor, Tab::Products, None, None),
+        frame: AccountFrame::new(state, visitor, tab, None, None),
         title: t.pay_title.to_owned(),
         back,
         action: format!("{}/purchase/{product}/checkout", super::ACCOUNT),
@@ -516,6 +567,10 @@ async fn render_with(
         signing,
     };
     if let Some(trial) = item.trial() {
+        if organization.is_some() {
+            page.error = Some(t.pay_err_not_sold.to_owned());
+            return web::render(StatusCode::OK, &page);
+        }
         return render_trial(state, visitor, on_sale, item, trial, page, now).await;
     }
     let Some(ask) = item.ask(product) else {
@@ -523,15 +578,7 @@ async fn render_with(
             .get_or_insert_with(|| t.pay_err_not_sold.to_owned());
         return web::render(StatusCode::OK, &page);
     };
-    let quote = match quotes::quote(
-        &state.db,
-        &state.products,
-        Some(visitor.user.user_id),
-        &ask,
-        now,
-    )
-    .await
-    {
+    let quote = match quotes::quote(&state.db, &state.products, Some(buyer), &ask, now).await {
         Ok(Ok(quote)) => quote,
         Ok(Err(refusal)) => {
             page.error = Some(refusal_text(t, refusal).to_owned());
@@ -544,15 +591,7 @@ async fn render_with(
         Kind::Plan => match on_sale.product.plan(&quote.plan) {
             Some(plan) if plan.credits => None,
             Some(plan) => {
-                match entitlements::start_for(
-                    &state.db,
-                    visitor.user.user_id,
-                    on_sale.product,
-                    plan,
-                    now,
-                )
-                .await
-                {
+                match entitlements::start_for(&state.db, buyer, on_sale.product, plan, now).await {
                     Ok(starts) => Some(plan.length().end(starts)),
                     Err(err) => return internal(visitor, "checkout", &err),
                 }
@@ -562,6 +601,9 @@ async fn render_with(
         _ => quote.until,
     };
     page.facts = facts(state, t, lang, &quote);
+    if let Some(name) = organization.as_ref() {
+        page.facts.insert(1, (t.org_buy_for, name.clone()));
+    }
     page.disclosures = disclosures(t, lang, &quote, until, page.terms_url.is_some(), now);
     if on_sale
         .product
@@ -601,7 +643,9 @@ async fn render_with(
     }
     page.choices = choices(&offers);
     page.pay_label = fill(t.pay_button, &[&money(quote.amount, &quote.currency)]);
+    // Organizations pay once.
     if quote.kind == Kind::Plan
+        && organization.is_none()
         && let (Some(plan), Some(until)) = (on_sale.product.plan(&quote.plan), until)
     {
         match renew_form(state, visitor, on_sale, plan, &quote.currency).await {

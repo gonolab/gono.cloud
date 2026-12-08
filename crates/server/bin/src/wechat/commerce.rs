@@ -31,6 +31,7 @@ use gono_server_core::{
     hooks::Client as HookClient,
     identities,
     orders::{self, Order, Status},
+    organizations,
     products::Product,
     quotes::{self, Ask, Kind, Quote},
     refunds, trials,
@@ -132,6 +133,9 @@ pub struct PricesQuery {
     coupon: String,
     #[serde(default)]
     currency: String,
+    /// For the organization the account pays for ([`buyer`]).
+    #[serde(default)]
+    organization: bool,
 }
 
 /// `GET /gono/v1/wechat/products/<product>/prices?coupon=&currency=`: in `currency` if the
@@ -141,7 +145,8 @@ pub struct PricesQuery {
 /// account had none), `coupon_refused` (the refusal's code, when the coupon typed applies to
 /// no plan), and `methods` (`{pay, channel, method, label}`, the methods of the sale's
 /// channels that the mini program pays with in the currency; empty: payment is not open).
-/// `not_found` for a product not on sale.
+/// `not_found` for a product not on sale. With `organization=true`, what the organization the
+/// account pays for pays (no trial; `403 not_payer` for an account that pays for none).
 pub async fn prices(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -156,6 +161,10 @@ pub async fn prices(
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     let account = match session_account(&state, &wechat, client, &headers).await {
         Ok(account) => account,
+        Err(response) => return *response,
+    };
+    let buyer_id = match buyer(&state, account.user_id, query.organization).await {
+        Ok(buyer_id) => buyer_id,
         Err(response) => return *response,
     };
     let wanted = Some(query.currency.as_str()).filter(|wanted| !wanted.is_empty());
@@ -182,7 +191,7 @@ pub async fn prices(
         })
         .collect();
     let now = db::unix_now();
-    let user_id = Some(account.user_id);
+    let user_id = Some(buyer_id);
     let found = async {
         let (plans, refused) = quotes::plans(
             &state.db,
@@ -220,16 +229,17 @@ pub async fn prices(
         let seat = quotes::quote(&state.db, &state.products, user_id, &seat, now)
             .await?
             .ok();
-        let trial = match trials::used(&state.db, account.user_id, &slug).await? {
-            Some(_) => None,
-            None => trials::offered(on_sale.product).next().map(
+        // Organizations get no trial.
+        let tried = query.organization || trials::used(&state.db, buyer_id, &slug).await?.is_some();
+        let trial = match tried {
+            true => None,
+            false => trials::offered(on_sale.product).next().map(
                 |plan| json!({ "plan": plan.id, "days": plan.length().approx_secs() / 86_400 }),
             ),
         };
         let mut listed = Vec::with_capacity(plans.len());
         for quote in &plans {
-            listed
-                .push(plan_quote_json(&state, account.user_id, on_sale.product, quote, now).await?);
+            listed.push(plan_quote_json(&state, buyer_id, on_sale.product, quote, now).await?);
         }
         Ok::<_, gono_server_core::Error>(json!({
             "product": slug,
@@ -265,12 +275,15 @@ pub struct QuoteQuery {
     currency: Option<String>,
     #[serde(default)]
     coupon: String,
+    /// For the organization the account pays for ([`buyer`]).
+    #[serde(default)]
+    organization: bool,
 }
 
 /// `GET /gono/v1/wechat/products/<product>/quote?kind=&plan=&quantity=&currency=&coupon=`: one
 /// quote (`kind` `plan`, `upgrade`, `seats` or `codes`; the sale's first currency unless
 /// given), or `409 {"error": <refusal>}` (`not_sold`, `nothing_to_upgrade`, `coupon_used_up`,
-/// ...).
+/// ...). With `organization=true`, for the organization the account pays for.
 pub async fn quote(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -285,6 +298,10 @@ pub async fn quote(
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     let account = match session_account(&state, &wechat, client, &headers).await {
         Ok(account) => account,
+        Err(response) => return *response,
+    };
+    let buyer_id = match buyer(&state, account.user_id, query.organization).await {
+        Ok(buyer_id) => buyer_id,
         Err(response) => return *response,
     };
     let Some(on_sale) = crate::files::account::purchase::on_sale(&state, &slug) else {
@@ -302,14 +319,13 @@ pub async fn quote(
         coupon: Some(query.coupon.trim()).filter(|typed| !typed.is_empty()),
     };
     let now = db::unix_now();
-    let quoted =
-        match quotes::quote(&state.db, &state.products, Some(account.user_id), &ask, now).await {
-            Ok(Ok(quote)) => plan_quote_json(&state, account.user_id, on_sale.product, &quote, now)
-                .await
-                .map(Ok),
-            Ok(Err(refusal)) => Ok(Err(refusal)),
-            Err(err) => Err(err),
-        };
+    let quoted = match quotes::quote(&state.db, &state.products, Some(buyer_id), &ask, now).await {
+        Ok(Ok(quote)) => plan_quote_json(&state, buyer_id, on_sale.product, &quote, now)
+            .await
+            .map(Ok),
+        Ok(Err(refusal)) => Ok(Err(refusal)),
+        Err(err) => Err(err),
+    };
     match quoted {
         Ok(Ok(body)) => json(StatusCode::OK, &body),
         Ok(Err(refusal)) => error(StatusCode::CONFLICT, refusal.as_str()),
@@ -438,7 +454,8 @@ pub async fn list_orders(
 
 /// `GET /gono/v1/wechat/orders/<id>`: one order of the account, with `refunds` (`amount`,
 /// `effect`, `created_at`) and, for codes bought to give, `codes` (`code`, `redeemed_at`) and
-/// `codes_disabled`. Another account's order is `not_found`.
+/// `codes_disabled`. Another account's order is `not_found`, but for the payer of an
+/// organization, which sees the organization's orders.
 pub async fn show_order(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -455,12 +472,12 @@ pub async fn show_order(
         Err(response) => return *response,
     };
     let found = async {
-        let Some(order) = orders::get(&state.db, id)
-            .await?
-            .filter(|order| order.user_id == account.user_id)
-        else {
+        let Some(order) = orders::get(&state.db, id).await? else {
             return Ok(None);
         };
+        if !organizations::acts_for(&state.db, account.user_id, order.user_id).await? {
+            return Ok(None);
+        }
         let refunds = refunds::of_order(&state.db, order.id).await?;
         let (codes, disabled) = codes::of_order(&state.db, order.id).await?;
         let mut body = order_json(&order);
@@ -507,6 +524,9 @@ struct OrderRequest {
     coupon: Option<String>,
     /// `<channel>:<method>` of `prices.methods`, or `free` for an order that costs nothing.
     pay: String,
+    /// For the organization the account pays for ([`buyer`]).
+    #[serde(default)]
+    organization: bool,
 }
 
 /// The parameters a channel returned for `wx.requestPayment`, as JSON.
@@ -553,7 +573,9 @@ pub(super) async fn openid(
 /// coupon, pay}`: places an order at its quote and starts paying it through `pay` (a method
 /// of `prices.methods`). `201 {order, payment}`: `payment` holds the parameters of
 /// `wx.requestPayment` (`timeStamp`, `nonceStr`, `package`, `signType`, `paySign`), or is
-/// `null` for an order that cost nothing and is paid already. `409` with a quote's refusal,
+/// `null` for an order that cost nothing and is paid already. With `"organization": true` the
+/// organization the account pays for buys (`403 not_payer` for an account that pays for none);
+/// its orders are the payer's to pay and read. `409` with a quote's refusal,
 /// `no_method`, `not_free` or `channel_refused` (with the channel's `message`); `403 refused`
 /// when the product's plugin refuses the purchase (`reason`, `message`); `503
 /// channel_unavailable`.
@@ -577,6 +599,10 @@ pub async fn create_order(
         Ok(request) => request,
         Err(response) => return *response,
     };
+    let buyer_id = match buyer(&state, account.user_id, request.organization).await {
+        Ok(buyer_id) => buyer_id,
+        Err(response) => return *response,
+    };
     let Some(on_sale) = crate::files::account::purchase::on_sale(&state, &slug) else {
         return error(StatusCode::NOT_FOUND, "not_found");
     };
@@ -591,7 +617,7 @@ pub async fn create_order(
         Err(response) => return *response,
     };
     let purchase = Purchase {
-        user_id: account.user_id,
+        user_id: buyer_id,
         ask: Ask {
             product: &slug,
             kind,
@@ -624,7 +650,23 @@ pub async fn create_order(
     }
 }
 
-/// The order `id` of the session's account, or the response that ends the request.
+/// The account that buys: the session's, or with `organization` the holder of the
+/// organization it pays for (organizations buy one-time plans, upgrades and add-on seats of
+/// the products sold to them: [`quotes::Refusal::Organization`] otherwise). `403 not_payer`
+/// for an account that pays for no organization.
+async fn buyer(state: &AppState, user_id: i64, organization: bool) -> Result<i64, Box<Response>> {
+    if !organization {
+        return Ok(user_id);
+    }
+    match organizations::paid_by(&state.db, user_id).await {
+        Ok(Some(organization)) => Ok(organization.holder_id),
+        Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, "not_payer"))),
+        Err(err) => Err(Box::new(database(&err, "find the organization of a payer"))),
+    }
+}
+
+/// The order `id` of the session's account, or of the organization it pays for
+/// ([`organizations::acts_for`]), or the response that ends the request.
 async fn own_order(
     state: &AppState,
     headers: &HeaderMap,
@@ -634,11 +676,20 @@ async fn own_order(
     let wechat = wechat_of(state)?;
     let client = client_ip(peer.ip(), headers, &state.trusted_proxies);
     let account = session_account(state, &wechat, client, headers).await?;
-    match orders::get(&state.db, id).await {
-        Ok(Some(order)) if order.user_id == account.user_id => {
-            Ok((order, client, account.identity_id))
-        }
-        Ok(_) => Err(Box::new(error(StatusCode::NOT_FOUND, "not_found"))),
+    let found = async {
+        let Some(order) = orders::get(&state.db, id).await? else {
+            return Ok(None);
+        };
+        Ok::<_, gono_server_core::Error>(
+            organizations::acts_for(&state.db, account.user_id, order.user_id)
+                .await?
+                .then_some(order),
+        )
+    }
+    .await;
+    match found {
+        Ok(Some(order)) => Ok((order, client, account.identity_id)),
+        Ok(None) => Err(Box::new(error(StatusCode::NOT_FOUND, "not_found"))),
         Err(err) => Err(Box::new(database(&err, "read an order"))),
     }
 }

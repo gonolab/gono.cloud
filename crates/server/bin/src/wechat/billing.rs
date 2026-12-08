@@ -23,6 +23,7 @@ use gono_server_core::{
     deletion::Blocker,
     metering::{self, Meter},
     orders::Kind,
+    organizations,
     quotes::Ask,
 };
 use gono_server_plugins::payment_types::Client;
@@ -63,7 +64,7 @@ pub fn blocker_json(blocker: &Blocker) -> Value {
 }
 
 /// A bill, as the answers hold it.
-fn bill_json(bill: &Bill) -> Value {
+pub(super) fn bill_json(bill: &Bill) -> Value {
     json!({
         "number": bill.number,
         "period_start": bill.period_start,
@@ -195,8 +196,9 @@ pub async fn page(
     )
 }
 
-/// The bill `number` of the session's account, with the client's address and the session's
-/// identity, or the response that ends the request.
+/// The bill `number` of the session's account, or of the organization it pays for
+/// ([`organizations::acts_for`]), with the client's address and the session's identity, or the
+/// response that ends the request.
 async fn own_bill(
     state: &AppState,
     headers: &HeaderMap,
@@ -206,11 +208,20 @@ async fn own_bill(
     let wechat = wechat_of(state)?;
     let client = client_ip(peer.ip(), headers, &state.trusted_proxies);
     let account = session_account(state, &wechat, client, headers).await?;
-    match bills::by_number(&state.db, number).await {
-        Ok(Some(bill)) if bill.user_id == account.user_id => {
-            Ok((bill, client, account.identity_id))
-        }
-        Ok(_) => Err(Box::new(error(StatusCode::NOT_FOUND, "not_found"))),
+    let found = async {
+        let Some(bill) = bills::by_number(&state.db, number).await? else {
+            return Ok(None);
+        };
+        Ok::<_, gono_server_core::Error>(
+            organizations::acts_for(&state.db, account.user_id, bill.user_id)
+                .await?
+                .then_some(bill),
+        )
+    }
+    .await;
+    match found {
+        Ok(Some(bill)) => Ok((bill, client, account.identity_id)),
+        Ok(None) => Err(Box::new(error(StatusCode::NOT_FOUND, "not_found"))),
         Err(err) => Err(Box::new(database(&err, "read a bill"))),
     }
 }

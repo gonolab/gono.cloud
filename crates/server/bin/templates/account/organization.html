@@ -1,0 +1,191 @@
+{%- extends "account/frame.html" -%}
+{%- block content %}
+<div class="stack">
+  {%- if let Some(org) = org %}
+  <section class="panel" aria-labelledby="org-title">
+    <div class="panel-head"><div><h2 id="org-title">{{ org.name }}</h2><p class="muted small">{{ chrome.t.org_note }}</p></div></div>
+    <div class="panel-body">
+      <dl class="facts">
+        <dt>{{ chrome.t.org_payer }}</dt><dd>{{ org.payer_name }}{% if org.payer %} <span class="badge ok">{{ chrome.t.org_you }}</span>{% endif %}</dd>
+        <dt>{{ chrome.t.org_member_since }}</dt><dd>{{ org.joined }}</dd>
+        <dt>{{ chrome.t.org_your_seats }}</dt><dd>{% if org.seats.is_empty() %}<span class="muted">{{ chrome.t.org_no_seat }}</span>{% else %}{% for seat in org.seats %}{% if !loop.first %}, {% endif %}{{ seat }}{% endfor %}{% endif %}</dd>
+      </dl>
+      {%- if !org.payer %}
+      <form method="post" action="/account/organization/leave" class="actions">
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <button class="btn sm" type="submit">{{ chrome.t.org_leave }}</button>
+      </form>
+      <p class="muted small">{{ chrome.t.org_leave_note }}</p>
+      {%- endif %}
+    </div>
+  </section>
+  {%- if let Some(manage) = org.manage %}
+  <section class="panel" id="seats" aria-labelledby="seats-title">
+    <div class="panel-head"><div><h2 id="seats-title">{{ chrome.t.org_products }}</h2><p class="muted small">{{ chrome.t.org_products_note }}</p></div></div>
+    {%- if manage.products.is_empty() %}
+    <div class="empty">{{ chrome.t.org_products_none }}</div>
+    {%- endif %}
+    {%- for product in manage.products %}
+    <div class="panel-body sep" id="product-{{ product.slug }}">
+      <h3>{{ product.name }}</h3>
+      <dl class="facts">
+        <dt>{{ chrome.t.product_subscription }}</dt><dd>{% if product.active %}{{ product.plan }}{% else %}<span class="muted">{{ product.plan }}</span>{% endif %}</dd>
+        <dt>{{ chrome.t.org_seats }}</dt><dd>{{ product.seats }}</dd>
+      </dl>
+      {%- if !product.assigned.is_empty() %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.org_member }}</th><th>{{ chrome.t.org_assigned_at }}</th><th class="end"></th></tr></thead>
+        <tbody>
+        {%- for seat in product.assigned %}
+          <tr><td>{{ seat.username }}</td><td>{{ seat.since }}</td>
+            <td class="end"><form method="post" action="/account/organization/seats/remove"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="product" value="{{ product.slug }}"><input type="hidden" name="user_id" value="{{ seat.user_id }}"><button class="btn sm" type="submit">{{ chrome.t.org_unassign }}</button></form></td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+      {%- if !product.candidates.is_empty() %}
+      <form method="post" action="/account/organization/seats" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <input type="hidden" name="product" value="{{ product.slug }}">
+        <select name="user_id" aria-label="{{ chrome.t.org_member }}">
+        {%- for (user_id, username) in product.candidates %}
+          <option value="{{ user_id }}">{{ username }}</option>
+        {%- endfor %}
+        </select>
+        <button class="btn sm primary" type="submit">{{ chrome.t.org_assign }}</button>
+      </form>
+      {%- endif %}
+      {%- if !product.buy.is_empty() %}
+      <ul class="small">
+      {%- for link in product.buy %}
+        <li><a href="{{ link.href }}">{{ link.label }}</a> <span class="muted">{{ link.price }}</span></li>
+      {%- endfor %}
+      </ul>
+      {%- endif %}
+      {%- if let Some((action, plan, currency)) = product.add_seats %}
+      <form method="get" action="{{ action }}" class="inline-form">
+        <input type="hidden" name="kind" value="seats">
+        <input type="hidden" name="plan" value="{{ plan }}">
+        <input type="hidden" name="currency" value="{{ currency }}">
+        <input type="hidden" name="org" value="1">
+        <input name="quantity" type="number" min="1" max="50" value="1" aria-label="{{ chrome.t.org_add_seats_count }}">
+        <button class="btn sm" type="submit">{{ chrome.t.org_add_seats }}</button>
+      </form>
+      {%- endif %}
+    </div>
+    {%- endfor %}
+  </section>
+  <section class="panel" id="members" aria-labelledby="members-title">
+    <div class="panel-head"><div><h2 id="members-title">{{ chrome.t.org_members }}</h2></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.org_member }}</th><th>{{ chrome.t.org_member_since }}</th><th>{{ chrome.t.org_seats }}</th><th class="end"></th></tr></thead>
+      <tbody>
+      {%- for member in manage.members %}
+        <tr><td><div class="who"><b>{{ member.display_name }}</b><span class="mono">{{ member.username }}</span></div></td><td>{{ member.joined }}</td><td>{{ member.seats }}</td>
+          <td class="end">{% if member.payer %}<span class="badge ok">{{ chrome.t.org_payer }}</span>{% else %}<form method="post" action="/account/organization/members/{{ member.user_id }}/remove"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn sm" type="submit">{{ chrome.t.org_remove }}</button></form>{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    <div class="panel-body sep">
+      <h3>{{ chrome.t.org_invitations }}</h3>
+      <p class="muted small">{{ chrome.t.org_invitations_note }}</p>
+      {%- if !manage.invitations.is_empty() %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.org_code }}</th><th>{{ chrome.t.org_link }}</th><th class="end"></th></tr></thead>
+        <tbody>
+        {%- for invitation in manage.invitations %}
+          <tr><td><b class="mono">{{ invitation.code }}</b><div class="muted small">{{ invitation.expires }}</div></td><td class="mono small">{% if invitation.expired %}<span class="muted">{{ invitation.link }}</span>{% else %}{{ invitation.link }}{% endif %}</td>
+            <td class="end"><form method="post" action="/account/organization/invitations/{{ invitation.id }}/withdraw"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn sm" type="submit">{{ chrome.t.org_withdraw }}</button></form></td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+      <form method="post" action="/account/organization/invitations" class="actions">
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <button class="btn sm primary" type="submit">{{ chrome.t.org_invite }}</button>
+      </form>
+    </div>
+  </section>
+  {%- if manage.balance.is_some() || !manage.bills.is_empty() %}
+  <section class="panel" id="bills" aria-labelledby="org-bills-title">
+    <div class="panel-head"><div><h2 id="org-bills-title">{{ chrome.t.org_bills }}</h2><p class="muted small">{{ chrome.t.org_bills_note }}</p></div></div>
+    {%- if let Some(balance) = manage.balance %}
+    <div class="panel-body">
+      {%- if let Some(limited) = balance.limited %}
+      <div class="flash bad" role="alert">{{ limited }}</div>
+      {%- endif %}
+      <dl class="facts">
+        <dt>{{ chrome.t.billing_mode }}</dt><dd>{{ balance.mode }}{% if let Some(cap) = balance.cap %}<div class="muted small">{{ cap }}</div>{% endif %}</dd>
+        <dt>{{ chrome.t.billing_currency }}</dt><dd class="mono">{{ balance.currency }}</dd>
+      </dl>
+    </div>
+    {%- endif %}
+    {%- if !manage.bills.is_empty() %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.bill_number }}</th><th>{{ chrome.t.bill_month }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
+      <tbody>
+      {%- for bill in manage.bills %}
+        <tr><td><a class="mono" href="{{ bill.href }}">{{ bill.number }}</a></td><td class="mono">{{ bill.month }}</td><td class="num">{{ bill.amount }}</td><td>{% if bill.unpaid %}<span class="badge warn">{{ bill.state }}</span><div class="muted small">{{ bill.due }}</div>{% else %}<span class="badge off">{{ bill.state }}</span>{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    {%- endif %}
+  </section>
+  {%- endif %}
+  {%- if !manage.orders.is_empty() %}
+  <section class="panel" id="orders" aria-labelledby="orders-title">
+    <div class="panel-head"><div><h2 id="orders-title">{{ chrome.t.org_orders }}</h2></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.order_number }}</th><th>{{ chrome.t.order_what }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
+      <tbody>
+      {%- for order in manage.orders %}
+        <tr><td><a href="{{ order.href }}">{{ order.number }}</a><div class="muted small"><time datetime="{{ order.when_iso }}">{{ order.when }}</time></div></td><td>{{ order.what }}</td><td>{{ order.amount }}</td><td>{% if order.paid %}<span class="badge ok">{{ order.status }}</span>{% else %}<span class="badge off">{{ order.status }}</span>{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  {%- endif %}
+  <section class="panel" aria-labelledby="settings-title">
+    <div class="panel-head"><div><h2 id="settings-title">{{ chrome.t.org_settings }}</h2></div></div>
+    <form class="panel-body" method="post" action="/account/organization/name">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <label for="org-name">{{ chrome.t.org_name }}</label>
+      <div class="inline-form"><input id="org-name" name="name" value="{{ org.name }}" maxlength="64" required><button class="btn sm" type="submit">{{ chrome.t.org_rename }}</button></div>
+    </form>
+    {%- if manage.members.len() > 1 %}
+    <form class="panel-body sep" method="post" action="/account/organization/payer">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <h3>{{ chrome.t.org_hand_over }}</h3>
+      <p class="muted small">{{ chrome.t.org_hand_over_note }}</p>
+      <div class="inline-form"><select name="user_id" aria-label="{{ chrome.t.org_member }}">
+      {%- for member in manage.members %}{% if !member.payer %}
+        <option value="{{ member.user_id }}">{{ member.username }}</option>
+      {%- endif %}{% endfor %}
+      </select></div>
+      <label class="check"><input type="checkbox" name="confirm" value="1" required><span>{{ chrome.t.org_hand_over_confirm }}</span></label>
+      <p class="actions"><button class="btn sm" type="submit">{{ chrome.t.org_hand_over }}</button></p>
+    </form>
+    {%- endif %}
+    <form class="panel-body sep" method="post" action="/account/organization/dissolve">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <h3>{{ chrome.t.org_dissolve }}</h3>
+      <p class="muted small">{{ chrome.t.org_dissolve_note }}</p>
+      <label class="check"><input type="checkbox" name="confirm" value="1" required><span>{{ chrome.t.org_dissolve_confirm }}</span></label>
+      <p class="actions"><button class="btn sm danger" type="submit">{{ chrome.t.org_dissolve }}</button></p>
+    </form>
+  </section>
+  {%- endif %}
+  {%- else %}
+  <section class="panel" aria-labelledby="join-title">
+    <div class="panel-head"><div><h2 id="join-title">{{ chrome.t.org_join_title }}</h2><p class="muted small">{{ chrome.t.org_join_note }}</p></div></div>
+    <div class="panel-body">
+      <form method="post" action="/account/organization/join" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <input id="org-code" name="code" class="mono" value="{{ code }}" aria-label="{{ chrome.t.org_code }}" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="XXXX-XXXX-XXXX">
+        <button class="btn primary" type="submit">{{ chrome.t.org_join }}</button>
+      </form>
+    </div>
+  </section>
+  {%- endif %}
+</div>
+{%- endblock %}

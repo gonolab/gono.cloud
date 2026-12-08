@@ -620,13 +620,16 @@ pub async fn create(
 async fn insert_holder_in(tx: &mut Tx, id: i64, name: &str, actor: Actor, now: i64) -> Result<i64> {
     let via = if actor == Actor::Cli { "cli" } else { "admin" };
     for _ in 0..8 {
-        let mut rng = rand::rng();
-        let suffix: String = (0..8)
-            .map(|_| {
-                let alphabet = b"abcdefghjkmnpqrstvwxyz23456789";
-                char::from(alphabet[rng.random_range(0..alphabet.len())])
-            })
-            .collect();
+        // The generator is dropped before the first await: it is not `Send`.
+        let suffix: String = {
+            let mut rng = rand::rng();
+            (0..8)
+                .map(|_| {
+                    let alphabet = b"abcdefghjkmnpqrstvwxyz23456789";
+                    char::from(alphabet[rng.random_range(0..alphabet.len())])
+                })
+                .collect()
+        };
         let username = format!("org-{id}-{suffix}");
         let taken: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM users WHERE username = ? \

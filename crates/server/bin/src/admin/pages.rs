@@ -56,6 +56,11 @@ pub struct Frame {
     pub plugins_tab: bool,
     /// Highlight "Plugins" in the navigation.
     pub on_plugins: bool,
+    /// Show "Organizations" in the navigation: a product is sold to organizations, or the
+    /// server meters usage.
+    pub orgs_tab: bool,
+    /// Highlight "Organizations" in the navigation.
+    pub on_orgs: bool,
     /// CSRF token of the session, for every form.
     pub csrf: String,
     /// Server version.

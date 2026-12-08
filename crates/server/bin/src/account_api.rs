@@ -168,6 +168,7 @@ pub fn entitlement(entitlement: &entitlements::Entitlement, grace: i64, now: i64
             .enabled()
             .map(|service| service.as_str().to_owned())
             .collect(),
+        organization: None,
     }
 }
 
@@ -224,10 +225,10 @@ pub async fn account(
         username,
         display_name,
         product: device.product.clone(),
-        entitlement: view
-            .entitlement
-            .as_ref()
-            .map(|e| entitlement(e, grace(&state), now)),
+        entitlement: view.entitlement.as_ref().map(|e| Entitlement {
+            organization: view.organization.clone(),
+            ..entitlement(e, grace(&state), now)
+        }),
         seats: seats(&view),
         devices: view
             .devices

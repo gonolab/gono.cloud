@@ -9,6 +9,7 @@ pub mod init;
 pub mod licence;
 pub mod mandates;
 pub mod orders;
+pub mod org;
 pub(crate) mod output;
 pub mod plugin;
 pub mod quota;

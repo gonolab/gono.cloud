@@ -1,0 +1,45 @@
+{%- extends "admin/frame.html" -%}
+{%- block title %}{{ chrome.t.a_orgs_title }}{% endblock -%}
+{%- block content %}
+{%- if let Some(notice) = notice %}
+<div class="flash ok" role="status">{{ notice }}</div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="flash bad" role="alert">{{ error }}</div>
+{%- endif %}
+<div class="page-head">
+  <div><h1>{{ chrome.t.a_orgs_title }}</h1><p class="sub">{{ chrome.t.a_orgs_lead }}</p></div>
+</div>
+<div class="grid">
+  <div class="stack">
+    <div class="panel">
+      {%- if rows.is_empty() %}
+      <div class="empty">{{ chrome.t.a_orgs_none }}</div>
+      {%- else %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.org_name }}</th><th>{{ chrome.t.org_payer }}</th><th>{{ chrome.t.org_members }}</th></tr></thead>
+        <tbody>
+        {%- for row in rows %}
+          <tr><td><a href="{{ row.href }}"><b>{{ row.name }}</b></a><div class="muted small nowrap">{{ row.created }}</div></td><td class="mono">{{ row.payer }}</td><td class="num">{{ row.members }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+    </div>
+  </div>
+  <div class="stack">
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.a_org_create }}</h2>
+      <p class="muted small">{{ chrome.t.a_org_create_note }}</p>
+      <form method="post" action="{{ frame.prefix }}/organizations">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <label for="org-name">{{ chrome.t.org_name }}</label>
+        <input id="org-name" name="name" value="{{ name }}" maxlength="64" required>
+        <label for="org-payer">{{ chrome.t.a_org_payer_username }}</label>
+        <input id="org-payer" name="username" class="mono" value="{{ payer }}" required autocomplete="off" spellcheck="false">
+        <p class="actions"><button class="btn primary" type="submit">{{ chrome.t.a_org_create }}</button></p>
+      </form>
+    </div></div>
+  </div>
+</div>
+{%- endblock %}

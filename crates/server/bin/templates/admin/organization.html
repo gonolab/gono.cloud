@@ -1,0 +1,114 @@
+{%- extends "admin/frame.html" -%}
+{%- block title %}{{ name }}{% endblock -%}
+{%- block content %}
+{%- if let Some(notice) = notice %}
+<div class="flash ok" role="status">{{ notice }}</div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="flash bad" role="alert">{{ error }}</div>
+{%- endif %}
+<div class="page-head">
+  <div><h1>{{ name }}</h1><p class="sub"><a href="{{ frame.prefix }}/organizations">{{ chrome.t.a_orgs_title }}</a></p></div>
+</div>
+<div class="grid">
+  <div class="stack">
+    <div class="panel"><div class="panel-body">
+      <dl class="facts">
+        <dt>{{ chrome.t.org_payer }}</dt><dd class="mono">{{ payer }}</dd>
+        <dt>{{ chrome.t.a_org_holder }}</dt><dd><a class="mono" href="{{ holder }}">{{ holder_name }}</a><div class="muted small">{{ chrome.t.a_org_holder_note }}</div></dd>
+        <dt>{{ chrome.t.a_org_billing }}</dt><dd>{% if let Some(billing) = billing %}{{ billing }}{% else %}<span class="muted">{{ chrome.t.a_billing_none }}</span>{% endif %}</dd>
+        <dt>{{ chrome.t.org_invitations }}</dt><dd class="num">{{ invitations }}</dd>
+        <dt>{{ chrome.t.a_created }}</dt><dd>{{ created }}</dd>
+      </dl>
+    </div></div>
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.org_members }}</h2></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.org_member }}</th><th>{{ chrome.t.org_member_since }}</th><th class="end"></th></tr></thead>
+        <tbody>
+        {%- for member in members %}
+          <tr><td><a href="{{ member.href }}"><b>{{ member.display_name }}</b></a><div class="mono small">{{ member.username }}</div></td><td>{{ member.joined }}</td>
+            <td class="end">{% if member.payer %}<span class="badge ok">{{ chrome.t.org_payer }}</span>{% else %}<form method="post" action="{{ frame.prefix }}/organizations/{{ id }}/members/{{ member.user_id }}/remove"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><button class="btn sm" type="submit">{{ chrome.t.org_remove }}</button></form>{% endif %}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- for holding in holdings %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ holding.name }}</h2><p class="muted small">{{ holding.plan }} · {{ holding.seats }}</p></div></div>
+      {%- if !holding.assigned.is_empty() %}
+      <div class="table-wrap"><table>
+        <tbody>
+        {%- for (user_id, username) in holding.assigned %}
+          <tr><td class="mono">{{ username }}</td><td class="end"><form method="post" action="{{ frame.prefix }}/organizations/{{ id }}/seats/remove"><input type="hidden" name="csrf" value="{{ frame.csrf }}"><input type="hidden" name="product" value="{{ holding.slug }}"><input type="hidden" name="user_id" value="{{ user_id }}"><button class="btn sm" type="submit">{{ chrome.t.org_unassign }}</button></form></td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+      <div class="panel-body sep">
+        <form method="post" action="{{ frame.prefix }}/organizations/{{ id }}/seats" class="inline-form">
+          <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+          <input type="hidden" name="product" value="{{ holding.slug }}">
+          <input name="username" class="mono" aria-label="{{ chrome.t.org_member }}" required autocomplete="off" spellcheck="false" placeholder="{{ chrome.t.org_member }}">
+          <button class="btn sm" type="submit">{{ chrome.t.org_assign }}</button>
+        </form>
+      </div>
+    </div>
+    {%- endfor %}
+    {%- if !orders.is_empty() %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.org_orders }}</h2></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.order_number }}</th><th>{{ chrome.t.order_what }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
+        <tbody>
+        {%- for order in orders %}
+          <tr><td>{% if let Some(href) = order.href %}<a class="mono" href="{{ href }}">{{ order.number }}</a>{% else %}<span class="mono">{{ order.number }}</span>{% endif %}</td><td>{{ order.what }}</td><td class="num">{{ order.amount }}</td><td>{{ order.status }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
+    {%- if !bills.is_empty() %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.org_bills }}</h2></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.bill_number }}</th><th>{{ chrome.t.bill_month }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
+        <tbody>
+        {%- for bill in bills %}
+          <tr><td>{% if let Some(href) = bill.href %}<a class="mono" href="{{ href }}">{{ bill.number }}</a>{% else %}<span class="mono">{{ bill.number }}</span>{% endif %}</td><td class="mono">{{ bill.what }}</td><td class="num">{{ bill.amount }}</td><td>{{ bill.status }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
+  </div>
+  <div class="stack">
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.org_rename }}</h2>
+      <form method="post" action="{{ frame.prefix }}/organizations/{{ id }}/name" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <input name="name" value="{{ name }}" maxlength="64" required aria-label="{{ chrome.t.org_name }}">
+        <button class="btn sm" type="submit">{{ chrome.t.org_rename }}</button>
+      </form>
+    </div></div>
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.a_org_set_payer }}</h2>
+      <p class="muted small">{{ chrome.t.a_org_set_payer_note }}</p>
+      <form method="post" action="{{ frame.prefix }}/organizations/{{ id }}/payer" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <input name="username" class="mono" required autocomplete="off" spellcheck="false" aria-label="{{ chrome.t.a_org_payer_username }}" placeholder="{{ chrome.t.a_org_payer_username }}">
+        <button class="btn sm" type="submit">{{ chrome.t.a_org_set_payer }}</button>
+      </form>
+    </div></div>
+    <div class="panel"><div class="panel-body">
+      <h2>{{ chrome.t.org_dissolve }}</h2>
+      <p class="muted small">{{ chrome.t.org_dissolve_note }}</p>
+      <form method="post" action="{{ frame.prefix }}/organizations/{{ id }}/dissolve">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <label class="check"><input type="checkbox" name="confirm" value="1" required><span>{{ chrome.t.org_dissolve_confirm }}</span></label>
+        <p class="actions"><button class="btn danger sm" type="submit">{{ chrome.t.org_dissolve }}</button></p>
+      </form>
+    </div></div>
+  </div>
+</div>
+{%- endblock %}
