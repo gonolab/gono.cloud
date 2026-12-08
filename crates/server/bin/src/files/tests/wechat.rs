@@ -1023,6 +1023,7 @@ async fn errors_of_wechat_have_codes_of_their_own() {
         Ok(Login {
             openid: ALICE_OPENID.to_owned(),
             unionid: Some("oUnion".to_owned()),
+            session_key: None,
         }),
     );
     let answer = mini.session("with-union").await;
@@ -3743,4 +3744,179 @@ async fn the_mini_program_places_orders_and_pays_them_through_a_channel() {
     assert_eq!(free.status, StatusCode::CREATED, "{}", free.json());
     assert_eq!(free.json()["order"]["status"], "paid");
     assert_eq!(free.json()["payment"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_mini_program_signs_checks_and_cancels_auto_renewal() {
+    use gono_server_core::{mandates, orders, receipts};
+
+    const RENEWAL: &str = "/gono/v1/wechat/products/example-app/renewal";
+    let (mut f, api, _) = with_wechat(None).await;
+    super::offer_products(&mut f).await;
+    let signer = super::renewals::sell_with_mandates(&mut f);
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+
+    let shown = mini.with_bearer("GET", RENEWAL, &session).await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.json());
+    let shown = shown.json();
+    assert_eq!(shown["renewal"], Value::Null);
+    assert_eq!(
+        shown["channels"],
+        json!([{ "channel": "sign-pay", "label": "Sign Pay" }])
+    );
+    assert_eq!(shown["currency"], "CNY");
+    assert_eq!(
+        shown["trial"],
+        json!({ "plan": "try-pro", "converts_to": "pro-month", "days": 14, "price": 3000 })
+    );
+
+    // Pay the first month and sign at once.
+    let signing = mini
+        .act(
+            "POST",
+            RENEWAL,
+            &session,
+            &json!({ "plan": "month", "channel": "sign-pay" }),
+        )
+        .await;
+    assert_eq!(signing.status, StatusCode::CREATED, "{}", signing.json());
+    let signing = signing.json();
+    let mandate = signing["renewal"]["id"].as_i64().unwrap();
+    let number = signing["renewal"]["number"].as_str().unwrap().to_owned();
+    let order = signing["order"]["number"].as_str().unwrap().to_owned();
+    assert_eq!(signing["renewal"]["state"], "pending");
+    assert_eq!(signing["renewal"]["price"], 1000);
+    assert_eq!(signing["order"]["amount"], 1000);
+    assert_eq!(
+        signing["call"],
+        json!({ "requestPayment": { "package": order, "contract": number } })
+    );
+    let again = mini
+        .act(
+            "POST",
+            RENEWAL,
+            &session,
+            &json!({ "plan": "nothing", "channel": "sign-pay" }),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.json());
+
+    // Checked: pending until the channel reports the contract; the order is checked as usual.
+    let check = format!("{RENEWAL}/check");
+    let pending = mini
+        .act("POST", &check, &session, &json!({ "mandate": mandate }))
+        .await
+        .json();
+    assert_eq!(pending["renewal"]["state"], "pending");
+    signer.sign(&number);
+    signer.pay(&order);
+    let active = mini
+        .act("POST", &check, &session, &json!({ "mandate": mandate }))
+        .await
+        .json();
+    assert_eq!(active["renewal"]["state"], "active");
+    let order_id = signing["order"]["id"].as_i64().unwrap();
+    let paid = mini
+        .act(
+            "POST",
+            &format!("/gono/v1/wechat/orders/{order_id}/check"),
+            &session,
+            &json!({}),
+        )
+        .await
+        .json();
+    assert_eq!(paid["status"], "paid");
+    let paid_until =
+        mini.with_bearer("GET", RENEWAL, &session).await.json()["renewal"]["paid_until"]
+            .as_i64()
+            .unwrap();
+    assert!(paid_until > db::unix_now() + 27 * 86_400, "{paid_until}");
+    assert_eq!(
+        mini.act(
+            "POST",
+            &format!("{RENEWAL}/accept"),
+            &session,
+            &json!({ "mandate": mandate })
+        )
+        .await
+        .error(),
+        (StatusCode::CONFLICT, "not_awaiting".to_owned())
+    );
+    // Not someone else's, nor one that does not exist.
+    assert_eq!(
+        mini.act("POST", &check, &session, &json!({ "mandate": 999 }))
+            .await
+            .error()
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Cancelled from the mini program: at the channel too; the time paid stays.
+    let cancelled = mini
+        .act(
+            "POST",
+            &format!("{RENEWAL}/cancel"),
+            &session,
+            &json!({ "mandate": mandate }),
+        )
+        .await;
+    assert_eq!(cancelled.status, StatusCode::OK);
+    assert_eq!(cancelled.json()["renewal"], Value::Null);
+    assert_eq!(signer.cancelled(), std::slice::from_ref(&number));
+    let ended = mandates::get(&f.state.db, mandate).await.unwrap().unwrap();
+    assert_eq!(ended.end_reason, Some(mandates::EndReason::Account));
+    assert_eq!(
+        orders::get(&f.state.db, order_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        orders::Status::Paid
+    );
+
+    // A trial with auto-renewal signs without paying.
+    let trial = mini
+        .act(
+            "POST",
+            RENEWAL,
+            &session,
+            &json!({ "plan": "pro-month", "channel": "sign-pay", "trial": "try-pro" }),
+        )
+        .await;
+    assert_eq!(trial.status, StatusCode::CREATED, "{}", trial.json());
+    let trial = trial.json();
+    assert_eq!(trial["order"], Value::Null);
+    assert_eq!(trial["renewal"]["trial"], "try-pro");
+    assert_eq!(
+        trial["call"]["navigateToMiniProgram"]["extraData"]["contract"],
+        trial["renewal"]["number"]
+    );
+
+    // Store receipts with the session.
+    let receipts_path = "/gono/v1/payments/sign-pay/receipts";
+    let purchase = json!([{
+        "sku": "app.month",
+        "channel-ref": "wx-T1",
+        "original-ref": null,
+        "amount": { "amount": 600, "currency": "CNY" },
+        "at": db::unix_now(),
+        "expires": null,
+        "revoked": false,
+    }]);
+    let taken = mini.act("POST", receipts_path, &session, &purchase).await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.json());
+    assert_eq!(taken.json()["purchases"][0]["outcome"], "granted");
+    let alice_id = alice(&f).await.id;
+    assert_eq!(
+        receipts::of_user(&f.state.db, alice_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let stranger = mini
+        .act("POST", receipts_path, &"x".repeat(43), &purchase)
+        .await;
+    assert_eq!(stranger.status, StatusCode::UNAUTHORIZED);
 }

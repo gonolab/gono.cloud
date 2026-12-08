@@ -407,10 +407,15 @@ async fn trials_are_given_once_per_account_and_product() {
     assert_eq!(
         offered,
         ["trial"],
-        "a trial with a mandate waits for automatic renewal"
+        "a trial with a mandate starts when the mandate is signed"
     );
+    let with_mandate: Vec<(&str, &str)> =
+        trials::offered_with_mandate(REGISTRY.find(PRODUCT).unwrap())
+            .map(|(trial, converts_to)| (trial.id.as_str(), converts_to.id.as_str()))
+            .collect();
+    assert_eq!(with_mandate, [("trial-mandate", "pro-month")]);
     assert!(
-        REGISTRY
+        !REGISTRY
             .warnings()
             .iter()
             .any(|warning| warning.contains("trial-mandate"))

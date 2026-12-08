@@ -3981,4 +3981,5 @@ mod pages;
 mod payments;
 mod plugins;
 mod purchase;
+mod renewals;
 mod wechat;

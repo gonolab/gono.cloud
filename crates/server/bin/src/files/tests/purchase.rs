@@ -380,6 +380,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
             mailer: mailer.clone(),
             base_url: super::ORIGIN.parse().unwrap(),
             products: f.state.products.clone(),
+            plugins: f.state.plugins.clone(),
         }),
     };
     let reminded_until = || async {
@@ -446,6 +447,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
             mailer: mailer.clone(),
             base_url: super::ORIGIN.parse().unwrap(),
             products: f.state.products.clone(),
+            plugins: f.state.plugins.clone(),
         }),
         ..janitor.clone()
     };

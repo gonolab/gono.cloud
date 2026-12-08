@@ -17,8 +17,8 @@ use gono_server_core::{
 use gono_server_plugins::{
     CallError, Payment, Plugins, Set,
     payment_types::{
-        Action, Answer, Client, Error as ChannelError, Mandate, Method, MethodKind, Money,
-        NotificationRequest, Notified, Order, Payer, ReceiptRequest, RefundRequest, Refusal,
+        Action, Answer, Client, Error as ChannelError, Mandate, MandateReport, Method, MethodKind,
+        Money, NotificationRequest, Notified, Order, Payer, ReceiptRequest, RefundRequest, Refusal,
         Report, ReportKind, StorePurchase, Support,
     },
 };
@@ -223,11 +223,26 @@ impl Payment for Fake {
         Ok(Err(ChannelError::Unsupported))
     }
 
+    async fn mandate_notice(
+        &self,
+        _mandate: &Mandate,
+        _order: &Order,
+    ) -> Result<Result<Option<i64>, ChannelError>, CallError> {
+        Ok(Err(ChannelError::Unsupported))
+    }
+
     async fn mandate_charge(
         &self,
         _mandate: &Mandate,
         _order: &Order,
     ) -> Result<Result<Report, ChannelError>, CallError> {
+        Ok(Err(ChannelError::Unsupported))
+    }
+
+    async fn mandate_query(
+        &self,
+        _mandate: &Mandate,
+    ) -> Result<Result<Option<MandateReport>, ChannelError>, CallError> {
         Ok(Err(ChannelError::Unsupported))
     }
 
