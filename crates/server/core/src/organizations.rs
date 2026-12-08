@@ -1575,6 +1575,9 @@ pub struct Followed {
 /// follows a change of tier. Run with [`trim`] by the server's job of service grants.
 pub async fn follow(pool: &Pool, products: &Products, now: i64) -> Result<Followed> {
     type Row = (i64, Text, i64, Option<i64>, Option<Text>);
+    /// The seats of one organization's product: each member with the tier of its running
+    /// period, if one runs.
+    type Group = ((i64, String), Vec<(i64, Option<String>)>);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT s.org_id, s.product, s.user_id, h.id, h.tier FROM organization_seats s \
          LEFT JOIN organization_seat_history h ON h.org_id = s.org_id \
@@ -1584,7 +1587,7 @@ pub async fn follow(pool: &Pool, products: &Products, now: i64) -> Result<Follow
     .fetch_all(pool)
     .await?;
     let mut followed = Followed::default();
-    let mut groups: Vec<((i64, String), Vec<(i64, Option<String>)>)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for (org_id, product, user_id, open, tier) in rows {
         let seat = (user_id, open.and(tier).map(|tier| tier.0));
         match groups.last_mut() {

@@ -645,7 +645,9 @@ async fn migration_75_opens_the_history_of_assigned_seats() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    let rows: Vec<(i64, &str, &str, i64, i64, Option<i64>)> = rows
+    /// Id, organization's name, tier, member, start and end.
+    type Period<'a> = (i64, &'a str, &'a str, i64, i64, Option<i64>);
+    let rows: Vec<Period<'_>> = rows
         .iter()
         .map(|(id, name, tier, user, at, ended)| (*id, &*name.0, &*tier.0, *user, *at, *ended))
         .collect();
