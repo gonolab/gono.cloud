@@ -421,7 +421,8 @@ What the engine expects of a channel:
 - `receipt` verifies a store's receipt for the account that sent it and returns every
   purchase it proves (`store-purchase`: the store's product id, its transaction id, the first
   transaction of a subscription, the amount, when, until when, whether revoked); the engine
-  takes each once. A receipt the store refuses is a `refusal` the device reads. A
+  takes each once. A receipt the store refuses is a `refusal` the device or mini program
+  reads (`422`, its code as `reason`). A
   notification's purchases come in `notified.purchases`.
 - `mandate-create` starts signing `mandate` (`mandate.number`, unique, is the channel's
   contract code); with `first`, the first period is paid in the same step, as `create` would.
@@ -513,9 +514,9 @@ change its grant as `adjust-grant` may, which is asked after it. **`redeem-forei
 for text that is no code of the engine: the plugin of the device's product when an app
 redeems, otherwise each plugin that exports it in the order of the product slugs, until one
 answers. Its grant must be a plan of its own product; the engine grants it with the source
-`plugin` and the plugin's reference (at most 64 bytes). A plugin keeps the codes it accepted
-in `store` (`store.add`) so that each is used once. A refusal is shown as `code_refused`
-(`account-api.md`).
+`plugin` and the plugin's reference, cut to its first 64 characters. A plugin keeps the codes
+it accepted in `store` (`store.add`) so that each is used once. A refusal is shown as
+`code_refused` (`account-api.md`).
 
 **`commerce`** reads the product's entitlements and orders (newest first; `number` is the order's
 number that the buyer and the payment channel see, `G` and digits and letters). With

@@ -72,7 +72,8 @@ The page that made the QR code shows "Bound since ..." once the user reloads it.
   64 KiB). Unknown fields are ignored. A body that is not JSON,
   lacks a field, has a field of the wrong type or is larger answers `bad_request`.
 - **Answers** are JSON (`application/json; charset=utf-8`, `Cache-Control: no-store`), except
-  the `204` of `logout`. An error is `{"error": "<code>"}` with the status of
+  the `204 No Content` of `logout`, the actions on devices, `unbind`, `account/delete` and
+  `deny`. An error is `{"error": "<code>"}` with the status of
   [Errors](#errors). `wx.request` calls `success` for every status: read `statusCode` and
   `data.error`.
 - **Times** (`expires_at`) are UNIX seconds.
@@ -188,9 +189,16 @@ Signs the mini program in with a code of `wx.login()`. No authentication.
 `200`, when the WeChat is bound to no account:
 
 ```json
-{ "signup_token": "hP2sWm9QbX4tLc7yRk1vZe8nJd3oFa6uGi0TqY5rBwE", "expires_at": 1765408600 }
+{
+  "signup_token": "hP2sWm9QbX4tLc7yRk1vZe8nJd3oFa6uGi0TqY5rBwE",
+  "expires_at": 1765408600,
+  "signup": false
+}
 ```
 
+- `signup` is always there: `true` when the server lets the mini program create an account for
+  this WeChat (`[wechat] allow_signup`,
+  [below](#accounts-made-in-the-mini-program-signup-post-account-accountdelete-accountrestore)).
 - The signup token is valid for 10 minutes and names the WeChat that signed in. A new one for
   the same WeChat ends the earlier one; binding uses it up.
 - Errors: `bad_request`, `desktop_client`, `code_invalid` (WeChat's 40029 or 40163: invalid,
@@ -705,11 +713,11 @@ it is bought as a plan), `no_seats` (no time, or the tier sells no seats), `bad_
 one of the coupon codes above. `400 bad_kind` for another `kind`.
 
 **`POST /gono/v1/wechat/products/<product>/trial`** `{"plan"}`: starts the free trial, once per
-account and product. `200` with the product as `products/<product>` shows it afterwards
-(`entitlement.trial` is `true`); `409 trial_used` once the account had it; `404 no_trial` for a
-plan that is not a trial on offer; `403 {"error": "refused", "reason", "message"}` when the
-product's plugin refuses it (show `message` as it is). The session alone is enough, as for
-`codes/redeem`.
+account and product. `200` with the product's summary afterwards, as `products` of
+[`GET account`](#get-gonov1wechataccount) lists it (`entitlement.trial` is `true`);
+`409 trial_used` once the account had it; `404 no_trial` for a plan that is not a trial on
+offer; `403 {"error": "refused", "reason", "message"}` when the product's plugin refuses it
+(show `message` as it is). The session alone is enough, as for `codes/redeem`.
 
 **`POST /gono/v1/wechat/products/<product>/orders`**
 `{"kind", "plan", "quantity", "currency", "coupon", "pay"}`: places an order at its quote (as
@@ -850,9 +858,10 @@ A store channel of the mini program's virtual payment (a plugin with `wechat = t
 `POST /gono/v1/payments/<channel>/receipts` with `Authorization: Bearer <session>`, as
 devices do with their app password ([account-api.md](account-api.md) 2.6): the body is what
 the channel's plugin expects, the answer `{"purchases": [{"channel_ref", "sku", "outcome",
-"order"}]}`. The plugin may sign its calls with the session key of the account's latest
-sign-in in the mini program (the `wechat` import), which the server keeps, sealed, only
-while such a channel is configured.
+"order"}]}`; a receipt the plugin refuses answers `422 {"error": "refused", "reason",
+"message"}` (show `message`), and the other statuses are the devices'. The plugin may sign its
+calls with the session key of the account's latest sign-in in the mini program (the `wechat`
+import), which the server keeps, sealed, only while such a channel is configured.
 
 ### What a deletion ends: `account/deletion`
 
@@ -1243,7 +1252,7 @@ are limited like `bind`.
 | `no_trial` | 404, 409 | `products/<product>/trial` (404) and `renewal` (409): the plan is not a free trial on offer (for `renewal`, one that needs auto-renewal). |
 | `renewing`, `free_first` | 409 | `products/<product>/renewal`: the account renews the product automatically already; the first period costs nothing (a coupon), so it is bought once instead. |
 | `not_awaiting` | 409 | `products/<product>/renewal/accept`: the auto-renewal waits for no consent to a price. |
-| `refused` | 403 | `products/<product>/trial` and `products/<product>/orders`: the product's plugin refused it (`reason`, `message`). |
+| `refused` | 403, 422 | `products/<product>/trial` and `products/<product>/orders` (403): the product's plugin refused it; a store receipt (422): its channel's plugin refused it (`reason`, `message`). |
 | `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*`, `not_for_organizations` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)); `not_for_organizations` for a purchase with `organization=true` of a product not sold to organizations, or of credits or codes. |
 | `not_payer` | 403 | `organization/...` and purchases with `organization=true`: the account is not the payer of an organization. |
 | `holder` | 403 | `organization/...`: the account is an organization's holder. |
