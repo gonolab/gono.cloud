@@ -609,6 +609,8 @@ texts! {
     buy_plan: "Plan", "时长";
     buy_price: "Price", "价格";
     buy_until: "Paid until, if bought now", "现在购买，有效期至";
+    buy_updates_until: "Updates until, if bought now", "现在购买，更新期至";
+    buy_until_updates: "Updates until then; the licence stays yours", "更新期至此日，许可永久有效";
     buy_months_1: "1 month", "1 个月";
     buy_months: "{} months", "{} 个月";
     buy_days_1: "1 day", "1 天";
