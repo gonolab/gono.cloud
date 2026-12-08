@@ -24,6 +24,7 @@ use gono_server_core::{
     codes, coupons, db,
     deletion::{self, Ending},
     entitlements,
+    hooks::Client,
     orders::{self, Order},
     quotes::{self, Ask, Kind, Quote},
     refunds, trials,
@@ -300,12 +301,23 @@ pub async fn start_trial(
         product,
         &request.plan,
         Actor::MiniProgram,
+        Client::MiniProgram,
         Some(client),
         now,
     )
     .await
     {
         Ok(Ok(_)) => {}
+        Ok(Err(trials::Refusal::Plugin(refusal))) => {
+            return json(
+                StatusCode::FORBIDDEN,
+                &serde_json::json!({
+                    "error": "refused",
+                    "reason": refusal.code,
+                    "message": refusal.message,
+                }),
+            );
+        }
         Ok(Err(trials::Refusal::Used)) => return error(StatusCode::CONFLICT, "trial_used"),
         Ok(Err(trials::Refusal::NoTrial)) => return error(StatusCode::NOT_FOUND, "no_trial"),
         Err(err) => return database(&err, "start a trial"),

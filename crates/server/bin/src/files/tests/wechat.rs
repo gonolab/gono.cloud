@@ -2613,6 +2613,7 @@ async fn the_mini_program_shows_a_licence_only_product_and_removes_its_devices_w
     let now = db::unix_now();
     entitlements::grant(
         &f.state.db,
+        &f.state.products,
         alice_id,
         &NewGrant::of(
             f.state.products.find("example-app").unwrap(),

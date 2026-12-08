@@ -14,6 +14,10 @@
 //!   the grant writes `entitlement.granted` ([`crate::entitlements::grant_in`]). A code whose
 //!   plan the configuration no longer has is refused like a code of a disabled batch, and stays
 //!   unredeemed. How often an account or an address may fail is the caller's to limit.
+//! - **The product's plugin** decides first, outside the transaction ([`crate::hooks`]): it may
+//!   refuse a valid code or change what it grants (`redeem`), and adjusts the grant as any other
+//!   (`adjust-grant`). Text that is no code of the engine may be a code of a plugin's own, such
+//!   as a partner's: [`redeem_foreign`] asks the plugins (`redeem-foreign`).
 
 use std::{collections::HashSet, fmt, net::IpAddr};
 
@@ -25,7 +29,8 @@ use crate::{
     db::{self, Pool},
     entitlements::{self, Entitlement, Grant, NewGrant, Source},
     error::{Error, Result},
-    products::Products,
+    hooks::{self, Adjust, CodeInfo},
+    products::{Product, Products},
 };
 
 /// Characters of a code.
@@ -477,6 +482,9 @@ pub enum Redeemed {
         /// By this account.
         by_this_account: bool,
     },
+    /// The product's plugin refused the code (`redeem`, `redeem-foreign`), with its reason; a
+    /// code of the engine stays unredeemed.
+    Refused(hooks::Refusal),
 }
 
 /// Redeems `code` for account `user_id`: marks it used and grants its batch's plan of its
@@ -492,6 +500,10 @@ pub async fn redeem(
     now: i64,
 ) -> Result<Redeemed> {
     let digest = code.digest();
+    let adjust = match decide(pool, products, user_id, code, now).await? {
+        Decided::Refused(refusal) => return Ok(Redeemed::Refused(refusal)),
+        Decided::Grant(adjust) => adjust,
+    };
     let mut tx = db::begin_immediate(pool).await?;
     let row: Option<(i64, Option<i64>, Option<i64>)> =
         sqlx::query_as("SELECT batch_id, redeemed_by, redeemed_at FROM codes WHERE digest = ?")
@@ -529,12 +541,18 @@ pub async fn redeem(
     .bind(&digest[..])
     .execute(&mut *tx)
     .await?;
+    // What the plugin decided holds for the batch it was asked about.
+    let adjust = adjust
+        .as_ref()
+        .filter(|(batch_id, _)| *batch_id == batch.id)
+        .map(|(_, adjust)| adjust);
     let (entitlement, grant) = entitlements::grant_in(
         &mut tx,
         user_id,
         &NewGrant {
             source_ref: &batch.name,
             client_ip,
+            adjust,
             ..NewGrant::of(product, plan, Source::Code, actor)
         },
         now,
@@ -546,6 +564,165 @@ pub async fn redeem(
         entitlement: Box::new(entitlement),
         grant: Box::new(grant),
     })
+}
+
+/// What the product's plugin decided about a code.
+enum Decided {
+    /// Grant it, adjusted as the plugin wants for that batch, if it was asked.
+    Grant(Option<(i64, Adjust)>),
+    /// Refused.
+    Refused(hooks::Refusal),
+}
+
+/// Asks the plugin of `code`'s product, if `code` is a valid unused code of a batch whose plugin
+/// exports `redeem` or `adjust-grant`: `redeem` first (it may refuse, or change the grant),
+/// then `adjust-grant`. Outside any write transaction.
+async fn decide(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    code: &Code,
+    now: i64,
+) -> Result<Decided> {
+    let Some(status) = look_up(pool, code).await? else {
+        return Ok(Decided::Grant(None));
+    };
+    let batch = status.batch;
+    if status.redeemed_at.is_some() || batch.disabled_at.is_some() {
+        return Ok(Decided::Grant(None));
+    }
+    let Some((product, plan)) = products.plan(&batch.product, &batch.plan) else {
+        return Ok(Decided::Grant(None));
+    };
+    let hooks = products.hooks();
+    let exports = hooks.exports(&product.slug);
+    if !exports.redeem && !exports.adjust_grant {
+        return Ok(Decided::Grant(None));
+    }
+    let proposed = hooks::draft(
+        pool,
+        products,
+        product,
+        plan,
+        user_id,
+        Source::Code,
+        &batch.name,
+        now,
+    )
+    .await?;
+    let mut draft = proposed.clone();
+    if exports.redeem {
+        let info = CodeInfo {
+            batch: batch.id,
+            plan: batch.plan.clone(),
+            note: batch.name.clone(),
+        };
+        match hooks.redeem(&product.slug, &info, &proposed).await {
+            Ok(Ok(redeemed)) => {
+                let taken = hooks::accept(&proposed, &redeemed);
+                draft.months = taken.months;
+                draft.days = taken.days;
+                draft.seats = taken.seats.unwrap_or(proposed.seats);
+                draft.note = taken.note;
+            }
+            Ok(Err(refusal)) => return Ok(Decided::Refused(refusal)),
+            Err(message) => return Err(hooks::plugin_error(&product.slug, "redeem", message)),
+        }
+    }
+    let adjust = match hooks::adjust(products, &product.slug, &draft).await? {
+        Some(adjust) => adjust,
+        None => hooks::accept(&proposed, &draft),
+    };
+    Ok(Decided::Grant(Some((batch.id, adjust))))
+}
+
+/// Redeems `text`, which is no code of the engine (it does not parse as one, or no batch has
+/// it), for account `user_id` through the products' plugins (`redeem-foreign`): the plugin of
+/// `product` if one is given (a device's product), otherwise each plugin that exports the hook,
+/// in the order of the products' slugs, until one takes it. The grant it answers is of a plan of
+/// its own product, adjusted (`adjust-grant`), with `source = plugin` and the plugin's
+/// reference. `None` when no plugin takes the text.
+#[allow(clippy::too_many_arguments)]
+pub async fn redeem_foreign(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    text: &str,
+    product: Option<&str>,
+    actor: Actor,
+    client_ip: Option<IpAddr>,
+    now: i64,
+) -> Result<Option<Redeemed>> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 256 {
+        return Ok(None);
+    }
+    let hooks = products.hooks();
+    let candidates: Vec<&Product> = products
+        .iter()
+        .filter(|candidate| product.is_none_or(|slug| slug == candidate.slug))
+        .filter(|candidate| hooks.exports(&candidate.slug).redeem_foreign)
+        .collect();
+    for candidate in candidates {
+        let slug = candidate.slug.as_str();
+        let answer = hooks
+            .redeem_foreign(slug, text, user_id)
+            .await
+            .map_err(|message| hooks::plugin_error(slug, "redeem-foreign", message))?;
+        let draft = match answer {
+            Ok(Some(draft)) => draft,
+            Ok(None) => continue,
+            Err(refusal) => return Ok(Some(Redeemed::Refused(refusal))),
+        };
+        let Some(plan) = candidate.plan(&draft.plan) else {
+            return Err(Error::Plugin(format!(
+                "the plugin of {slug} granted {:?}, which is no plan of the product",
+                draft.plan
+            )));
+        };
+        let reference: String = draft.reference.chars().take(64).collect();
+        let proposed = hooks::draft(
+            pool,
+            products,
+            candidate,
+            plan,
+            user_id,
+            Source::Plugin,
+            &reference,
+            now,
+        )
+        .await?;
+        let taken = hooks::accept(&proposed, &draft);
+        let draft = hooks::Draft {
+            months: taken.months,
+            days: taken.days,
+            seats: taken.seats.unwrap_or(proposed.seats),
+            note: taken.note,
+            ..proposed.clone()
+        };
+        let adjust = hooks::adjust(products, slug, &draft)
+            .await?
+            .unwrap_or_else(|| hooks::accept(&proposed, &draft));
+        let (entitlement, grant) = entitlements::grant(
+            pool,
+            products,
+            user_id,
+            &NewGrant {
+                source_ref: &reference,
+                client_ip,
+                adjust: Some(&adjust),
+                ..NewGrant::of(candidate, plan, Source::Plugin, actor)
+            },
+            now,
+        )
+        .await?;
+        return Ok(Some(Redeemed::Granted {
+            batch: format!("plugin:{slug}"),
+            entitlement: Box::new(entitlement),
+            grant: Box::new(grant),
+        }));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

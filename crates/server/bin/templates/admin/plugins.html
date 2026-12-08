@@ -1,0 +1,63 @@
+{%- extends "admin/frame.html" -%}
+{%- block title %}{{ chrome.t.a_plugins }}{% endblock -%}
+{%- block content %}
+{%- if let Some(notice) = notice %}
+<div class="flash ok" role="status">{{ notice }}</div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="flash bad" role="alert">{{ error }}</div>
+{%- endif %}
+<div class="page-head">
+  <div><h1>{{ chrome.t.a_plugins }}</h1><p class="sub">{{ chrome.t.a_plugins_lead }}</p></div>
+</div>
+<div class="stack">
+  <div class="panel">
+    <div class="panel-head"><div><h2>{{ chrome.t.a_plugins }}</h2><p class="muted small">{{ chrome.t.a_plugins_note }}</p></div></div>
+    {%- if plugins.is_empty() %}
+    <div class="empty">{{ chrome.t.a_plugins_none }}</div>
+    {%- else %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.a_plugin_id }}</th><th>{{ chrome.t.a_plugin_world }}</th><th>{{ chrome.t.a_plugin_version }}</th><th>{{ chrome.t.a_plugin_exports }}</th></tr></thead>
+      <tbody>
+      {%- for plugin in plugins %}
+        <tr><td><b class="mono">{{ plugin.id }}</b><div class="muted small mono">{{ plugin.sha256 }}</div></td><td>{{ plugin.world }}</td><td class="mono">{{ plugin.version }}</td><td class="small">{{ plugin.exports }}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    {%- endif %}
+  </div>
+  <div class="panel">
+    <div class="panel-head"><div><h2>{{ chrome.t.a_events_title }}</h2><p class="muted small">{{ chrome.t.a_events_note }}</p></div></div>
+    {%- if pending.is_empty() %}
+    <div class="empty">{{ chrome.t.a_events_none }}</div>
+    {%- else %}
+    {%- let rows = pending %}
+    {%- let more = more_pending %}
+    {%- include "admin/plugin_events.html" %}
+    {%- endif %}
+  </div>
+  <div class="panel">
+    <div class="panel-head"><div><h2>{{ chrome.t.a_dead_title }}</h2><p class="muted small">{{ chrome.t.a_dead_note }}</p></div></div>
+    {%- if dead.is_empty() %}
+    <div class="empty">{{ chrome.t.a_dead_none }}</div>
+    {%- else %}
+    {%- let rows = dead %}
+    {%- let more = more_dead %}
+    {%- include "admin/plugin_events.html" %}
+    {%- endif %}
+  </div>
+  {%- if !jobs.is_empty() %}
+  <div class="panel">
+    <div class="panel-head"><div><h2>{{ chrome.t.a_jobs_title }}</h2><p class="muted small">{{ chrome.t.a_jobs_note }}</p></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.a_job }}</th><th>{{ chrome.t.a_job_holder }}</th><th>{{ chrome.t.a_job_until }}</th></tr></thead>
+      <tbody>
+      {%- for job in jobs %}
+        <tr><td class="mono">{{ job.job }}</td><td><span class="mono">{{ job.holder }}</span>{% if job.this %} <span class="badge ok">{{ chrome.t.a_job_this }}</span>{% endif %}</td><td>{% if job.free %}<span class="muted">{{ job.until }}</span>{% else %}{{ job.until }}{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+  </div>
+  {%- endif %}
+</div>
+{%- endblock %}

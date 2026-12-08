@@ -149,7 +149,7 @@ pub async fn run(config_path: &Path) -> anyhow::Result<()> {
     }
 
     let mut warnings = config.warnings();
-    if !config.payments.is_empty() {
+    if crate::plugins::any(&config) {
         let set = crate::plugins::load(&super::plugin::bare_host()?, &config).await?;
         for (id, payment) in &config.payments {
             let Some(inspection) = set.inspections.get(&(World::Payment, id.clone())) else {
@@ -170,6 +170,35 @@ pub async fn run(config_path: &Path) -> anyhow::Result<()> {
             );
             warnings.extend(
                 payment
+                    .keys
+                    .values()
+                    .filter_map(|path| crate::plugins::readable_by_others(path)),
+            );
+        }
+        for product in config.products.iter() {
+            let Some(inspection) = set.inspections.get(&(World::Product, product.slug.clone()))
+            else {
+                continue;
+            };
+            let hooks = set
+                .products
+                .get(&product.slug)
+                .map(|plugin| plugin.hooks())
+                .unwrap_or_default();
+            println!(
+                "  {:<31} gono:commerce@{}, sha256 {}; exports: {}; hosts: {}",
+                format!("products.{}.plugin", product.slug),
+                inspection.version,
+                inspection.sha256,
+                crate::plugins::exports(hooks),
+                if product.http_hosts.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    product.http_hosts.join(", ")
+                },
+            );
+            warnings.extend(
+                product
                     .keys
                     .values()
                     .filter_map(|path| crate::plugins::readable_by_others(path)),

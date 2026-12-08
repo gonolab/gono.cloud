@@ -1198,6 +1198,38 @@ texts! {
     a_notice_batch_disabled: "The batch is disabled: its unused codes are refused.", "批次已停用：其中未使用的激活码会被拒绝。";
     a_notice_batch_enabled: "The batch is enabled again.", "批次已重新启用。";
     a_no_such_batch: "There is no such batch.", "没有这个批次。";
+
+    // Admin UI: plugins and their events
+    a_plugins: "Plugins", "插件";
+    a_plugins_lead: "The plugins of payment channels and products this server runs now, and the events it hands to product plugins.", "本服务器当前运行的支付渠道插件和产品插件，以及交给产品插件的事件。";
+    a_plugins_none: "No plugins are loaded: the configuration names none.", "未加载插件：配置中没有指定插件。";
+    a_plugins_note: "The command gono-cloud plugin reload, or SIGHUP, loads them again from the configuration; when one does not load, these stay.", "运行 gono-cloud plugin reload 或发送 SIGHUP 可按配置重新加载；有插件加载失败时，保留当前这些。";
+    a_plugin_id: "Channel or product", "渠道或产品";
+    a_plugin_world: "Kind", "类型";
+    a_plugin_world_payment: "Payment", "支付";
+    a_plugin_world_product: "Product", "产品";
+    a_plugin_version: "Built for", "构建版本";
+    a_plugin_exports: "Exports", "导出";
+    a_events_title: "Events", "事件";
+    a_events_note: "Waiting for their product's plugin, oldest first: each is tried again with backoff up to a day.", "等待产品插件接收的事件，最早的在前；失败后按退避重试，间隔最长一天。";
+    a_events_none: "No events wait.", "没有等待中的事件。";
+    a_dead_title: "Dead letters", "死信";
+    a_dead_note: "Events their plugin did not take within seven days. Try one again once the plugin is fixed, or drop it.", "七天内插件仍未接收的事件。修复插件后可以重试，也可以丢弃。";
+    a_dead_none: "No dead letters.", "没有死信。";
+    a_event: "Event", "事件";
+    a_event_tries: "Tries", "尝试";
+    a_event_next: "Next try {}", "下次尝试：{}";
+    a_event_retry: "Try again", "重试";
+    a_event_discard: "Drop", "丢弃";
+    a_notice_event_retried: "The event goes out again within seconds.", "该事件将在几秒内重新投递。";
+    a_notice_event_discarded: "The event was dropped.", "该事件已丢弃。";
+    a_no_such_event: "There is no such event.", "没有这个事件。";
+    a_jobs_title: "Periodic jobs", "周期任务";
+    a_jobs_note: "Each job runs on the instance that holds its lease; another takes over once it runs out.", "每个任务由持有其租约的实例运行；租约到期后由其他实例接管。";
+    a_job: "Job", "任务";
+    a_job_holder: "Instance", "实例";
+    a_job_until: "Held until", "持有至";
+    a_job_this: "this instance", "本实例";
     a_sales: "Sales", "销售";
     a_sales_not_offered: "No product is on sale on this server: no orders are placed.", "本服务器没有在售的产品，不会产生订单。";
     a_orders_title: "Orders", "订单";

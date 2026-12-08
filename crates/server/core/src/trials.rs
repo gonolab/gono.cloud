@@ -2,7 +2,8 @@
 //! product (`trials_used`), as a grant with `source = trial`. A trial that needs a signed
 //! auto-renewal first (`trial_mandate = true`) is not offered until automatic renewal exists;
 //! `gono-cloud config check` says so. The reminder mailed before a subscription ends tells of a
-//! trial's end too ([`crate::sales::due_reminders`]).
+//! trial's end too ([`crate::sales::due_reminders`]). The product's plugin is asked whether the
+//! account may have it (`may-buy`, free and without a channel) and may adjust its grant.
 
 use std::net::IpAddr;
 
@@ -11,24 +12,28 @@ use crate::{
     db::{self, Pool},
     entitlements::{self, Entitlement, NewGrant, Source},
     error::Result,
+    hooks::{self, Client, Purchase},
     products::{Plan, Product, Products},
 };
 
 /// Why a trial cannot start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The product has no such trial on offer.
     NoTrial,
     /// The account had a trial of the product.
     Used,
+    /// The product's plugin refused it (`may-buy`).
+    Plugin(hooks::Refusal),
 }
 
 impl Refusal {
     /// The code APIs answer with.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::NoTrial => "no_trial",
             Self::Used => "trial_used",
+            Self::Plugin(_) => "refused",
         }
     }
 }
@@ -62,6 +67,7 @@ pub async fn start(
     product: &str,
     plan: &str,
     actor: Actor,
+    client: Client,
     client_ip: Option<IpAddr>,
     now: i64,
 ) -> Result<std::result::Result<Entitlement, Refusal>> {
@@ -71,6 +77,23 @@ pub async fn start(
     let Some(plan) = offered(config).find(|candidate| candidate.id == plan) else {
         return Ok(Err(Refusal::NoTrial));
     };
+    let purchase = Purchase {
+        user_id,
+        plan: plan.id.clone(),
+        channel: String::new(),
+        amount: 0,
+        currency: String::new(),
+        client,
+    };
+    if let Err(refusal) = hooks::may_buy(products, product, &purchase).await? {
+        return Ok(Err(Refusal::Plugin(refusal)));
+    }
+    let new = NewGrant {
+        client_ip,
+        ..NewGrant::of(config, plan, Source::Trial, actor)
+    };
+    // The product's plugin adjusts the grant before the transaction.
+    let adjust = entitlements::adjust_for(pool, products, user_id, &new, now).await?;
     let mut tx = db::begin_immediate(pool).await?;
     let used: Option<String> =
         sqlx::query_scalar("SELECT plan FROM trials_used WHERE user_id = ? AND product = ?")
@@ -92,8 +115,8 @@ pub async fn start(
         &mut tx,
         user_id,
         &NewGrant {
-            client_ip,
-            ..NewGrant::of(config, plan, Source::Trial, actor)
+            adjust: adjust.as_ref(),
+            ..new
         },
         now,
     )

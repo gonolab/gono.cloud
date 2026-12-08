@@ -37,6 +37,7 @@ use crate::{
     db::{self, Flag, Pool, Text, Tx},
     entitlements,
     error::{Error, Result},
+    events,
     products::{Class, Products},
     wechat::{self, Message},
 };
@@ -492,6 +493,24 @@ pub(crate) async fn register(
             entitlements::release_in(tx, existing.id).await?;
         }
         let device = get_in(tx, existing.id).await?;
+        if moved {
+            events::queue_in(
+                tx,
+                user_id,
+                &existing.product,
+                &events::Event::DeviceRemoved { device: device.id },
+                now,
+            )
+            .await?;
+            events::queue_in(
+                tx,
+                user_id,
+                &device.product,
+                &events::Event::DeviceRegistered { device: device.id },
+                now,
+            )
+            .await?;
+        }
         if moved && products.is_remote(&device.product) {
             append_event(
                 tx,
@@ -549,6 +568,14 @@ pub(crate) async fn register(
     .await?;
     let device = get_in(tx, id).await?;
     entered_directory(tx, products, &device, now).await?;
+    events::queue_in(
+        tx,
+        user_id,
+        &device.product,
+        &events::Event::DeviceRegistered { device: id },
+        now,
+    )
+    .await?;
     audit::record_in(
         tx,
         &Record::new(user_id, "device.registered", Actor::User)
@@ -642,6 +669,14 @@ async fn come_back(
     .await?;
     let device = get_in(tx, id).await?;
     entered_directory(tx, products, &device, now).await?;
+    events::queue_in(
+        tx,
+        user_id,
+        &device.product,
+        &events::Event::DeviceRegistered { device: id },
+        now,
+    )
+    .await?;
     audit::record_in(
         tx,
         &Record::new(user_id, "device.reregistered", Actor::User)
@@ -952,6 +987,17 @@ pub async fn revoke(
                 .await?;
         }
         entitlements::release_in(&mut tx, id).await?;
+        // A device that had signed out left its product's plugin already.
+        if app_password_id.is_some() {
+            events::queue_in(
+                &mut tx,
+                user_id,
+                &product,
+                &events::Event::DeviceRemoved { device: id },
+                now,
+            )
+            .await?;
+        }
         // Kept after the account is deleted, which removes the entry (protocol 9.1).
         sqlx::query(tx.backend().pick(
             "INSERT OR IGNORE INTO revoked_keys (endpoint_id, revoked_at) VALUES (?, ?)",
@@ -1042,6 +1088,14 @@ pub async fn leave(pool: &Pool, id: i64, actor: Actor, now: i64) -> Result<Optio
         .await?;
     // Signing out frees the device's seat at once.
     entitlements::release_in(&mut tx, id).await?;
+    events::queue_in(
+        &mut tx,
+        device.user_id,
+        &device.product,
+        &events::Event::DeviceRemoved { device: id },
+        now,
+    )
+    .await?;
     audit::record_in(
         &mut tx,
         &Record::new(device.user_id, "device.removed", actor).device(device.endpoint_id),

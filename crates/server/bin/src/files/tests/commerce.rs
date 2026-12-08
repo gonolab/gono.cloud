@@ -197,6 +197,7 @@ async fn an_account_with_basic_time_sees_its_upgrades() {
     // A month of basic granted, not paid for: it gives no credit.
     entitlements::grant(
         &f.state.db,
+        &f.state.products,
         alice,
         &NewGrant::of(
             f.state.products.find("example-app").unwrap(),

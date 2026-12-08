@@ -51,6 +51,7 @@
 mod codes;
 mod entitlements;
 mod pages;
+mod plugins;
 mod s3;
 mod sales;
 
@@ -204,6 +205,8 @@ impl Admin {
             on_codes: false,
             sales_tab: session.sales_tab,
             on_sales: false,
+            plugins_tab: session.plugins_tab,
+            on_plugins: false,
             csrf: session.csrf.clone(),
             version: env!("CARGO_PKG_VERSION"),
             nextcloud: status::version_string(),
@@ -284,6 +287,15 @@ pub fn routes(prefix: &str) -> Router<AppState> {
             &format!("{p}/coupons/{{batch}}/enable"),
             post(sales::enable_coupons),
         )
+        .route(&format!("{p}/plugins"), get(plugins::page))
+        .route(
+            &format!("{p}/plugins/events/{{id}}/retry"),
+            post(plugins::retry),
+        )
+        .route(
+            &format!("{p}/plugins/events/{{id}}/discard"),
+            post(plugins::discard),
+        )
         .route(&format!("{p}/new-user"), get(new_user_page))
         .route(&format!("{p}/users/{{name}}"), get(user_page))
         .route(&format!("{p}/users/{{name}}/enable"), post(enable))
@@ -362,6 +374,8 @@ struct Session {
     codes_tab: bool,
     /// Show "Sales" in the navigation ([`sales::offered`]).
     sales_tab: bool,
+    /// Show "Plugins" in the navigation: plugins are loaded.
+    plugins_tab: bool,
 }
 
 /// The response a guard sends instead of the page (boxed: a `Response` is large).
@@ -409,6 +423,7 @@ async fn session(state: &AppState, admin: &Admin, headers: &HeaderMap) -> Result
         chrome,
         codes_tab: crate::files::account::products::offered(state),
         sales_tab: sales::offered(state),
+        plugins_tab: !state.plugins.current().inspections.is_empty(),
     })
 }
 

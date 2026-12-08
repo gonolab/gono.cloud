@@ -343,6 +343,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
     // A month granted 27 days ago ends 1 to 4 days from now.
     let (entitlement, _) = entitlements::grant(
         &f.state.db,
+        &f.state.products,
         alice,
         &NewGrant::of(
             f.state.products.find("example-app").unwrap(),

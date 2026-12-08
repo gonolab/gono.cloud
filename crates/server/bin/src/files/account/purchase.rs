@@ -42,6 +42,7 @@ use gono_server_core::{
     audit::Actor,
     coupons, db,
     entitlements::{self, Entitlement},
+    hooks::Client,
     products::{Length, Product},
     quotes::{self, Ask, Basis, Kind, Quote},
     sales::{self, Sale},
@@ -533,12 +534,22 @@ pub async fn start_trial(
         &product,
         &form.plan,
         Actor::User,
+        Client::of_browser(
+            headers
+                .get(header::USER_AGENT)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or(""),
+        ),
         Some(client),
         db::unix_now(),
     )
     .await
     {
         Ok(Ok(_)) => Tab::Products.done("trial-started"),
+        // The plugin's own words: shown at once, never carried in the address.
+        Ok(Err(trials::Refusal::Plugin(refusal))) => {
+            super::show_error(&state, &visitor, Tab::Products, refusal.message).await
+        }
         Ok(Err(trials::Refusal::Used)) => web::see_other(
             &format!("/account/purchase/{product}?failed=trial-used"),
             &[],

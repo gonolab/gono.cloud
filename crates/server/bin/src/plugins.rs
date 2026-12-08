@@ -1,46 +1,134 @@
-//! The server's plugins (`[payments.*]`): loaded before the server listens, and loaded again
-//! when `gono-cloud plugin reload` asks (it counts up a setting that this module polls) or on
-//! SIGHUP. A reload re-reads the `[payments.*]` tables of the configuration file and replaces
-//! every plugin at once, or none: when one of them does not load, the old ones stay.
+//! The server's plugins (`[payments.*]` and the `plugin` of `[products.*]`): loaded before the
+//! server listens, and loaded again when `gono-cloud plugin reload` asks (it counts up a
+//! setting that this module polls) or on SIGHUP. A reload re-reads the configuration file's
+//! plugins (the products' catalogue stays as the server started with it) and replaces every
+//! plugin at once, or none: when one of them does not load, the old ones stay.
 //!
-//! Nothing calls the plugins yet; the engine's payment routes and product hooks will, through
-//! `AppState::plugins`.
+//! The engine calls the product plugins through the hooks installed in the products' registry
+//! ([`gono_server_plugins::engine::PluginHooks`]), which read the same [`Plugins`]; each load
+//! also writes which products take events (`events::set_listeners`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::bail;
-use gono_server_core::{Config, db::Pool, plugin_store};
-use gono_server_plugins::{Host, Plugins, Set, services::Services};
+use gono_server_core::{
+    Config,
+    db::{self, Pool},
+    events, plugin_store,
+    products::Products,
+};
+use gono_server_plugins::{
+    Host, Plugins, Set,
+    engine::{EngineAccounts, EngineCommerce, PluginHooks},
+    services::Services,
+};
 
 /// How often `serve` looks whether `plugin reload` asked for a reload.
 const POLL: Duration = Duration::from_secs(5);
 
-/// The plugin host of the server: the store in the database, HTTPS to the internet.
-pub(crate) fn host(pool: &Pool) -> anyhow::Result<Host> {
+/// The plugin host of the server: the store in the database, HTTPS to the internet, and the
+/// engine's `accounts` and `commerce` over `products`.
+pub(crate) fn host(pool: &Pool, products: &Arc<Products>) -> anyhow::Result<Host> {
     let internet = gono_server_plugins::internet().map_err(anyhow::Error::msg)?;
-    Ok(Host::new(Services::server(pool.clone(), internet))?)
+    Ok(Host::new(Services {
+        accounts: Arc::new(EngineAccounts { pool: pool.clone() }),
+        commerce: Arc::new(EngineCommerce {
+            pool: pool.clone(),
+            products: Arc::clone(products),
+        }),
+        ..Services::server(pool.clone(), internet)
+    })?)
 }
 
-/// Loads every plugin of `config`, or fails naming each one that did not load.
+/// Whether `config` names any plugin.
+pub(crate) fn any(config: &Config) -> bool {
+    !config.payments.is_empty() || config.products.iter().any(|p| p.plugin.is_some())
+}
+
+/// Loads every plugin of `config`, payments and products, or fails naming each one that did
+/// not load.
 pub(crate) async fn load(host: &Host, config: &Config) -> anyhow::Result<Set> {
-    for payment in config.payments.values() {
-        for path in payment.keys.values() {
-            warn_if_readable_by_others(path);
-        }
+    let keys = config
+        .payments
+        .values()
+        .flat_map(|payment| payment.keys.values())
+        .chain(
+            config
+                .products
+                .iter()
+                .flat_map(|product| product.keys.values()),
+        );
+    for path in keys {
+        warn_if_readable_by_others(path);
     }
     let base_url = config.server.base_url.as_str().trim_end_matches('/');
-    match gono_server_plugins::load_payments(host, &config.payments, base_url).await {
-        Ok(set) => Ok(set),
+    let mut list: Vec<String> = Vec::new();
+    let mut set = match gono_server_plugins::load_payments(host, &config.payments, base_url).await {
+        Ok(set) => set,
         Err(errors) => {
+            list.extend(
+                errors
+                    .iter()
+                    .map(|(id, error)| format!("[payments.{id}]: {error}")),
+            );
+            Set::default()
+        }
+    };
+    if let Err(errors) =
+        gono_server_plugins::load_products(host, &config.products, base_url, &mut set).await
+    {
+        list.extend(
+            errors
+                .iter()
+                .map(|(slug, error)| format!("[products.{slug}]: {error}")),
+        );
+    }
+    if !list.is_empty() {
+        bail!("plugins did not load:\n  {}", list.join("\n  "))
+    }
+    Ok(set)
+}
+
+/// The products of `config` with the hooks of their plugins, for a command that changes
+/// entitlements outside the server: the product plugins load as the server's do.
+pub(crate) async fn products_with_hooks(
+    config: &Config,
+    pool: &Pool,
+) -> anyhow::Result<Arc<Products>> {
+    let plugins = Arc::new(Plugins::default());
+    let mut products = config.products.clone();
+    products.set_hooks(Arc::new(PluginHooks(Arc::clone(&plugins))));
+    let products = Arc::new(products);
+    if products.iter().any(|product| product.plugin.is_some()) {
+        let host = host(pool, &products)?;
+        let base_url = config.server.base_url.as_str().trim_end_matches('/');
+        let mut set = Set::default();
+        if let Err(errors) =
+            gono_server_plugins::load_products(&host, &products, base_url, &mut set).await
+        {
             let list: Vec<String> = errors
                 .iter()
-                .map(|(id, error)| format!("[payments.{id}]: {error}"))
+                .map(|(slug, error)| format!("[products.{slug}]: {error}"))
                 .collect();
             bail!("plugins did not load:\n  {}", list.join("\n  "))
         }
+        plugins.replace(set);
     }
+    Ok(products)
+}
+
+/// Writes which products' plugins take events, so that changes queue events for those only.
+async fn listen(pool: &Pool, set: &Set) -> anyhow::Result<()> {
+    let listeners: Vec<String> = set
+        .products
+        .iter()
+        .filter(|(_, plugin)| plugin.hooks().on_event)
+        .map(|(slug, _)| slug.clone())
+        .collect();
+    events::set_listeners(pool, &listeners, db::unix_now()).await?;
+    Ok(())
 }
 
 fn describe(set: &Set) {
@@ -55,39 +143,41 @@ fn describe(set: &Set) {
     }
 }
 
-/// Loads the plugins of `config` and keeps them current. Fails when one does not load: a
-/// server must not run without a payment channel its configuration names.
+/// Loads the plugins of `config` into `plugins` and keeps them current. Fails when one does
+/// not load: a server must not run without a payment channel or a product plugin its
+/// configuration names.
 pub(crate) async fn start(
     config: &Config,
     config_path: PathBuf,
     pool: &Pool,
-) -> anyhow::Result<(Arc<Plugins>, tokio::task::JoinHandle<()>)> {
-    let host = if config.payments.is_empty() {
-        None
-    } else {
-        let host = host(pool)?;
+    plugins: &Arc<Plugins>,
+    products: &Arc<Products>,
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    let host = if any(config) {
+        let host = host(pool, products)?;
         let set = load(&host, config).await?;
         describe(&set);
-        Some((host, set))
+        listen(pool, &set).await?;
+        plugins.replace(set);
+        Some(host)
+    } else {
+        listen(pool, &Set::default()).await?;
+        None
     };
-    let (host, set) = match host {
-        Some((host, set)) => (Some(host), set),
-        None => (None, Set::default()),
-    };
-    let plugins = Arc::new(Plugins::new(set));
-    let task = tokio::spawn(keep_current(
+    Ok(tokio::spawn(keep_current(
         host,
-        Arc::clone(&plugins),
+        Arc::clone(plugins),
+        Arc::clone(products),
         config_path,
         pool.clone(),
-    ));
-    Ok((plugins, task))
+    )))
 }
 
 /// Reloads the plugins whenever a reload is asked for.
 async fn keep_current(
     mut host: Option<Host>,
     plugins: Arc<Plugins>,
+    products: Arc<Products>,
     config_path: PathBuf,
     pool: Pool,
 ) {
@@ -129,9 +219,13 @@ async fn keep_current(
             () = signalled => "SIGHUP",
         };
         tracing::info!("reloading plugins ({why})");
-        match reload(&mut host, &config_path, &pool).await {
+        match reload(&mut host, &config_path, &pool, &products).await {
             Ok(set) => {
                 describe(&set);
+                if let Err(err) = listen(&pool, &set).await {
+                    tracing::error!("{err:#}; the plugins stay as they were");
+                    continue;
+                }
                 plugins.replace(set);
                 tracing::info!("plugins reloaded");
             }
@@ -140,16 +234,42 @@ async fn keep_current(
     }
 }
 
-async fn reload(host: &mut Option<Host>, config_path: &Path, pool: &Pool) -> anyhow::Result<Set> {
+async fn reload(
+    host: &mut Option<Host>,
+    config_path: &Path,
+    pool: &Pool,
+    products: &Arc<Products>,
+) -> anyhow::Result<Set> {
     let config = Config::load(config_path)?;
-    if config.payments.is_empty() {
+    if !any(&config) {
         return Ok(Set::default());
     }
     if host.is_none() {
-        *host = Some(self::host(pool)?);
+        *host = Some(self::host(pool, products)?);
     }
     let host = host.as_ref().expect("the host was just set");
     load(host, &config).await
+}
+
+/// The hooks a product plugin exports, for people: `may-buy, handle`, or `(none)`.
+pub(crate) fn exports(hooks: gono_server_plugins::Hooks) -> String {
+    let names: Vec<&str> = [
+        (hooks.may_buy, "may-buy"),
+        (hooks.adjust_grant, "adjust-grant"),
+        (hooks.licence_claims, "licence-claims"),
+        (hooks.redeem, "redeem"),
+        (hooks.redeem_foreign, "redeem-foreign"),
+        (hooks.on_event, "on-event"),
+        (hooks.handle, "handle"),
+    ]
+    .into_iter()
+    .filter_map(|(exported, name)| exported.then_some(name))
+    .collect();
+    if names.is_empty() {
+        "(none)".to_owned()
+    } else {
+        names.join(", ")
+    }
 }
 
 /// Warns about a key file that every user of the host may read.

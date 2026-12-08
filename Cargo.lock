@@ -1785,6 +1785,7 @@ version = "3.3.0"
 dependencies = [
  "anyhow",
  "askama",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "clap",
@@ -1856,6 +1857,7 @@ name = "gono-server-core"
 version = "3.3.0"
 dependencies = [
  "argon2",
+ "async-trait",
  "gono-protocol",
  "gono-server-core",
  "ipnet",

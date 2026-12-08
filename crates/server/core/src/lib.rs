@@ -27,6 +27,8 @@
 //! - [`plugin_config`]: what the configuration says about a plugin: its component, hash, hosts,
 //!   keys and settings.
 //! - [`plugin_store`]: the key-value store of plugins.
+//! - [`hooks`]: what product plugins decide in the commerce engine; [`events`]: the outbox of
+//!   their events; [`leases`]: the leases of periodic jobs, so several instances can run them.
 //! - [`two_factor`]: two-step verification of accounts.
 //! - [`locks`]: persistent WebDAV locks.
 //! - [`uploads`]: chunked upload sessions.
@@ -59,7 +61,10 @@ pub mod direct_downloads;
 pub mod email;
 pub mod entitlements;
 pub mod error;
+pub mod events;
+pub mod hooks;
 pub mod identities;
+pub mod leases;
 pub mod licence;
 pub mod locks;
 pub mod login_flows;

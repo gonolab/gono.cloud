@@ -44,6 +44,8 @@ pub mod errors {
     pub const NOT_FOUND: &str = "not_found";
     /// No such activation code, or its batch is disabled (`404`).
     pub const CODE_INVALID: &str = "code_invalid";
+    /// The product's plugin refused the code; `reason` and `message` say why.
+    pub const CODE_REFUSED: &str = "code_refused";
     /// The activation code was redeemed before (`409`, [`super::CodeUsed`]).
     pub const CODE_USED: &str = "code_used";
     /// Too many failed attempts from the account or its address (`429`, with `Retry-After`).

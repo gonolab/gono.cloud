@@ -10,7 +10,11 @@
 //!   write transaction: a grant of its plan; for an upgrade, the grant of the new tier and the
 //!   cut of the lower tier's time, its credit worked out again for the moment of payment; more
 //!   add-on seats; a batch of codes owned by the buyer. An order at an offer price keeps that
-//!   price for the account ([`crate::sales`]); its coupon's use is taken.
+//!   price for the account ([`crate::sales`]); its coupon's use is taken. The product's plugin
+//!   adjusts the grant first (`adjust-grant`, [`crate::hooks`]), outside the transaction, and
+//!   `order.paid` is queued for it in the transaction ([`crate::events`]).
+//! - **Checkout** asks the product's plugin whether the account may buy (`may-buy`,
+//!   [`create_checked`]) before it places the order.
 //! - **Retention.** Transaction records are kept for the books, so an order does not go with
 //!   its account: deleting the account anonymizes its orders, refunds and coupon uses
 //!   ([`anonymize_in`]: a random negative number replaces the account), and [`purge`], which the
@@ -29,6 +33,8 @@ use crate::{
     db::{self, Pool, Tx},
     entitlements::{self, Entitlement, NewGrant, Source},
     error::{Error, Result},
+    events::{self, Event},
+    hooks::{self, Adjust, Client},
     products::Products,
     quotes::{self, Ask, Quote, Refusal},
     sales,
@@ -255,6 +261,55 @@ pub async fn create(
     Ok(Ok(order))
 }
 
+/// Why [`create_checked`] placed no order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The quote refused: see [`Refusal`].
+    Quote(Refusal),
+    /// The product's plugin refused (`may-buy`), with its reason for the buyer.
+    Plugin(hooks::Refusal),
+}
+
+/// Places a pending order of `new` as [`create`] does, after asking the product's plugin
+/// whether the account may buy it at its quote now (`may-buy`, when the plugin exports it) from
+/// `client`. Checkout uses this.
+pub async fn create_checked(
+    pool: &Pool,
+    products: &Products,
+    new: &NewOrder<'_>,
+    client: Client,
+    now: i64,
+) -> Result<std::result::Result<Order, Refused>> {
+    if products.hooks().exports(new.product).may_buy {
+        let ask = Ask {
+            product: new.product,
+            kind: new.kind,
+            plan: new.plan,
+            quantity: new.quantity,
+            currency: new.currency,
+            coupon: new.coupon,
+        };
+        let quote = match quotes::quote(pool, products, Some(new.user_id), &ask, now).await? {
+            Ok(quote) => quote,
+            Err(refusal) => return Ok(Err(Refused::Quote(refusal))),
+        };
+        let purchase = hooks::Purchase {
+            user_id: new.user_id,
+            plan: quote.plan.clone(),
+            channel: new.channel.to_owned(),
+            amount: quote.amount,
+            currency: quote.currency.clone(),
+            client,
+        };
+        if let Err(refusal) = hooks::may_buy(products, new.product, &purchase).await? {
+            return Ok(Err(Refused::Plugin(refusal)));
+        }
+    }
+    Ok(create(pool, products, new, now)
+        .await?
+        .map_err(Refused::Quote))
+}
+
 /// Inserts a pending order of `quote` for `user_id` inside `tx`, holding its coupon's use.
 async fn insert_in(
     tx: &mut Tx,
@@ -398,6 +453,7 @@ pub async fn fulfil(
             "the channel's transaction id must be 1 to 128 bytes",
         ));
     }
+    let adjust = adjust_for(pool, products, id, now).await?;
     let mut tx = db::begin_immediate(pool).await?;
     let Some(mut order) = get_in(&mut tx, id).await? else {
         return Ok(Fulfilment::NotFound);
@@ -439,11 +495,17 @@ pub async fn fulfil(
     }
     let order_id = order.id;
     let source_ref = order_id.to_string();
+    // The plugin adjusted the grant of the order's plan, if it is still that plan.
+    let adjust = adjust
+        .as_ref()
+        .filter(|(plan, _)| *plan == order.plan)
+        .map(|(_, adjust)| adjust);
     let grant = |plan, secs| NewGrant {
         source_ref: &source_ref,
         order_id: Some(order_id),
         secs,
         client_ip,
+        adjust,
         ..NewGrant::of(product, plan, Source::Order, Actor::Server)
     };
     let entitlement = match (order.kind, plan) {
@@ -471,7 +533,10 @@ pub async fn fulfil(
             let list = sale
                 .price(&plan.id, &order.currency)
                 .unwrap_or(order.list_amount);
-            let plan_secs = plan.length().end(now) - now;
+            let plan_secs = match adjust {
+                Some(adjust) => adjust.end(now) - now,
+                None => plan.length().end(now) - now,
+            };
             let secs =
                 quotes::upgrade_secs(plan_secs, list, order.price, order.amount, upgrade.credit)
                     + upgrade.converted;
@@ -523,12 +588,57 @@ pub async fn fulfil(
         }
     };
     let locked = order.offer && sales::lock_in(&mut tx, &order, now).await?;
+    events::queue_in(
+        &mut tx,
+        order.user_id,
+        &order.product,
+        &Event::OrderPaid {
+            order: order.id,
+            number: events::order_number(order.id),
+            plan: order.plan.clone(),
+            amount: order.amount,
+            currency: order.currency.clone(),
+            channel: order.channel.clone(),
+        },
+        now,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Fulfilment::Paid {
         order,
         entitlement: entitlement.map(Box::new),
         locked,
     })
+}
+
+/// What the plugin of pending order `id`'s product makes of the grant the order would give
+/// (`adjust-grant`), with the plan it is for: for orders of a plan or an upgrade whose plugin
+/// exports the hook. Asked before the order is fulfilled, outside its transaction.
+async fn adjust_for(
+    pool: &Pool,
+    products: &Products,
+    id: i64,
+    now: i64,
+) -> Result<Option<(String, Adjust)>> {
+    let Some(order) = get(pool, id).await? else {
+        return Ok(None);
+    };
+    if order.status != Status::Pending || !matches!(order.kind, Kind::Plan | Kind::Upgrade) {
+        return Ok(None);
+    }
+    let Some((product, plan)) = products.plan(&order.product, &order.plan) else {
+        return Ok(None);
+    };
+    let new = NewGrant {
+        source_ref: &order.id.to_string(),
+        order_id: Some(order.id),
+        ..NewGrant::of(product, plan, Source::Order, Actor::Server)
+    };
+    Ok(
+        entitlements::adjust_for(pool, products, order.user_id, &new, now)
+            .await?
+            .map(|adjust| (order.plan.clone(), adjust)),
+    )
 }
 
 /// Adds the seats of paid order `order` to its account's entitlement inside `tx`: as many

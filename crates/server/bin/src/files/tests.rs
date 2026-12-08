@@ -1444,6 +1444,7 @@ async fn the_products_tab_shows_the_subscription_and_removes_devices() {
     let now = db::unix_now();
     entitlements::grant(
         &f.state.db,
+        &f.state.products,
         alice,
         &NewGrant::of(
             f.state.products.find("example-app").unwrap(),

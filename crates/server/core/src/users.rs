@@ -16,6 +16,7 @@ use crate::{
     audit::{self, Actor, Record},
     db::{self, Flag, Pool, Text},
     error::{Error, Result},
+    events::{self, Event},
     services::{Service, Services},
     types::Username,
     wechat,
@@ -430,6 +431,7 @@ pub async fn delete(
         .execute(&mut *tx)
         .await?;
     crate::orders::anonymize_in(&mut tx, user.id).await?;
+    events::queue_all_in(&mut tx, user.id, &Event::AccountDeleted, db::unix_now()).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(user.id)
         .execute(&mut *tx)
@@ -548,6 +550,15 @@ pub async fn set_enabled(pool: &Pool, username: &Username, enabled: bool) -> Res
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Whether the account `user_id` has an email address.
+pub async fn has_email(pool: &Pool, user_id: i64) -> Result<bool> {
+    let email: Option<Option<Text>> = sqlx::query_scalar("SELECT email FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(matches!(email, Some(Some(_))))
 }
 
 /// The account with id `user_id`, if it exists.
@@ -1101,6 +1112,7 @@ pub async fn request_deletion(
         now,
     )
     .await?;
+    events::queue_all_in(&mut tx, user_id, &Event::AccountDeleting, now).await?;
     tx.commit().await?;
     Ok(Some(until))
 }

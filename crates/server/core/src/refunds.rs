@@ -288,6 +288,20 @@ pub async fn refund(
             now,
         )
         .await?;
+        crate::events::queue_in(
+            &mut tx,
+            order.user_id,
+            &order.product,
+            &crate::events::Event::OrderRefunded {
+                order: order.id,
+                number: crate::events::order_number(order.id),
+                amount: refund.amount,
+                currency: refund.currency.clone(),
+                full: new.effect == Effect::Full || refunded + new.amount >= order.amount,
+            },
+            now,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Ok(refund))

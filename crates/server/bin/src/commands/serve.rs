@@ -29,7 +29,7 @@ use crate::{
     app::{self, AppState},
     auth::Authenticator,
     files::Files,
-    janitor::{Janitor, Reminders},
+    janitor::{EventDelivery, Janitor, Reminders},
     logging::{self, Destination},
     mail::{Mailer, SmtpMailer},
     oauth::OAuth,
@@ -96,10 +96,19 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
             None
         }
     };
-    // The plugins of [payments.*], before anything listens: one that does not load stops the
-    // start. `plugin reload` and SIGHUP load them again.
-    let (plugins, plugins_task) =
-        crate::plugins::start(&config, config_path.clone(), &pool).await?;
+    // The plugins of [payments.*] and [products.*], before anything listens: one that does not
+    // load stops the start. `plugin reload` and SIGHUP load them again. The engine calls the
+    // product plugins through hooks in the products' registry, which read the same plugins.
+    let plugins = Arc::new(gono_server_plugins::Plugins::default());
+    let products = {
+        let mut products = config.products.clone();
+        products.set_hooks(Arc::new(gono_server_plugins::engine::PluginHooks(
+            Arc::clone(&plugins),
+        )));
+        Arc::new(products)
+    };
+    let plugins_task =
+        crate::plugins::start(&config, config_path.clone(), &pool, &plugins, &products).await?;
     let purged = LockStore::new(pool.clone())
         .purge_expired(db::unix_now())
         .await?;
@@ -180,7 +189,6 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         "listening"
     );
 
-    let products = Arc::new(config.products.clone());
     // The account service (device registration and signing out) needs an HTTPS origin, since
     // devices send their credentials to it. With the relay it also serves remote connectivity:
     // the device directory admits devices to the relay, and the control channel.
@@ -368,6 +376,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
             }),
     }
     .spawn();
+    let delivery = EventDelivery {
+        db: pool.clone(),
+        plugins: Arc::clone(&plugins),
+    }
+    .spawn();
     let auth = Arc::new(Authenticator::new(
         pool.clone(),
         Arc::new(RateLimiter::new()),
@@ -527,6 +540,7 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         task.abort();
     }
     janitor.abort();
+    delivery.abort();
     plugins_task.abort();
     pool.close().await;
     tracing::info!("stopped");

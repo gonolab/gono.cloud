@@ -240,6 +240,11 @@ pub enum Error {
     /// sale, or terms out of range.
     #[error("invalid coupon: {0}")]
     InvalidCoupon(&'static str),
+
+    /// A product's plugin failed in a hook the operation needed (a trap, a timeout, too many
+    /// calls at once), or answered what the engine cannot take: nothing changed.
+    #[error("{0}")]
+    Plugin(String),
 }
 
 /// Errors raised while loading or validating the configuration file.

@@ -314,8 +314,11 @@ async fn entitlement(
                 plans.join(", ")
             );
         };
+        // The product's plugin adjusts the grant as it would on the server.
+        let products = crate::plugins::products_with_hooks(config, pool).await?;
         let (entitlement, grant) = entitlements::grant(
             pool,
+            &products,
             user.id,
             &NewGrant::of(known, plan, Source::Admin, Actor::Cli),
             now,

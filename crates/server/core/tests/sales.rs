@@ -417,10 +417,10 @@ async fn each_end_of_a_subscription_is_reminded_of_once() {
         )
     };
     // 2026-11-09 plus a month ends 4 days after NOW; 2026-11-15 plus a month 10 days after.
-    entitlements::grant(&pool, alice, &grant("month"), NOW - 26 * DAY)
+    entitlements::grant(&pool, &registry, alice, &grant("month"), NOW - 26 * DAY)
         .await
         .unwrap();
-    entitlements::grant(&pool, bob, &grant("month"), NOW - 20 * DAY)
+    entitlements::grant(&pool, &registry, bob, &grant("month"), NOW - 20 * DAY)
         .await
         .unwrap();
     assert!(
@@ -450,7 +450,7 @@ async fn each_end_of_a_subscription_is_reminded_of_once() {
             .is_empty()
     );
     // A grant moves the end: the old one is not recorded again, the new one is told in turn.
-    entitlements::grant(&pool, alice, &grant("month"), NOW)
+    entitlements::grant(&pool, &registry, alice, &grant("month"), NOW)
         .await
         .unwrap();
     assert!(!sales::reminded(&pool, &due[0]).await.unwrap());
