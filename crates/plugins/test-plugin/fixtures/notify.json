@@ -90,9 +90,9 @@
         "id": 1,
         "number": "A1",
         "account": 42,
-        "product": "input-show",
+        "product": "example-app",
         "plan": "month",
-        "description": "Input Show, 1 month",
+        "description": "Example App, 1 month",
         "price": {
           "amount": 2880,
           "currency": "CNY"
@@ -114,9 +114,9 @@
         "id": 1,
         "number": "A1",
         "account": 42,
-        "product": "input-show",
+        "product": "example-app",
         "plan": "month",
-        "description": "Input Show, 1 month",
+        "description": "Example App, 1 month",
         "price": {
           "amount": 2880,
           "currency": "CNY"

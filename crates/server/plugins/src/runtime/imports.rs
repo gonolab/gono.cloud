@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn messages_are_cut_at_characters() {
         assert_eq!(cut("abc", 5), "abc");
-        assert_eq!(cut("方片键鼠通", 4), "方");
+        assert_eq!(cut("示例应用", 4), "示");
         assert_eq!(cut("abcdef", 3), "abc");
     }
 }
