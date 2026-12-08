@@ -621,10 +621,13 @@ not go unnoticed.
 ### Several instances
 
 When several instances of the server run against one MySQL database, each periodic job runs
-on one of them at a time: the cleanup pass, renewal reminders, the ends of entitlements, the
-delivery of plugin events, the payment checks, the service grants (`service-grants`) and the
-charges of metered usage each take a lease in the database for their interval, and an instance
-that stops loses its leases when they run out (within about ten minutes). The admin UI's
+on one of them at a time: the cleanup pass (`cleanup`), renewal reminders (`reminders`), the
+grace periods of quotas (`quota`), the ends of entitlements (`entitlement-ends`), the delivery
+of plugin events (`events`), the payment checks (`payments`), auto-renewal charges
+(`mandates`), the service grants (`service-grants`), the charges of metered usage
+(`metering`) and the mini program's messages (`wechat-messages`) each take a lease in the
+database for their interval, and an instance that stops loses its leases when they run out
+(within about ten minutes). The admin UI's
 **Plugins** page shows which instance holds each job; an instance's name is random and new at
 each start.
 

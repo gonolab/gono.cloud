@@ -3372,14 +3372,40 @@ async fn the_server_sends_what_the_wechat_subscribed_to() {
     assert_eq!(pass(now).await, Pass::Done);
     assert!(sender.sent().is_empty());
 
-    // An administrator turns services on: the message goes to alice's WeChat.
+    // An administrator turns services on: the message goes to alice's WeChat, from the one
+    // instance that holds the queue (D33).
     accept(json!(["tplEnabled", "tplEnabled"])).await;
     accept(json!(["tplEnabled"])).await;
     set(Services::NONE
         .with(Service::Files, true)
         .with(Service::Webdav, true))
     .await;
-    assert_eq!(pass(now).await, Pass::Done);
+    assert!(
+        gono_server_core::leases::claim(
+            &f.state.db,
+            messages::LEASE_JOB,
+            "another-instance",
+            messages::LEASE_SECS,
+            now
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        messages::pass(&f.state.db, &wechat, sender.as_ref(), now).await,
+        None
+    );
+    assert!(sender.sent().is_empty());
+    assert_eq!(
+        messages::pass(
+            &f.state.db,
+            &wechat,
+            sender.as_ref(),
+            now + messages::LEASE_SECS
+        )
+        .await,
+        Some(Pass::Done)
+    );
     let sent = sender.sent();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].openid, ALICE_OPENID);

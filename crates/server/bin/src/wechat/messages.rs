@@ -8,7 +8,8 @@
 //!   (`gono_server_core::wechat::queue_in`), also when the `gono-cloud` CLI makes them; the
 //!   renewal job and the reminders queue theirs once the change is made
 //!   (`gono_server_core::wechat::queue`). [`run`] reads the queue every [`TICK`] and sends what
-//!   it finds, oldest first, then removes it.
+//!   it finds, oldest first, then removes it. With several instances on one database only the
+//!   one that holds the lease [`LEASE_JOB`] sends (D33), so no message goes out twice.
 //! - **What a message says** ([`compose`]): the values of the message (the device's name and
 //!   system, who revoked it, the services, the product, amounts, the time) in the keywords
 //!   `[wechat.templates.<message>]` names, each cut to what its keyword type takes. Times are
@@ -56,6 +57,16 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Messages read from the queue at once.
 const BATCH: i64 = 20;
+
+/// The job lease of the queue (D33): one instance sends it at a time ([`pass`]).
+pub const LEASE_JOB: &str = "wechat-messages";
+
+/// How long an instance holds the queue, claimed again every [`TICK`].
+pub const LEASE_SECS: i64 = 120;
+
+/// How long a pass starts new sends: well within [`LEASE_SECS`], so that the last one ends
+/// before the lease could pass to another instance (each send gives up within 30 seconds).
+const PASS_BUDGET: Duration = Duration::from_secs(60);
 
 /// An access token is fetched again this long before WeChat says it ends.
 const TOKEN_MARGIN: Duration = Duration::from_secs(5 * 60);
@@ -694,7 +705,11 @@ pub async fn send_queued(pool: &Pool, wechat: &WeChat, api: &dyn MessageApi, now
             return Pass::Failed;
         }
     };
+    let started = Instant::now();
     for queued in &queued {
+        if started.elapsed() > PASS_BUDGET {
+            break;
+        }
         let message = queued.message.as_str();
         let identity = queued.identity_id;
         let outgoing = match unsendable(wechat, queued, now) {
@@ -746,13 +761,22 @@ pub async fn send_queued(pool: &Pool, wechat: &WeChat, api: &dyn MessageApi, now
     Pass::Done
 }
 
+/// One pass of [`run`] at `now`: [`send_queued`] if this instance holds the lease of the queue
+/// ([`LEASE_JOB`]), claimed or kept for [`LEASE_SECS`]; `None` when another instance holds it.
+pub async fn pass(pool: &Pool, wechat: &WeChat, api: &dyn MessageApi, now: i64) -> Option<Pass> {
+    if !crate::janitor::holds(pool, LEASE_JOB, LEASE_SECS, now).await {
+        return None;
+    }
+    Some(send_queued(pool, wechat, api, now).await)
+}
+
 /// Sends the queue of `wechat`'s messages with `api` until the process ends: every [`TICK`],
-/// after a failure every [`RETRY_AFTER`].
+/// after a failure every [`RETRY_AFTER`], while this instance holds the queue's lease.
 pub async fn run(pool: Pool, wechat: Arc<WeChat>, api: Arc<dyn MessageApi>) {
     loop {
-        let wait = match send_queued(&pool, &wechat, api.as_ref(), db::unix_now()).await {
-            Pass::Done => TICK,
-            Pass::Failed => RETRY_AFTER,
+        let wait = match pass(&pool, &wechat, api.as_ref(), db::unix_now()).await {
+            Some(Pass::Done) | None => TICK,
+            Some(Pass::Failed) => RETRY_AFTER,
         };
         tokio::time::sleep(wait).await;
     }
