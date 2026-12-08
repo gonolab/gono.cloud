@@ -1883,6 +1883,20 @@ fn organizations_are_managed_from_the_command_line() {
         shown(&["org", "unassign", "Acme", "admin", "--product", "team"])
             .contains("Took back the seat of team from admin.")
     );
+    // The seat stays in the history of the organization and of the account.
+    let show = shown(&["org", "show", "Acme"]);
+    assert!(
+        show.lines().any(|line| line.starts_with("MEMBER")
+            && line.contains("FROM")
+            && line.contains("ENDED")),
+        "{show}"
+    );
+    assert!(
+        show.lines()
+            .any(|line| line.starts_with("admin") && line.trim_end().ends_with("taken_back")),
+        "{show}"
+    );
+    assert!(shown(&["org", "history", "bob"]).contains("bob held no seat of an organization."));
     assert!(shown(&["org", "remove", "Acme", "admin"]).contains("Removed admin from Acme."));
     assert!(refused(&["org", "remove", "Acme", "bob"]).contains("the payer cannot leave"));
     // Postpaid billing needs a metered product.
@@ -1896,4 +1910,12 @@ fn organizations_are_managed_from_the_command_line() {
     assert!(refused(&["org", "dissolve", "Acme"]).contains("--yes"));
     assert!(shown(&["org", "dissolve", "Acme", "--yes"]).contains("Dissolved Acme."));
     assert!(shown(&["org", "list"]).contains("No organizations."));
+    let history = shown(&["org", "history", "admin"]);
+    assert!(
+        history
+            .lines()
+            .any(|line| line.starts_with("1 ") && line.contains("Acme") && line.contains("team")),
+        "{history}"
+    );
+    assert!(history.contains("taken_back"), "{history}");
 }

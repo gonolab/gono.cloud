@@ -55,6 +55,19 @@
       </div>
     </div>
     {%- endfor %}
+    {%- if !history.is_empty() %}
+    <div class="panel">
+      <div class="panel-head"><div><h2>{{ chrome.t.org_history }}</h2><p class="muted small">{{ chrome.t.org_history_note }}</p></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ chrome.t.org_member }}</th><th>{{ chrome.t.device_product }}</th><th>{{ chrome.t.org_history_from }}</th><th>{{ chrome.t.org_history_until }}</th><th>{{ chrome.t.org_history_why }}</th></tr></thead>
+        <tbody>
+        {%- for (href, row) in history %}
+          <tr><td><a class="mono" href="{{ href }}">{{ row.username }}</a></td><td>{{ row.product }}</td><td>{{ row.from }}</td><td>{{ row.until }}</td><td>{{ row.why }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {%- endif %}
     {%- if !orders.is_empty() %}
     <div class="panel">
       <div class="panel-head"><div><h2>{{ chrome.t.org_orders }}</h2></div></div>

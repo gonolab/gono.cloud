@@ -753,10 +753,17 @@ pub enum OrgCommand {
     /// List the organizations with their payers and members.
     List,
 
-    /// Show an organization: its payer, holder account, members, seats, orders and bills.
+    /// Show an organization: its payer, holder account, members, seats, seat history and bills.
     Show {
         /// Its number or its name.
         org: String,
+    },
+
+    /// List the seats organizations gave an account, latest first, also those of organizations
+    /// it left or that were dissolved: from when to when, and why each ended.
+    History {
+        /// The account.
+        username: Username,
     },
 
     /// Create an organization with its payer, its first member. The payer manages it on the

@@ -3449,6 +3449,51 @@ months = 1
         .unwrap();
     assert!(!alice.payer);
 
+    // A seat assigned and taken back stays in the seat history.
+    let (product, plan) = f.state.products.plan("team", "month").unwrap();
+    gono_server_core::entitlements::grant(
+        &f.state.db,
+        &f.state.products,
+        acme.holder_id,
+        &gono_server_core::entitlements::NewGrant::of(
+            product,
+            plan,
+            gono_server_core::entitlements::Source::Admin,
+            gono_server_core::audit::Actor::Cli,
+        ),
+        gono_server_core::db::unix_now(),
+    )
+    .await
+    .unwrap();
+    let assigned = browser
+        .post(
+            &format!("{here}/seats"),
+            &[("csrf", &csrf), ("product", "team"), ("username", "alice")],
+        )
+        .await;
+    assert_eq!(assigned.location(), format!("{here}?done=assigned"));
+    let held = browser.get(&here).await;
+    for shown in ["Seat history", "Team App", "Held now"] {
+        assert!(held.body.contains(shown), "{shown}: {}", held.body);
+    }
+    let alice_id = f.alice.to_string();
+    let taken = browser
+        .post(
+            &format!("{here}/seats/remove"),
+            &[("csrf", &csrf), ("product", "team"), ("user_id", &alice_id)],
+        )
+        .await;
+    assert_eq!(taken.location(), format!("{here}?done=unassigned"));
+    let history = browser.get(&here).await;
+    for shown in [
+        "Seat history",
+        &format!("href=\"{PREFIX}/users/alice\""),
+        "Taken back",
+    ] {
+        assert!(history.body.contains(shown), "{shown}: {}", history.body);
+    }
+    assert!(!history.body.contains("Held now"), "{}", history.body);
+
     // Dissolving needs the box.
     let unconfirmed = browser
         .post(&format!("{here}/dissolve"), &[("csrf", &csrf)])
