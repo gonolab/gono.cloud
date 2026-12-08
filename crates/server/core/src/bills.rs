@@ -1,22 +1,24 @@
-//! Monthly bills of postpaid metered usage (D15, design 6.2).
+//! Monthly bills of postpaid metered usage (D15, D45, design 6.2).
 //!
-//! - **Who.** Only accounts an admin lets pay afterwards ([`crate::credits::set_postpaid`]):
-//!   their hourly charges ([`crate::metering::charge`]) go on the bill of the month of the
-//!   hours they charge (months in the metered product's sale's `utc_offset`) instead of their
-//!   credits. Usage counted after its month's bill was issued goes on the next one.
+//! - **Who.** Only billing accounts (an account and a product with meters) an admin lets pay
+//!   afterwards ([`crate::credits::set_postpaid`]): their hourly charges
+//!   ([`crate::metering::charge`]) go on the product's bill of the month of the hours they
+//!   charge (months in the product's sale's `utc_offset`) instead of their credits. Each product
+//!   has its own bills, cap and due dates. Usage counted after its month's bill was issued goes
+//!   on the next one.
 //! - **The cap.** With a cap, a bill never comes to more: usage beyond it is forgiven, not
 //!   billed, and the account's metered services are at their free tier until the month ends
 //!   or an admin raises the cap.
 //! - **Life.** `open` during its month; `issued` once the month and its last charges are over
 //!   ([`issue_due`]), or `void` when it comes to nothing; due `[billing] due_days` later;
-//!   `overdue` when not paid by then ([`mark_overdue`]): the account's metered services fall to
-//!   their free tier at once, until it is paid. `paid` with an order ([`order_in`]), through any
+//!   `overdue` when not paid by then ([`mark_overdue`]): the services the product's metering
+//!   grants the account fall to their free tier at once, until it is paid. `paid` with an order ([`order_in`]), through any
 //!   payment channel, like a plan; a full refund of that order reopens it.
 //! - **Deletion.** An issued or overdue bill blocks deleting the account; the usage of the open
 //!   bill is not billed (an ending). Bills are kept like orders (D25).
 
 use serde::Serialize;
-use sqlx::AnyConnection;
+use sqlx::{AnyConnection, FromRow};
 
 use crate::{
     credits::{self, Account},
@@ -89,6 +91,8 @@ pub struct Bill {
     /// Its number for people and payment channels: `B`, the id and eight random letters.
     pub number: String,
     pub user_id: i64,
+    /// The product whose usage it bills.
+    pub product: String,
     pub currency: String,
     /// Its month: from `period_start` to `period_end`.
     pub period_start: i64,
@@ -108,65 +112,50 @@ pub struct Bill {
     pub updated_at: i64,
 }
 
-type BillRow = (
-    i64,
-    Text,
-    i64,
-    Text,
-    i64,
-    i64,
-    i64,
-    i64,
-    Text,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    i64,
-    i64,
-);
+#[derive(FromRow)]
+struct BillRow {
+    id: i64,
+    number: Text,
+    user_id: i64,
+    product: Text,
+    currency: Text,
+    period_start: i64,
+    period_end: i64,
+    amount: i64,
+    forgiven: i64,
+    state: Text,
+    issued_at: Option<i64>,
+    due_at: Option<i64>,
+    overdue_at: Option<i64>,
+    paid_at: Option<i64>,
+    order_id: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+}
 
-const BILL_COLUMNS: &str = "id, number, user_id, currency, period_start, period_end, amount, \
-                            forgiven, state, issued_at, due_at, overdue_at, paid_at, order_id, \
-                            created_at, updated_at";
+const BILL_COLUMNS: &str = "id, number, user_id, product, currency, period_start, period_end, \
+                            amount, forgiven, state, issued_at, due_at, overdue_at, paid_at, \
+                            order_id, created_at, updated_at";
 
 fn bill_of(row: BillRow) -> Option<Bill> {
-    let (
-        id,
-        number,
-        user_id,
-        currency,
-        period_start,
-        period_end,
-        amount,
-        forgiven,
-        state,
-        issued_at,
-        due_at,
-        overdue_at,
-        paid_at,
-        order_id,
-        created_at,
-        updated_at,
-    ) = row;
     Some(Bill {
-        id,
-        number: number.0,
-        user_id,
-        currency: currency.0,
-        period_start,
-        period_end,
-        amount,
-        forgiven,
-        state: State::parse(&state.0)?,
-        issued_at,
-        due_at,
-        overdue_at,
-        paid_at,
-        order_id,
-        created_at,
-        updated_at,
+        id: row.id,
+        number: row.number.0,
+        user_id: row.user_id,
+        product: row.product.0,
+        currency: row.currency.0,
+        period_start: row.period_start,
+        period_end: row.period_end,
+        amount: row.amount,
+        forgiven: row.forgiven,
+        state: State::parse(&row.state.0)?,
+        issued_at: row.issued_at,
+        due_at: row.due_at,
+        overdue_at: row.overdue_at,
+        paid_at: row.paid_at,
+        order_id: row.order_id,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
     })
 }
 
@@ -201,15 +190,33 @@ pub async fn by_number(pool: &Pool, number: &str) -> Result<Option<Bill>> {
     )
 }
 
-/// The bills of `user_id`, latest month first, at most `limit`.
-pub async fn of_user(pool: &Pool, user_id: i64, limit: i64) -> Result<Vec<Bill>> {
+/// The bills of `user_id`, of `product` or of every product, latest month first, at most
+/// `limit`.
+pub async fn of_user(
+    pool: &Pool,
+    user_id: i64,
+    product: Option<&str>,
+    limit: i64,
+) -> Result<Vec<Bill>> {
     let mut conn = pool.acquire().await?;
-    select_in(
-        &mut conn,
-        "user_id = ? ORDER BY period_start DESC LIMIT ?",
-        |query| query.bind(user_id).bind(limit),
-    )
-    .await
+    match product {
+        Some(product) => {
+            select_in(
+                &mut conn,
+                "user_id = ? AND product = ? ORDER BY period_start DESC, id DESC LIMIT ?",
+                |query| query.bind(user_id).bind(product).bind(limit),
+            )
+            .await
+        }
+        None => {
+            select_in(
+                &mut conn,
+                "user_id = ? ORDER BY period_start DESC, product LIMIT ?",
+                |query| query.bind(user_id).bind(limit),
+            )
+            .await
+        }
+    }
 }
 
 /// The bills of `user_id` to be paid: issued or overdue, oldest first.
@@ -234,11 +241,19 @@ pub async fn unbilled(pool: &Pool, user_id: i64) -> Result<Vec<Bill>> {
     .await
 }
 
-/// The open bill of `account` for `month` inside `tx`, created if it has none.
+/// The open bill of `account` (an account and a product) for `month` inside `tx`, created if
+/// it has none.
 async fn open_in(tx: &mut Tx, account: &Account, month: (i64, i64), now: i64) -> Result<Bill> {
-    let found = select_in(tx, "user_id = ? AND period_start = ?", |query| {
-        query.bind(account.user_id).bind(month.0)
-    })
+    let found = select_in(
+        tx,
+        "user_id = ? AND product = ? AND period_start = ?",
+        |query| {
+            query
+                .bind(account.user_id)
+                .bind(&account.product)
+                .bind(month.0)
+        },
+    )
     .await?
     .pop();
     if let Some(bill) = found {
@@ -247,12 +262,13 @@ async fn open_in(tx: &mut Tx, account: &Account, month: (i64, i64), now: i64) ->
     let id = db::next_id(tx, "bills").await?;
     let number = orders::new_number(NUMBER_PREFIX, id);
     sqlx::query(
-        "INSERT INTO bills (id, number, user_id, currency, period_start, period_end, \
-         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO bills (id, number, user_id, product, currency, period_start, period_end, \
+         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(&number)
     .bind(account.user_id)
+    .bind(&account.product)
     .bind(&account.currency)
     .bind(month.0)
     .bind(month.1)
@@ -264,6 +280,7 @@ async fn open_in(tx: &mut Tx, account: &Account, month: (i64, i64), now: i64) ->
         id,
         number,
         user_id: account.user_id,
+        product: account.product.clone(),
         currency: account.currency.clone(),
         period_start: month.0,
         period_end: month.1,
@@ -316,16 +333,18 @@ pub(crate) async fn add_in(
     Ok(bill.id)
 }
 
-/// Whether `account` reached its cap this month at `now`, inside `tx`.
+/// Whether `account` (an account and a product) reached its cap this month at `now`, inside
+/// `tx`.
 pub(crate) async fn capped_in(tx: &mut Tx, account: &Account, now: i64) -> Result<bool> {
     let Some(cap) = account.cap else {
         return Ok(false);
     };
     let amount: Option<i64> = sqlx::query_scalar(
-        "SELECT amount FROM bills WHERE user_id = ? AND state = 'open' AND period_start <= ? \
-         AND period_end > ? ORDER BY period_start DESC LIMIT 1",
+        "SELECT amount FROM bills WHERE user_id = ? AND product = ? AND state = 'open' \
+         AND period_start <= ? AND period_end > ? ORDER BY period_start DESC LIMIT 1",
     )
     .bind(account.user_id)
+    .bind(&account.product)
     .bind(now)
     .bind(now)
     .fetch_optional(&mut **tx)
@@ -334,7 +353,8 @@ pub(crate) async fn capped_in(tx: &mut Tx, account: &Account, now: i64) -> Resul
 }
 
 /// Issues the open bills whose month ended ([`ISSUE_AFTER_SECS`] before `now`), at most
-/// `limit`: due `due_days` later, or void when they come to nothing. Returns those issued.
+/// `limit`: due `due_days` later, or void when they come to nothing. Each is told to its
+/// product's plugin (`bill.issued`). Returns those issued.
 pub async fn issue_due(
     pool: &Pool,
     products: &Products,
@@ -350,7 +370,6 @@ pub async fn issue_due(
     )
     .await?;
     drop(conn);
-    let product = products.metered().map(|product| product.slug.clone());
     let mut issued = Vec::new();
     for mut bill in due {
         let mut tx = db::begin_immediate(pool).await?;
@@ -378,11 +397,11 @@ pub async fn issue_due(
         .await?
         .rows_affected();
         if changed == 1 {
-            if let Some(product) = &product {
+            if products.find(&bill.product).is_some() {
                 events::queue_in(
                     &mut tx,
                     bill.user_id,
-                    product,
+                    &bill.product,
                     &Event::BillIssued {
                         number: bill.number.clone(),
                         amount: bill.amount,
@@ -404,8 +423,8 @@ pub async fn issue_due(
     Ok(issued)
 }
 
-/// Marks the issued bills past their due date at `now` overdue, at most `limit`: their
-/// accounts' metered services fall to their free tier. Returns them.
+/// Marks the issued bills past their due date at `now` overdue, at most `limit`: the services
+/// their products' metering grants their accounts fall to their free tier. Returns them.
 pub async fn mark_overdue(
     pool: &Pool,
     products: &Products,
@@ -421,7 +440,6 @@ pub async fn mark_overdue(
     )
     .await?;
     drop(conn);
-    let product = products.metered().map(|product| product.slug.clone());
     let mut overdue = Vec::new();
     for mut bill in due {
         let mut tx = db::begin_immediate(pool).await?;
@@ -436,12 +454,12 @@ pub async fn mark_overdue(
         .await?
         .rows_affected();
         if changed == 1 {
-            credits::refresh_in(&mut tx, bill.user_id, now).await?;
-            if let Some(product) = &product {
+            credits::refresh_in(&mut tx, bill.user_id, &bill.product, now).await?;
+            if products.find(&bill.product).is_some() {
                 events::queue_in(
                     &mut tx,
                     bill.user_id,
-                    product,
+                    &bill.product,
                     &Event::BillOverdue {
                         number: bill.number.clone(),
                         amount: bill.amount,
@@ -555,12 +573,12 @@ pub enum Refused {
     NotFound,
     /// It is not to be paid: open, paid or void.
     NotUnpaid,
-    /// The server has no metered product to sell it under.
+    /// The bill's product is no longer in the configuration to sell it under.
     NotSold,
 }
 
 /// Places a pending order paying bill `number` of `user_id` through `channel`: the bill's
-/// amount in its currency, under the metered product. Fulfilling it ([`orders::fulfil`]) marks
+/// amount in its currency, under the bill's product. Fulfilling it ([`orders::fulfil`]) marks
 /// the bill paid.
 pub async fn order(
     pool: &Pool,
@@ -570,9 +588,6 @@ pub async fn order(
     channel: &str,
     now: i64,
 ) -> Result<std::result::Result<Order, Refused>> {
-    let Some(product) = products.metered() else {
-        return Ok(Err(Refused::NotSold));
-    };
     let mut tx = db::begin_immediate(pool).await?;
     let Some(bill) = select_in(&mut tx, "number = ? AND user_id = ?", |query| {
         query.bind(number).bind(user_id)
@@ -584,6 +599,9 @@ pub async fn order(
     if !bill.state.unpaid() {
         return Ok(Err(Refused::NotUnpaid));
     }
+    let Some(product) = products.find(&bill.product) else {
+        return Ok(Err(Refused::NotSold));
+    };
     let order = orders::insert_plain_in(
         &mut tx,
         &orders::Plain {
@@ -620,7 +638,7 @@ pub(crate) async fn paid_in(tx: &mut Tx, order: &Order, now: i64) -> Result<Opti
     .bind(bill.id)
     .execute(&mut **tx)
     .await?;
-    credits::refresh_in(tx, bill.user_id, now).await?;
+    credits::refresh_in(tx, bill.user_id, &bill.product, now).await?;
     bill.state = State::Paid;
     bill.paid_at = Some(now);
     bill.order_id = Some(order.id);
@@ -649,12 +667,12 @@ pub(crate) async fn refunded_in(tx: &mut Tx, order: &Order, now: i64) -> Result<
     .bind(bill.id)
     .execute(&mut **tx)
     .await?;
-    credits::refresh_in(tx, bill.user_id, now).await?;
+    credits::refresh_in(tx, bill.user_id, &bill.product, now).await?;
     Ok(())
 }
 
-/// Voids the open bills of `user_id` when it is deleted, inside `tx`: their usage is not
-/// billed.
+/// Voids the open bills of `user_id`, of every product, when it is deleted, inside `tx`: their
+/// usage is not billed.
 pub(crate) async fn void_open_in(tx: &mut Tx, user_id: i64, now: i64) -> Result<()> {
     sqlx::query(
         "UPDATE bills SET state = 'void', updated_at = ? WHERE user_id = ? AND state = 'open'",

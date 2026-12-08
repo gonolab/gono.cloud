@@ -315,7 +315,8 @@ pub struct Product {
     #[serde(default, deserialize_with = "keyed")]
     pub coupons: Vec<CouponConfig>,
     /// `[products.<slug>.meters.<meter>]`: the price of each meter of metered usage
-    /// ([`crate::metering`]), by meter. At most one product of a server has meters.
+    /// ([`crate::metering`]), by meter. The product meters the usage of the services it grants
+    /// (`services`); no two products with meters grant the same metered service.
     #[serde(default, deserialize_with = "keyed")]
     pub meters: Vec<MeterConfig>,
     /// Whether organizations may hold it (template T6, [`crate::organizations`]): their
@@ -385,6 +386,16 @@ impl Product {
         self.meters
             .iter()
             .find(|config| config.id == meter.as_str())
+    }
+
+    /// Whether its own `services` (beyond its tiers') name `service`: what its metered usage
+    /// grants ([`crate::metering`]). The relay brings direct connections.
+    pub fn grants_service(&self, service: Service) -> bool {
+        self.services.iter().any(|name| {
+            name.parse::<Service>().is_ok_and(|named| {
+                named == service || (named == Service::Relay && service == Service::Direct)
+            })
+        })
     }
 
     /// Its plans that top up credits, in its order.
@@ -555,9 +566,28 @@ impl Products {
         )
     }
 
-    /// The product whose meters price metered usage ([`crate::metering`]), if one has any.
-    pub fn metered(&self) -> Option<&Product> {
-        self.list.iter().find(|product| !product.meters.is_empty())
+    /// The products whose meters price metered usage ([`crate::metering`]), by slug.
+    pub fn metered(&self) -> impl Iterator<Item = &Product> {
+        self.list
+            .iter()
+            .filter(|product| !product.meters.is_empty())
+    }
+
+    /// The product with meters that meters the usage of `service`: the one whose `services`
+    /// include it ([`Products::validate`] refuses two). Direct connections are not metered.
+    pub fn metering(&self, service: Service) -> Option<&Product> {
+        if service == Service::Direct {
+            return None;
+        }
+        self.metered()
+            .find(|product| product.grants_service(service))
+    }
+
+    /// The product that meters storage (`storage_gb_days`): an account's storage is one amount,
+    /// so one product at most meters it.
+    pub fn metering_storage(&self) -> Option<&Product> {
+        self.metered()
+            .find(|product| product.meter(Meter::StorageGbDays).is_some())
     }
 
     /// The licence-only products, by slug.
@@ -606,19 +636,37 @@ impl Products {
                 reject("products", message);
             });
         }
-        let metered: Vec<&str> = self
-            .list
-            .iter()
-            .filter(|product| !product.meters.is_empty())
+        // Usage is charged once: each metered service is metered by one product, and the
+        // storage of an account, one amount over the file services, by one product.
+        for service in [Service::Files, Service::Webdav, Service::S3, Service::Relay] {
+            let granting: Vec<&str> = self
+                .metered()
+                .filter(|product| product.grants_service(service))
+                .map(|product| product.slug.as_str())
+                .collect();
+            if granting.len() > 1 {
+                reject(
+                    "products",
+                    format!(
+                        "meters: {} have meters and grant the service {service}; the usage of a \
+                         service is metered by one product, so only one of them may grant it",
+                        granting.join(", ")
+                    ),
+                );
+            }
+        }
+        let storage: Vec<&str> = self
+            .metered()
+            .filter(|product| product.meter(Meter::StorageGbDays).is_some())
             .map(|product| product.slug.as_str())
             .collect();
-        if metered.len() > 1 {
+        if storage.len() > 1 {
             reject(
                 "products",
                 format!(
-                    "meters: only one product may meter usage, which every account's usage is \
-                     priced by; {} do",
-                    metered.join(", ")
+                    "meters: {} meter storage_gb_days; an account's storage is one amount over \
+                     the file services, so only one product may meter it",
+                    storage.join(", ")
                 ),
             );
         }

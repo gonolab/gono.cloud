@@ -24,11 +24,11 @@
 //! **Effective services.** An account may use a service when its switch is on **or** it is
 //! granted: an entitlement grants the services of the tier whose period runs (template T3,
 //! [`crate::service_grants`], [`entitlement_grant!`]), its own or, through a seat, its
-//! organization's ([`seat_grant!`], [`crate::organizations`]), and metered usage grants the
-//! metered product's services while the account's credits or postpaid terms pay for them, or
-//! its postpaid organization's ([`metering_grant!`], [`billed_to!`]); an overdue bill of the
-//! account or of its organization takes the metered grant away again ([`overdue_bill!`]), never
-//! what an entitlement grants (D15).
+//! organization's ([`seat_grant!`], [`crate::organizations`]), and metered usage grants each
+//! metered product's services while the account's credits or postpaid terms of that product pay
+//! for them, or its postpaid organization's ([`metering_grant!`], [`billed_to!`]); an overdue
+//! bill of a product, the account's or its organization's, takes that product's metered grant
+//! away again ([`overdue_bill!`]), never what an entitlement or another product grants (D15).
 //! Every check reads that one SQL expression, [`effective!`] (and [`EFFECTIVE_USER_COLUMNS`],
 //! [`Service::effective_sql`]): the request paths, the relay's directory and the quota review.
 //! The admin UI and the CLI show and change the switches; they show the grants beside them.
@@ -198,83 +198,100 @@ macro_rules! seat_grant {
 }
 pub(crate) use seat_grant;
 
-/// SQL, for a query that joins `users` as `u`: the id of the account whose billing pays for the
-/// metered usage of `u`: the holder of its organization while that organization is postpaid
-/// (its members' usage goes on its bills, [`crate::organizations`]), else `u` itself.
+/// SQL, for a query that joins `users` as `u`: the id of the account whose billing account of
+/// the product `$product` (an SQL expression, such as a column) pays for the metered usage of
+/// `u`: the holder of its organization while that organization pays the product afterwards (its
+/// members' usage goes on its bills, [`crate::organizations`]), else `u` itself.
 macro_rules! billed_to {
-    () => {
-        "COALESCE((SELECT bto.holder_id FROM organization_members btm \
-         JOIN organizations bto ON bto.id = btm.org_id \
-         JOIN billing_accounts btb ON btb.user_id = bto.holder_id \
-         WHERE btm.user_id = u.id AND btb.postpaid = 1), u.id)"
+    ($product:literal) => {
+        concat!(
+            "COALESCE((SELECT bto.holder_id FROM organization_members btm \
+             JOIN organizations bto ON bto.id = btm.org_id \
+             JOIN billing_accounts btb ON btb.user_id = bto.holder_id \
+             WHERE btb.product = ",
+            $product,
+            " AND btm.user_id = u.id AND btb.postpaid = 1), u.id)"
+        )
     };
 }
 pub(crate) use billed_to;
 
-/// SQL, for a query that joins `users` as `u`: whether metered usage pays for account `u` now
-/// ([`crate::credits`]): the billing account that pays for it ([`billed_to!`], its own or its
-/// postpaid organization's) is not limited (its credits ran out, its cap is reached or a bill is
-/// overdue) and is postpaid or holds credits.
+/// SQL, for a query that joins `users` as `u`: whether metered usage of the product `$product`
+/// (an SQL expression) pays for account `u` now ([`crate::credits`]): the billing account of the
+/// product that pays for it ([`billed_to!`], its own or its postpaid organization's) is not
+/// limited (its credits ran out, its cap is reached or a bill is overdue) and is postpaid or
+/// holds credits.
 macro_rules! metering_funded {
-    () => {
+    ($product:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM billing_accounts mf WHERE mf.user_id = ",
-            crate::services::billed_to!(),
+            "EXISTS (SELECT 1 FROM billing_accounts mf WHERE mf.product = ",
+            $product,
+            " AND mf.user_id = ",
+            crate::services::billed_to!($product),
             " AND mf.limited_since IS NULL AND (mf.postpaid = 1 OR mf.balance > 0))"
         )
     };
 }
 pub(crate) use metering_funded;
 
+/// SQL, for a query that joins `users` as `u`: whether account `u`, or the organization it
+/// belongs to, has an overdue bill of the product `$product` (an SQL expression) (D15), which
+/// takes what that product's metered usage grants down to its free tier. What an entitlement
+/// grants, another product's metered grant and an admin's switch stay (design 6.2: files
+/// already stored and licences are untouched).
+macro_rules! overdue_bill {
+    ($product:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM billing_accounts ob WHERE ob.product = ",
+            $product,
+            " AND ob.limited_reason = 'overdue' \
+             AND (ob.user_id = u.id OR ob.user_id IN (SELECT obo.holder_id \
+             FROM organization_members obm JOIN organizations obo ON obo.id = obm.org_id \
+             WHERE obm.user_id = u.id)))"
+        )
+    };
+}
+pub(crate) use overdue_bill;
+
 /// SQL, for a query that joins `users` as `u`: whether metered usage grants account `u` the
 /// service `$service` (`"files"`, `"webdav"`, `"s3"`, `"direct"` or `"relay"`) now: the
-/// services of the metered product (`[products.<slug>] services`, kept in `metered_services` by
-/// [`crate::metering::keep_services`]) while [`metering_funded!`]. Direct connections, with the
-/// relay at the limited rate, are its free tier: unmetered, they stay with every account that
-/// has a billing account.
+/// services of a product with meters (`[products.<slug>] services`, kept in `metered_services`
+/// by [`crate::metering::keep_services`]) while [`metering_funded!`] for that product and no
+/// bill of it is overdue ([`overdue_bill!`]). Direct connections, with the relay at the limited
+/// rate, are the free tier: unmetered, they stay with every account that has a billing account
+/// of a product that grants them.
 macro_rules! metering_grant {
     ("direct") => {
         concat!(
-            "EXISTS (SELECT 1 FROM billing_accounts mg JOIN metered_services ms \
-             ON ms.service = 'direct' WHERE mg.user_id = ",
-            crate::services::billed_to!(),
+            "EXISTS (SELECT 1 FROM metered_services ms JOIN billing_accounts mg \
+             ON mg.product = ms.product WHERE ms.service = 'direct' AND mg.user_id = ",
+            crate::services::billed_to!("ms.product"),
             ")"
         )
     };
     ($service:literal) => {
         concat!(
-            "(EXISTS (SELECT 1 FROM metered_services ms WHERE ms.service = '",
+            "EXISTS (SELECT 1 FROM metered_services ms WHERE ms.service = '",
             $service,
-            "') AND ",
-            crate::services::metering_funded!(),
+            "' AND ",
+            crate::services::metering_funded!("ms.product"),
+            " AND NOT ",
+            crate::services::overdue_bill!("ms.product"),
             ")"
         )
     };
 }
 pub(crate) use metering_grant;
 
-/// SQL, for a query that joins `users` as `u`: whether account `u`, or the organization it
-/// belongs to, has an overdue bill (D15), which takes what metered usage grants down to its
-/// free tier. What an entitlement grants and an admin's switch stay (design 6.2: files already
-/// stored and licences are untouched).
-macro_rules! overdue_bill {
-    () => {
-        "EXISTS (SELECT 1 FROM billing_accounts ob WHERE ob.limited_reason = 'overdue' \
-         AND (ob.user_id = u.id OR ob.user_id IN (SELECT obo.holder_id \
-         FROM organization_members obm JOIN organizations obo ON obo.id = obm.org_id \
-         WHERE obm.user_id = u.id)))"
-    };
-}
-pub(crate) use overdue_bill;
-
 /// SQL, for a query that joins `users` as `u`: whether account `u` may use the service
 /// `$service` now. This is the one place every service check reads: the account's own switch
 /// (an admin's, which nothing overrides), what an entitlement grants ([`entitlement_grant!`]),
-/// or what metered usage grants ([`metering_grant!`]) unless a bill is overdue
-/// ([`overdue_bill!`]). An overdue bill downgrades the metered services only (D15, design 6.2):
-/// direct connections, with the relay at the limited rate, are the free tier it falls back to,
-/// and entitlements keep what they grant.
+/// or what a product's metered usage grants unless a bill of that product is overdue
+/// ([`metering_grant!`], [`overdue_bill!`]). An overdue bill downgrades the services of its
+/// product's metering only (D15, design 6.2): direct connections, with the relay at the limited
+/// rate, are the free tier it falls back to, and entitlements keep what they grant.
 macro_rules! effective {
+    // A forwarded literal no longer matches `"direct"`, so direct connections have their own arm.
     ("direct") => {
         concat!(
             "(u.service_direct = 1 OR ",
@@ -290,11 +307,9 @@ macro_rules! effective {
             $service,
             " = 1 OR ",
             crate::services::entitlement_grant!($service),
-            " OR (",
+            " OR ",
             crate::services::metering_grant!($service),
-            " AND NOT ",
-            crate::services::overdue_bill!(),
-            "))"
+            ")"
         )
     };
 }

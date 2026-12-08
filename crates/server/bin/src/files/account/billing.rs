@@ -1,18 +1,19 @@
 //! The billing tab (`/account/billing`), listed while the server meters usage
 //! (`gono_server_core::metering`): the account's credits or postpaid terms, what it used this
-//! month by meter, its bills and its ledger.
+//! month by meter, its bills and its ledger, of one product with meters. Each product with
+//! meters is paid for on its own (D45); with several, the tab switches between them.
 //!
 //! | Request | Page or action |
 //! |---|---|
-//! | `GET /account/billing` | The tab ([`page`]); `?before=<entry id>` pages the ledger back. |
+//! | `GET /account/billing` | The tab ([`page`]); `?product=<slug>` picks the product with meters (the first by default), `?before=<entry id>` pages the ledger back. |
 //! | `GET /account/billing/bills/<number>` | One bill: its lines and, while it is to be paid, how to pay it ([`bill_page`]). |
 //! | `POST /account/billing/bills/<number>/pay` | Places the order that pays it and starts paying it ([`pay`]); on to the channel or the order's page. |
 //!
 //! The payer of an organization sees and pays the organization's bills on the same pages; the
 //! organization tab lists them.
 //!
-//! Credits are topped up on the purchase page of the metered product, whose credits plans are
-//! listed there with its other plans.
+//! Credits are topped up on the purchase page of the product, whose credits plans are listed
+//! there with its other plans.
 
 use std::net::SocketAddr;
 
@@ -30,7 +31,7 @@ use gono_server_core::{
     metering::{self, Meter},
     orders::Kind,
     organizations,
-    products::Product,
+    products::{Product, Products},
     quotes::Ask,
 };
 use gono_server_plugins::payment_types::Action;
@@ -121,12 +122,22 @@ pub struct EntryRow {
     pub balance: String,
 }
 
+/// A product with meters in the switch of the tab.
+#[derive(Debug, Clone)]
+pub struct ProductLink {
+    pub name: String,
+    pub href: String,
+    pub current: bool,
+}
+
 /// `account/billing.html`.
 #[derive(Template)]
 #[template(path = "account/billing.html")]
 struct BillingPage {
     chrome: Chrome,
     frame: AccountFrame,
+    /// The products with meters, when there are several.
+    products: Vec<ProductLink>,
     /// None until a top-up or an admin opens a billing account.
     balance: Option<Balance>,
     /// The purchase page of the metered product, where credits are bought.
@@ -163,6 +174,9 @@ page!(BillingPage, BillPage);
 /// The query of the tab.
 #[derive(Debug, Default, Deserialize)]
 pub struct BillingQuery {
+    /// The product with meters; the first by default.
+    #[serde(default)]
+    product: Option<String>,
     /// The ledger before this entry.
     #[serde(default)]
     before: Option<i64>,
@@ -180,7 +194,18 @@ pub struct PayForm {
 
 /// Whether the tab is listed: the server meters usage.
 pub fn offered(state: &AppState) -> bool {
-    state.products.metered().is_some()
+    state.products.metered().next().is_some()
+}
+
+/// The product with meters `slug` names, or the first one without a name.
+pub(crate) fn metered_product<'a>(
+    products: &'a Products,
+    slug: Option<&str>,
+) -> Option<&'a Product> {
+    match slug.filter(|slug| !slug.is_empty()) {
+        Some(slug) => products.metered().find(|product| product.slug == slug),
+        None => products.metered().next(),
+    }
 }
 
 /// A meter's name for people.
@@ -270,10 +295,7 @@ fn included_text(t: &Text, product: &Product, meter: Meter) -> String {
         return String::new();
     }
     let amount = i64::try_from(included).unwrap_or(i64::MAX);
-    match meter {
-        Meter::StorageGbDays => fill(t.meter_included_stored, &[&metering::format_bytes(amount)]),
-        _ => fill(t.meter_included_month, &[&usage_text(t, meter, amount)]),
-    }
+    fill(t.meter_included_month, &[&usage_text(t, meter, amount)])
 }
 
 /// A bill of the visitor's account, or of the organization it pays for
@@ -304,17 +326,18 @@ pub async fn page(
         Ok(visitor) => visitor,
         Err(response) => return *response,
     };
-    let Some(product) = state.products.metered() else {
+    let Some(product) = metered_product(&state.products, query.product.as_deref()) else {
         return not_found(&visitor);
     };
+    let slug = product.slug.as_str();
     let user_id = visitor.user.user_id;
     let now = db::unix_now();
     let month = metering::month_of(now, metering::offset_of(product));
     let found = async {
-        let account = credits::get(&state.db, user_id).await?;
-        let totals = metering::totals(&state.db, user_id, month.0, month.1).await?;
-        let bills = bills::of_user(&state.db, user_id, BILLS).await?;
-        let entries = credits::entries(&state.db, user_id, query.before, ENTRIES + 1).await?;
+        let account = credits::get(&state.db, user_id, slug).await?;
+        let totals = metering::totals(&state.db, user_id, slug, month.0, month.1).await?;
+        let bills = bills::of_user(&state.db, user_id, Some(slug), BILLS).await?;
+        let entries = credits::entries(&state.db, user_id, slug, query.before, ENTRIES + 1).await?;
         Ok::<_, gono_server_core::Error>((account, totals, bills, entries))
     }
     .await;
@@ -376,14 +399,32 @@ pub async fn page(
     let older = (entries.len() > usize::try_from(ENTRIES).unwrap_or(usize::MAX))
         .then(|| {
             entries.truncate(usize::try_from(ENTRIES).unwrap_or(usize::MAX));
-            entries
-                .last()
-                .map(|entry| format!("{}/billing?before={}", super::ACCOUNT, entry.id))
+            entries.last().map(|entry| {
+                format!(
+                    "{}/billing?product={slug}&before={}",
+                    super::ACCOUNT,
+                    entry.id
+                )
+            })
         })
         .flatten();
+    let products: Vec<ProductLink> = state
+        .products
+        .metered()
+        .map(|each| ProductLink {
+            name: each.name(lang == crate::i18n::Lang::Zh).to_owned(),
+            href: format!("{}/billing?product={}", super::ACCOUNT, each.slug),
+            current: each.slug == slug,
+        })
+        .collect();
     let page = BillingPage {
         chrome: visitor.chrome(Nav::Account),
         frame: AccountFrame::new(&state, &visitor, Tab::Billing, None, None),
+        products: if products.len() > 1 {
+            products
+        } else {
+            Vec::new()
+        },
         balance,
         top_up,
         usage,
@@ -470,13 +511,24 @@ async fn render_bill(
     let t = visitor.t();
     let lang = visitor.lang();
     let now = db::unix_now();
-    let product = state.products.metered();
+    let product = state.products.find(&bill.product);
     let mut facts = vec![
         (t.bill_number, bill.number.clone()),
         (t.bill_month, bill_month(product, &bill)),
         (t.order_status, bill_state(t, bill.state).to_owned()),
         (t.order_amount, money(bill.amount, &bill.currency)),
     ];
+    if state.products.metered().nth(1).is_some() {
+        facts.insert(
+            1,
+            (
+                t.device_product,
+                state
+                    .products
+                    .name(&bill.product, lang == crate::i18n::Lang::Zh),
+            ),
+        );
+    }
     if bill.forgiven > 0 {
         facts.push((t.bill_forgiven, money(bill.forgiven, &bill.currency)));
     }
@@ -559,7 +611,7 @@ pub async fn pay(
         Ok(None) => return not_found(&visitor),
         Err(err) => return internal(&visitor, "pay a bill", &err),
     };
-    let (Some(product), true) = (state.products.metered(), bill.state.unpaid()) else {
+    let (Some(product), true) = (state.products.find(&bill.product), bill.state.unpaid()) else {
         return web::see_other(
             &format!("{}/billing/bills/{}", super::ACCOUNT, bill.number),
             &[],

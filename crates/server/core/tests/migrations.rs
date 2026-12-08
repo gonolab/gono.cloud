@@ -105,6 +105,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         75,
         "6b63acd3c3a07e0ace568be438aa39765f3cf4eb9d2fa593613bfe69b62427e34e9e2f12d6e8da212ac29d123b1a6f29",
     ),
+    (
+        80,
+        "73a374d52cab4d5b7187aa7d83c60cc0ae5f23e93ed8f5b72b9e5408fa4efe8b96f5f35a707d475f807043099ca10ac1",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -189,6 +193,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
         75,
         "5d5b1331580250dda884f0375c1d43c63427cec92100ceec2f5bf646727a92551de02a2ba5a8faea6b46605dc7861f7f",
+    ),
+    (
+        80,
+        "92eec02914883162bc10042b9e4d52c9f672be50cee79dec968e83f9cfaf5315c28a9135eb9f1eb5908e2163ab333a31",
     ),
 ];
 
@@ -666,6 +674,135 @@ async fn migration_75_opens_the_history_of_assigned_seats() {
         .unwrap();
     tx.rollback().await.unwrap();
     assert!(next > first + 1, "{next}");
+}
+
+#[tokio::test]
+async fn migration_80_keeps_the_books_of_metered_usage_for_the_metered_product() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrator(Backend::of(&pool))
+        .run_to(75, &pool)
+        .await
+        .unwrap();
+    let alice = insert_user(&pool, "alice").await;
+    for sql in [
+        "INSERT INTO billing_accounts (user_id, currency, balance, postpaid, created_at, \
+         updated_at) VALUES (?, 'CNY', 500, 1, 0, 0)",
+        "INSERT INTO credit_entries (id, user_id, kind, amount, currency, balance, at) \
+         VALUES (1, ?, 'top_up', 500, 'CNY', 500, 0)",
+        "INSERT INTO bills (id, number, user_id, currency, period_start, period_end, amount, \
+         state, created_at, updated_at) VALUES (1, 'B-1', ?, 'CNY', 0, 3600, 70, 'issued', 0, 0)",
+        "INSERT INTO usage_charges (id, user_id, meter, hour_from, hour_to, used, amount, \
+         currency, at) VALUES (1, ?, 'requests', 0, 3600, 7000, 70, 'CNY', 0)",
+        "INSERT INTO usage_counters (user_id, meter, hour, instance, amount) \
+         VALUES (?, 'requests', 3600, 'a', 3)",
+    ] {
+        sqlx::query(sql).bind(alice).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO metered_services (service) VALUES ('files')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    db::migrate(&pool).await.unwrap();
+    let tables = [
+        "billing_accounts",
+        "credit_entries",
+        "bills",
+        "usage_charges",
+        "usage_counters",
+    ];
+    let products = async |pool: &Pool| {
+        let mut all = Vec::new();
+        for table in tables {
+            let rows: Vec<Text> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT product FROM {table} WHERE user_id = ?"
+            )))
+            .bind(alice)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            all.push((table, rows.into_iter().map(|row| row.0).collect::<Vec<_>>()));
+        }
+        all
+    };
+    // The rows are kept, naming no product, and the services metered usage grants are
+    // written anew when the server starts.
+    let unnamed: Vec<_> = tables
+        .iter()
+        .map(|table| (*table, vec![String::new()]))
+        .collect();
+    assert_eq!(products(&pool).await, unnamed);
+    let services: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metered_services")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(services, 0);
+    let (balance, postpaid): (i64, Flag) =
+        sqlx::query_as("SELECT balance, postpaid FROM billing_accounts WHERE user_id = ?")
+            .bind(alice)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((balance, postpaid.0), (500, true));
+
+    // When the server starts, the first product with meters takes them over.
+    let products_config = gono_server_core::products::Products::from_toml(
+        r#"
+[products.zz-relay]
+name = "Relay"
+class = "licence-only"
+services = ["relay"]
+[products.zz-relay.plans.credits-10]
+credits = true
+[products.zz-relay.sale.prices.CNY]
+credits-10 = "10"
+[products.zz-relay.meters.relay_bytes]
+unit = "1 GB"
+prices.CNY = "1"
+
+[products.drive]
+name = "Drive"
+class = "licence-only"
+services = ["files"]
+[products.drive.plans.credits-50]
+credits = true
+[products.drive.sale.prices.CNY]
+credits-50 = "50"
+[products.drive.meters.requests]
+unit = 10000
+prices.CNY = "0.10"
+"#,
+    )
+    .unwrap();
+    gono_server_core::metering::keep_services(&pool, &products_config)
+        .await
+        .unwrap();
+    let named: Vec<_> = tables
+        .iter()
+        .map(|table| (*table, vec!["drive".to_owned()]))
+        .collect();
+    assert_eq!(products(&pool).await, named);
+    let services: Vec<(Text, Text)> =
+        sqlx::query_as("SELECT product, service FROM metered_services ORDER BY product, service")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let services: Vec<_> = services
+        .iter()
+        .map(|(product, service)| (&*product.0, &*service.0))
+        .collect();
+    assert_eq!(
+        services,
+        [
+            ("drive", "files"),
+            ("zz-relay", "direct"),
+            ("zz-relay", "relay")
+        ]
+    );
 }
 
 #[tokio::test]

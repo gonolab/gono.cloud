@@ -1541,10 +1541,11 @@ async fn user_page_response(
         Ok(panel) => panel,
         Err(err) => return internal_error(&session.chrome, &err),
     };
-    let billing = match billing::panel(state, t, &admin.url("/orders"), user.id, now).await {
-        Ok(panel) => panel,
-        Err(err) => return internal_error(&session.chrome, &err),
-    };
+    let billing =
+        match billing::panels(state, t, chinese, &admin.url("/orders"), user.id, now).await {
+            Ok(panel) => panel,
+            Err(err) => return internal_error(&session.chrome, &err),
+        };
     let app_passwords = passwords
         .into_iter()
         .map(|password| AppPasswordRow {

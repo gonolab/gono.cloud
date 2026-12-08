@@ -411,7 +411,7 @@ async fn metered_in(
             i64::try_from(share.min(i128::from(order.list_amount))).unwrap_or(0)
         }
     };
-    credits::take_back_in(tx, order.user_id, order.id, bought, now).await?;
+    credits::take_back_in(tx, order.user_id, &order.product, order.id, bought, now).await?;
     Ok(())
 }
 

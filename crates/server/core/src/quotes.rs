@@ -468,7 +468,7 @@ pub(crate) async fn quote_in(
         if ask.kind != Kind::Plan {
             return Ok(Err(Refusal::NotSold));
         }
-        if let Some(account) = crate::credits::get_in(conn, user_id).await?
+        if let Some(account) = crate::credits::get_in(conn, user_id, &product.slug).await?
             && account.currency != ask.currency
         {
             return Ok(Err(Refusal::Currency));

@@ -504,6 +504,13 @@ pub(crate) fn ending_line(state: &AppState, t: &Text, lang: Lang, ending: &Endin
             |found| found.name(lang == Lang::Zh).to_owned(),
         )
     };
+    let of_product = |amount: String, product: &str| {
+        if state.products.metered().nth(1).is_some() {
+            format!("{amount} · {}", name(product))
+        } else {
+            amount
+        }
+    };
     let now = db::unix_now();
     match ending {
         Ending::Subscription {
@@ -526,12 +533,23 @@ pub(crate) fn ending_line(state: &AppState, t: &Text, lang: Lang, ending: &Endin
         Ending::AutoRenewal { product, channel } => {
             fill(t.ending_auto_renewal, &[&name(product), channel])
         }
-        Ending::Credits { balance, currency } => {
-            fill(t.ending_credits, &[&money(*balance, currency)])
-        }
-        Ending::UnbilledUsage { amount, currency } => {
-            fill(t.ending_unbilled_usage, &[&money(*amount, currency)])
-        }
+        // The product is named when several have meters, each paid for on its own (D45).
+        Ending::Credits {
+            product,
+            balance,
+            currency,
+        } => fill(
+            t.ending_credits,
+            &[&of_product(money(*balance, currency), product)],
+        ),
+        Ending::UnbilledUsage {
+            product,
+            amount,
+            currency,
+        } => fill(
+            t.ending_unbilled_usage,
+            &[&of_product(money(*amount, currency), product)],
+        ),
         _ => String::new(),
     }
 }

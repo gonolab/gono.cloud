@@ -1468,7 +1468,13 @@ async fn download(
     )
     .await;
     let mut response = response.map(Body::new);
-    crate::metered::count_response(state, visitor.identity.user_id, method, &response);
+    crate::metered::count_response(
+        state,
+        visitor.identity.user_id,
+        Service::Files,
+        method,
+        &response,
+    );
     if let Some(kind) = inline_type {
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
@@ -1537,6 +1543,7 @@ async fn zip_download(
     let body = Body::from_stream(crate::metered::counting(
         state.metering.clone(),
         visitor.identity.user_id,
+        Service::Files,
         futures_util::stream::unfold(receiver, |mut receiver| async move {
             receiver.recv().await.map(|item| (item, receiver))
         }),

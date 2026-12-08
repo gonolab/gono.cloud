@@ -16,7 +16,9 @@ site_name = "My Cloud"
 class = "licence-only"            # sold on the account pages; no devices of its own
 # The services an account may use while its usage is paid for (credits left, or postpaid within
 # its cap), without an admin switching them on. Spent credits, the cap or an overdue bill take
-# it down to the free tier: direct connections with the relay at the limited rate.
+# it down to the free tier: direct connections with the relay at the limited rate. The product
+# meters the usage of these services, and of no other: no second product with meters may grant
+# them (README, "Several metered products").
 services = ["files", "webdav", "s3", "relay"]
 
 # A monthly plan for those who use the cloud every month: it includes an allowance of each meter
@@ -26,8 +28,9 @@ months = 1
 name = "Monthly allowance"
 name_zh = "月度套餐"
 
-# Top-ups of prepaid credits: a paid order adds its list price to the account's credits, in the
-# currency it was paid in. An account keeps one currency (the first top-up or an admin sets it).
+# Top-ups of prepaid credits: a paid order adds its list price to the account's credits of this
+# product, in the currency it was paid in. They keep one currency (the first top-up or an admin
+# sets it).
 [products.my-cloud.plans.credits-50]
 credits = true
 name = "¥50 of credits"
@@ -54,7 +57,7 @@ credits-100 = "100.00"
 credits-200 = "200.00"
 
 # The meters, each priced per unit in every currency of the sale. Counted per account, written
-# every minute and charged by the hour.
+# every minute and charged by the hour. `included` is a month's allowance with the monthly plan.
 
 # Bytes relayed at the full rate between the account's devices (the limited rate is free).
 [products.my-cloud.meters.relay_bytes]
@@ -68,13 +71,13 @@ unit = "1 GB"
 included = "50 GB"
 prices.CNY = "0.50"
 
-# Storage, sampled hourly: a price per size stored for a day.
+# Storage, sampled hourly, priced and included in GB-days: a GB stored for a day is a GB-day.
 [products.my-cloud.meters.storage_gb_days]
-unit = "1 GB"
-included = "10 GB"                # stored, with the monthly plan
+unit = "1 GB-day"
+included = "300 GB-days"          # a month: 10 GB for 30 days, with the monthly plan
 prices.CNY = "0.01"
 
-# S3 requests.
+# Requests of S3 (for the bucket's owner), of WebDAV and the Nextcloud apps, and of the web file UI.
 [products.my-cloud.meters.requests]
 unit = 10000
 included = "100000"

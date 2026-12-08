@@ -120,12 +120,16 @@ pub fn ending_json(ending: &Ending) -> Value {
         Ending::AutoRenewal { product, channel } => {
             json!({ "product": product, "channel": channel })
         }
-        Ending::Credits { balance, currency } => {
-            json!({ "amount": balance, "currency": currency })
-        }
-        Ending::UnbilledUsage { amount, currency } => {
-            json!({ "amount": amount, "currency": currency })
-        }
+        Ending::Credits {
+            product,
+            balance,
+            currency,
+        } => json!({ "product": product, "amount": balance, "currency": currency }),
+        Ending::UnbilledUsage {
+            product,
+            amount,
+            currency,
+        } => json!({ "product": product, "amount": amount, "currency": currency }),
         _ => json!({}),
     };
     value["kind"] = ending.as_str().into();

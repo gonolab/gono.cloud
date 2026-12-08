@@ -837,6 +837,11 @@ pub enum OrgCommand {
         /// Its number or its name.
         org: String,
 
+        /// The product with meters whose billing account changes; needed when several products
+        /// have meters, each paid for on its own (D45).
+        #[arg(long, value_name = "SLUG")]
+        product: Option<String>,
+
         /// Open the billing account in this currency, for example `CNY`.
         #[arg(long, value_name = "CODE")]
         currency: Option<String>,

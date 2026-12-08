@@ -46,6 +46,7 @@ use gono_server_core::{
     login_flows::{self, DeviceCompletion, DevicePoll},
     metering::{Counters, Meter, Slot},
     products::Products,
+    services::Service,
 };
 use gono_server_relay::{Admission, RelayStatus, Tier};
 use serde_json::{Value, json};
@@ -747,7 +748,7 @@ impl Admission for Directory {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&EndpointId(*device.as_bytes()))
             .copied()?;
-        Some(counters.slot(user_id, Meter::RelayBytes))
+        counters.slot(user_id, Service::Relay, Meter::RelayBytes)
     }
 
     fn count(&self) -> usize {

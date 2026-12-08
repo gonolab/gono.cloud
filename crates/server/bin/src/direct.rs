@@ -176,9 +176,16 @@ pub async fn download(
     let Ok(inner) = inner.body(Body::empty()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    // A direct link's download is WebDAV's, which grants it.
     let user_id = identity.user_id;
     let response = state.dav.handle(identity, inner).await.map(Body::new);
-    crate::metered::count_response(&state, user_id, request.method(), &response);
+    crate::metered::count_response(
+        &state,
+        user_id,
+        Service::Webdav,
+        request.method(),
+        &response,
+    );
     response
 }
 

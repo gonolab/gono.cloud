@@ -617,11 +617,29 @@ impl Renewal<'_> {
 }
 
 /// The link to the billing page, where an account sees its credits and bills.
-fn billing_link(base_url: &Url) -> String {
+fn billing_link(base_url: &Url, product: &str) -> String {
     format!(
-        "{}/account/billing",
+        "{}/account/billing?product={product}",
         base_url.as_str().trim_end_matches('/')
     )
+}
+
+/// `subject`, naming `product` when several products have meters: each is paid for on its own
+/// (D45), so a notice says whose credits or bill it is about.
+fn subject_of(
+    subject: String,
+    products: &gono_server_core::products::Products,
+    product: &str,
+    lang: Lang,
+) -> String {
+    if products.metered().nth(1).is_none() {
+        return subject;
+    }
+    let name = products.name(product, lang == Lang::Zh);
+    match lang {
+        Lang::Zh => format!("{subject}（{name}）"),
+        Lang::En => format!("{subject} ({name})"),
+    }
 }
 
 /// The notice that `username`'s prepaid credits ran low, or that its metered services fell to
@@ -629,6 +647,7 @@ fn billing_link(base_url: &Url) -> String {
 pub fn credits_notice(
     base_url: &Url,
     username: &str,
+    (products, product): (&gono_server_core::products::Products, &str),
     notice: &gono_server_core::credits::Notice,
     balance: &str,
     cap: &str,
@@ -636,12 +655,13 @@ pub fn credits_notice(
     use gono_server_core::credits::{Limit, Notice};
 
     let origin = origin(base_url);
-    let link = billing_link(base_url);
+    let link = billing_link(base_url, product);
     bilingual(|lang| {
         let t = lang.t();
+        let subject = |subject: &str| subject_of(subject.to_owned(), products, product, lang);
         match notice {
             Notice::Low => (
-                t.mail_credits_low_subject.to_owned(),
+                subject(t.mail_credits_low_subject),
                 fill(
                     t.mail_credits_low_text,
                     &[username, &origin, balance, &link],
@@ -654,7 +674,7 @@ pub fn credits_notice(
                     Limit::Overdue => t.mail_limited_overdue.to_owned(),
                 };
                 (
-                    t.mail_limited_subject.to_owned(),
+                    subject(t.mail_limited_subject),
                     fill(t.mail_limited_text, &[username, &origin, &why, &link]),
                 )
             }
@@ -667,6 +687,7 @@ pub fn credits_notice(
 pub fn bill_notice(
     base_url: &Url,
     username: &str,
+    products: &gono_server_core::products::Products,
     bill: &gono_server_core::bills::Bill,
     notice: gono_server_core::bills::Notice,
     amount: &str,
@@ -675,14 +696,15 @@ pub fn bill_notice(
     use gono_server_core::bills::Notice;
 
     let origin = origin(base_url);
-    let link = billing_link(base_url);
+    let link = billing_link(base_url, &bill.product);
     bilingual(|lang| {
         let t = lang.t();
+        let subject = |subject: String| subject_of(subject, products, &bill.product, lang);
         let zoned = |at: i64| crate::files::view::zoned(lang, at, utc_offset);
         let due = zoned(bill.due_at.unwrap_or(bill.period_end));
         match notice {
             Notice::Issued => (
-                fill(t.mail_bill_issued_subject, &[&bill.number, amount]),
+                subject(fill(t.mail_bill_issued_subject, &[&bill.number, amount])),
                 fill(
                     t.mail_bill_issued_text,
                     &[
@@ -697,14 +719,14 @@ pub fn bill_notice(
                 ),
             ),
             Notice::Due => (
-                fill(t.mail_bill_due_subject, &[&bill.number]),
+                subject(fill(t.mail_bill_due_subject, &[&bill.number])),
                 fill(
                     t.mail_bill_due_text,
                     &[username, &origin, &bill.number, amount, &due, &link],
                 ),
             ),
             Notice::Overdue => (
-                fill(t.mail_bill_overdue_subject, &[&bill.number]),
+                subject(fill(t.mail_bill_overdue_subject, &[&bill.number])),
                 fill(
                     t.mail_bill_overdue_text,
                     &[username, &origin, &bill.number, amount, &due, &link],

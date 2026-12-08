@@ -777,13 +777,21 @@ async fn an_organizations_bill_carries_its_members_usage() {
         .unwrap(),
         Err(quotes::Refusal::Organization)
     );
-    credits::set_currency(&pool, acme.holder_id, "CNY", Actor::Admin.into(), NOW)
-        .await
-        .unwrap()
-        .unwrap();
+    credits::set_currency(
+        &pool,
+        acme.holder_id,
+        "metered",
+        "CNY",
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     credits::set_postpaid(
         &pool,
         acme.holder_id,
+        "metered",
         true,
         Some(5000),
         Actor::Admin.into(),
@@ -804,6 +812,8 @@ async fn an_organizations_bill_carries_its_members_usage() {
         hour,
         &[Count {
             user_id: bob,
+            service: Service::Relay,
+            product: "metered".into(),
             meter: Meter::RelayBytes,
             amount: 10 * GB,
         }],
@@ -813,8 +823,13 @@ async fn an_organizations_bill_carries_its_members_usage() {
     metering::charge(&pool, products, hour + HOUR + metering::SETTLE_SECS, 100)
         .await
         .unwrap();
-    assert!(bills::of_user(&pool, bob, 10).await.unwrap().is_empty());
-    let bill = bills::of_user(&pool, acme.holder_id, 10)
+    assert!(
+        bills::of_user(&pool, bob, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let bill = bills::of_user(&pool, acme.holder_id, Some("metered"), 10)
         .await
         .unwrap()
         .remove(0);
@@ -830,7 +845,7 @@ async fn an_organizations_bill_carries_its_members_usage() {
     bills::mark_overdue(&pool, products, overdue_at, 10)
         .await
         .unwrap();
-    let limited = credits::get(&pool, acme.holder_id)
+    let limited = credits::get(&pool, acme.holder_id, "metered")
         .await
         .unwrap()
         .unwrap()
@@ -908,14 +923,29 @@ async fn an_overdue_organization_bill_leaves_its_seats() {
         .unwrap();
     let seat = of(&[Service::Files, Service::Webdav]);
     assert_eq!(services(&pool, bob).await, seat);
-    credits::set_currency(&pool, acme.holder_id, "CNY", Actor::Admin.into(), NOW)
-        .await
-        .unwrap()
-        .unwrap();
-    credits::set_postpaid(&pool, acme.holder_id, true, None, Actor::Admin.into(), NOW)
-        .await
-        .unwrap()
-        .unwrap();
+    credits::set_currency(
+        &pool,
+        acme.holder_id,
+        "metered",
+        "CNY",
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    credits::set_postpaid(
+        &pool,
+        acme.holder_id,
+        "metered",
+        true,
+        None,
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(services(&pool, bob).await, Services::ALL);
     let hour = metering::hour_of(NOW);
     metering::flush(
@@ -924,6 +954,8 @@ async fn an_overdue_organization_bill_leaves_its_seats() {
         hour,
         &[Count {
             user_id: bob,
+            service: Service::Relay,
+            product: "metered".into(),
             meter: Meter::RelayBytes,
             amount: 10 * GB,
         }],

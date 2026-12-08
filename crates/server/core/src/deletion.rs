@@ -80,15 +80,19 @@ pub enum Ending {
         /// The payment channel.
         channel: String,
     },
-    /// Prepaid credits left: forfeited (D19), not refunded.
+    /// Prepaid credits of a product left: forfeited (D19), not refunded.
     Credits {
+        /// The product whose usage they would have paid.
+        product: String,
         /// How much, in minor units.
         balance: i64,
         /// Its currency.
         currency: String,
     },
-    /// Metered usage of this month on a postpaid account: not billed.
+    /// Metered usage of a product this month on a postpaid account: not billed.
     UnbilledUsage {
+        /// The product whose usage it is.
+        product: String,
         /// What it came to, in minor units.
         amount: i64,
         /// Its currency.
@@ -172,11 +176,16 @@ pub async fn review(
                 channel: mandate.channel,
             }),
     );
-    if let Some((balance, currency)) = credits::forfeitable(pool, user_id).await? {
-        endings.push(Ending::Credits { balance, currency });
+    for account in credits::forfeitable(pool, user_id).await? {
+        endings.push(Ending::Credits {
+            product: account.product,
+            balance: account.balance,
+            currency: account.currency,
+        });
     }
     for bill in bills::unbilled(pool, user_id).await? {
         endings.push(Ending::UnbilledUsage {
+            product: bill.product,
             amount: bill.amount,
             currency: bill.currency,
         });

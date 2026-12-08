@@ -3223,11 +3223,15 @@ async fn admins_set_the_currency_credits_and_postpaid_terms_of_an_account() {
 
     f.state.products = Arc::new(
         gono_server_core::products::Products::from_toml(&format!(
-            "{SELLING}
+            "{}
 [products.example-app.meters.relay_bytes]
 unit = \"1 GB\"
 prices.CNY = \"0.80\"
-"
+",
+            SELLING.replace(
+                "class = \"licence-only\"\n",
+                "class = \"licence-only\"\nservices = [\"relay\"]\n",
+            )
         ))
         .unwrap(),
     );
@@ -3299,7 +3303,10 @@ prices.CNY = \"0.80\"
         )
         .await;
     assert_eq!(postpaid.status, StatusCode::SEE_OTHER);
-    let account = credits::get(&f.state.db, f.alice).await.unwrap().unwrap();
+    let account = credits::get(&f.state.db, f.alice, "example-app")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(account.balance, 750);
     assert!(account.postpaid);
     assert_eq!(account.cap, Some(50_000));

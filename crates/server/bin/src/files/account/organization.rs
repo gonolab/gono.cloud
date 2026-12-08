@@ -187,7 +187,9 @@ pub struct PayerView {
     pub members: Vec<MemberRow>,
     pub invitations: Vec<InvitationRow>,
     pub products: Vec<ProductBlock>,
-    pub balance: Option<Balance>,
+    /// The organization's billing accounts, one per product with meters: the product's name
+    /// (empty while one product has meters) and its terms.
+    pub balances: Vec<(String, Balance)>,
     pub bills: Vec<BillRow>,
     pub orders: Vec<OrderRow>,
     /// The organization's seat history, latest first.
@@ -276,7 +278,8 @@ pub struct MemberForm {
 /// Whether the tab is listed: a product is sold to organizations, or the server meters usage,
 /// which organizations may be billed for.
 pub fn offered(state: &AppState) -> bool {
-    organizations::offered(&state.products).next().is_some() || state.products.metered().is_some()
+    organizations::offered(&state.products).next().is_some()
+        || state.products.metered().next().is_some()
 }
 
 /// What a refusal says.
@@ -507,31 +510,50 @@ async fn payer_view(
             add_seats,
         });
     }
-    let account = credits::get(&state.db, organization.holder_id).await?;
-    let balance = account.as_ref().map(|account| Balance {
-        balance: money(account.balance, &account.currency),
-        currency: account.currency.clone(),
-        mode: if account.postpaid {
-            t.billing_postpaid
+    let several = state.products.metered().nth(1).is_some();
+    let named = |product: &str| {
+        if several {
+            state.products.name(product, lang == Lang::Zh)
         } else {
-            t.billing_prepaid
-        },
-        cap: account
-            .cap
-            .filter(|_| account.postpaid)
-            .map(|cap| fill(t.billing_cap, &[&money(cap, &account.currency)])),
-        limited: account.limited.map(|(_, limit)| limit_text(t, limit)),
-        low: false,
-    });
-    let metered = state.products.metered();
-    let bills = bills::of_user(&state.db, organization.holder_id, LISTED)
+            String::new()
+        }
+    };
+    let balances = credits::of_user(&state.db, organization.holder_id)
+        .await?
+        .iter()
+        .map(|account| {
+            let balance = Balance {
+                balance: money(account.balance, &account.currency),
+                currency: account.currency.clone(),
+                mode: if account.postpaid {
+                    t.billing_postpaid
+                } else {
+                    t.billing_prepaid
+                },
+                cap: account
+                    .cap
+                    .filter(|_| account.postpaid)
+                    .map(|cap| fill(t.billing_cap, &[&money(cap, &account.currency)])),
+                limited: account.limited.map(|(_, limit)| limit_text(t, limit)),
+                low: false,
+            };
+            (named(&account.product), balance)
+        })
+        .collect();
+    let bills = bills::of_user(&state.db, organization.holder_id, None, LISTED)
         .await?
         .iter()
         .filter(|bill| bill.state != bills::State::Void)
         .map(|bill| BillRow {
             href: format!("{}/billing/bills/{}", super::ACCOUNT, bill.number),
             number: bill.number.clone(),
-            month: bill_month(metered, bill),
+            month: match named(&bill.product) {
+                name if name.is_empty() => bill_month(state.products.find(&bill.product), bill),
+                name => format!(
+                    "{name} · {}",
+                    bill_month(state.products.find(&bill.product), bill)
+                ),
+            },
             amount: money(bill.amount, &bill.currency),
             state: bill_state(t, bill.state),
             unpaid: bill.state.unpaid(),
@@ -573,7 +595,7 @@ async fn payer_view(
             .collect(),
         invitations,
         products,
-        balance,
+        balances,
         bills,
         orders,
         history,
