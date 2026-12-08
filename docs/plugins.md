@@ -651,8 +651,8 @@ while a membership runs; `templates/storage-plans` (T4) sells storage by size;
 `templates/team-seats` (T6) sells seats to organizations, whose payer assigns them to members.
 The engine does all five from the configuration. Each also has a sample plugin in `plugin/`,
 optional, that shows the hooks its case needs, each rule off until a setting turns it on; the
-template's `gono-cloud.toml` has the plugin and its settings commented out (T6's README has
-them), and its README says what the template does without it. They are built and tested with the
+template's `gono-cloud.toml` has the plugin and its settings commented out, and its README says
+what the template does without it. They are built and tested with the
 repository as T1's is (`crates/server/plugins/tests/templates/`).
 
 | Template | Hooks | What the sample plugin adds |

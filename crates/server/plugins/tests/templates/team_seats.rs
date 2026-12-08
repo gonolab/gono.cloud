@@ -13,7 +13,7 @@ use gono_server_plugins::services::{KeyValue, MemoryStore, Refused};
 use gono_server_plugins::{Hooks, Product};
 use serde_json::{Value, json};
 
-use super::{FakeAccounts, NOW, Recorder, Setup, account, key, sample_with_readme};
+use super::{FakeAccounts, NOW, Recorder, Setup, account, key, sample_with_plugin};
 
 const WASM: &str = env!("GONO_PLUGIN_WASM_GONO_TEMPLATE_TEAM_SEATS");
 
@@ -348,8 +348,8 @@ async fn a_directory_that_fails_has_the_event_tried_again() {
 }
 
 #[tokio::test]
-async fn the_readmes_configuration_turns_the_plugin_on() {
-    let registry = sample_with_readme("team-seats", "my-team");
+async fn the_sample_configuration_turns_the_plugin_on() {
+    let registry = sample_with_plugin("team-seats", "my-team");
     let product = registry.find("my-team").unwrap();
     assert_eq!(product.http_hosts, ["team.example.com"]);
     let http = Recorder::new("team.example.com", 200);

@@ -22,6 +22,18 @@ seats = 5
 # The services of this server a seat opens too, as a membership would (service grants); leave
 # it out for an app that only needs its licence tokens.
 services = ["files", "webdav"]
+# The plugin is optional (README.md, "What the plugin adds"): build it from ./plugin, then
+# uncomment these four lines and the settings below. Its SHA-256 pins the file: change it with it.
+# plugin = "plugins/my-team.wasm"  # relative to this file
+# plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-team.wasm` prints>"
+# http_hosts = ["team.example.com"]                    # the directory's host, and only that one
+# keys = { directory = "keys/my-team-directory.key" }  # signs its posts (X-Gono-Signature); 0600
+
+# The plugin's settings: the organization in members' tokens, and the directory of the app's own
+# server.
+# [products.my-team.settings]
+# seat_claims = true                # the tokens of members with a seat name their organization
+# directory_url = "https://team.example.com/gono/directory"
 
 [products.my-team.tiers.team]
 rank = 1

@@ -3,13 +3,15 @@
 A team buys an app, or this server's services, for its members: an organization has a payer who
 buys seats of the product, and members who accepted the payer's invitation; the payer assigns the
 seats. A member with a seat gets the product's licence tokens and services as if it held the
-entitlement itself. The engine does all of it from the configuration, so this template has no
-plugin.
+entitlement itself. The engine does all of it from the configuration; an optional plugin puts
+the organization in its members' licence tokens and tells the app's own server who joined, left
+or holds a seat.
 
 ```text
 team-seats/
   gono-cloud.toml        # the tables to add to the server's configuration
   pages/my-team/         # its public pages ([pages]): home, purchase text, footer
+  plugin/                # an optional product plugin (Rust, wasm32-wasip2)
 ```
 
 ## How organizations work
@@ -44,7 +46,7 @@ team-seats/
   (taken back, removed, fewer seats, the organization's time ended, dissolved) is told by mail;
   files it stored through the seat's services get the grace period of storage. A plugin of the
   product hears `member-joined`, `member-left`, `seat-assigned` and `seat-removed` with the
-  member's account (`docs/plugins.md`, "Events"); start from T1's plugin to act on them.
+  member's account (`docs/plugins.md`, "Events"); this template's plugin acts on them (below).
 - **Own and seat.** A member that also holds the product itself uses the better of the two: the
   active one, then the higher tier, then the later end; its own on a tie.
 - **Bills.** An admin may make an organization postpaid (one currency, an optional monthly cap):
@@ -79,19 +81,10 @@ cargo build --release --target wasm32-wasip2        # in plugin/, once its crate
 gono-cloud plugin check target/wasm32-wasip2/release/my_team.wasm
 ```
 
-Copy the `.wasm` next to the configuration (`plugins/my-team.wasm`) and add to
-`[products.my-team]` in `gono-cloud.toml`, with the SHA-256 that `plugin check` printed:
-
-```toml
-plugin = "plugins/my-team.wasm"   # relative to the configuration
-plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-team.wasm` prints>"
-http_hosts = ["team.example.com"]                    # the directory's host, and only that one
-keys = { directory = "keys/my-team-directory.key" }  # signs its posts (X-Gono-Signature); 0600
-
-[products.my-team.settings]
-seat_claims = true                # the tokens of members with a seat name their organization
-directory_url = "https://team.example.com/gono/directory"
-```
+Copy the `.wasm` next to the configuration (`plugins/my-team.wasm`), and uncomment `plugin`,
+`plugin_sha256` (the SHA-256 that `plugin check` printed), `http_hosts`, `keys` and the settings
+in `gono-cloud.toml`; leave out `http_hosts`, `keys` and `directory_url` if only `seat_claims` is
+wanted.
 
 To make the crate yours, rename it in `plugin/Cargo.toml` and give it the SDK of the server's
 release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
@@ -115,5 +108,6 @@ repository loads the built component with fake services in
    `[pages] dir`. `gono-cloud config check` shows the product.
 5. Create the organizations of your customers: `gono-cloud org create "Acme" --payer alice`.
 
-A product plugin is optional: to add rules (a webhook on every order), start from the plugin of
-[subscription-licence](../subscription-licence/) and point `plugin` at it.
+For every event of the product, not only the organization's, the plugin of
+[subscription-licence](../subscription-licence/) (T1) shows a webhook; its hooks combine with this
+one's in one plugin.

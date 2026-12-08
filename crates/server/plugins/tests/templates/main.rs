@@ -292,28 +292,6 @@ pub fn sample_with_plugin(template: &str, slug: &str) -> Products {
     Products::from_toml(&lines.join("\n")).unwrap_or_else(|error| panic!("{template}: {error}"))
 }
 
-/// The products of `templates/<template>/gono-cloud.toml` with the plugin turned on as the
-/// README's section "What the plugin adds" says: the keys of its TOML before the first table
-/// added to `[products.<slug>]`, and its tables after the products.
-pub fn sample_with_readme(template: &str, slug: &str) -> Products {
-    let readme = template_file(template, "README.md");
-    let (_, section) = readme.split_once("## What the plugin adds").unwrap();
-    let (_, snippet) = section.split_once("```toml\n").unwrap();
-    let (snippet, _) = snippet.split_once("```").unwrap();
-    let (keys, tables) = snippet.split_once("\n[").unwrap();
-    let keys: Vec<String> = keys.lines().map(pinned).collect();
-    let header = format!("[products.{slug}]");
-    let mut lines = Vec::new();
-    for line in sample_products(template).lines() {
-        lines.push(line.to_owned());
-        if line == header {
-            lines.extend(keys.iter().cloned());
-        }
-    }
-    let products = format!("{}\n\n[{tables}", lines.join("\n"));
-    Products::from_toml(&products).unwrap_or_else(|error| panic!("{template}: {error}"))
-}
-
 /// Whether `line` is a TOML key and value, not prose.
 fn is_key_value(line: &str) -> bool {
     line.split_once(" = ").is_some_and(|(key, _)| {
