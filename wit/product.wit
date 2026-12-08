@@ -23,7 +23,7 @@ interface product-types {
         code,
         /// A paid order.
         order,
-        /// A purchase in a store (a store-style payment channel).
+        /// Reserved: a purchase in a store is a paid order (`order`) of its channel.
         store,
         /// The plugin itself: `commerce.grant`, or text `redeem-foreign` accepted.
         plugin,

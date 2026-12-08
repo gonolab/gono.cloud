@@ -451,7 +451,7 @@ that "exports" a hook has it in this sense.
 | Export | Called | Default |
 | --- | --- | --- |
 | `may-buy` | before an order is placed | allowed |
-| `adjust-grant` | before any grant (admin, code, order, store, trial) | unchanged |
+| `adjust-grant` | before any grant (admin, code, order, trial) | unchanged |
 | `licence-claims` | when a licence token is signed | no extra fields |
 | `redeem` | when an account redeems a valid code of the engine | the code's grant |
 | `redeem-foreign` | for text that is no code of the engine | not accepted |
@@ -489,8 +489,8 @@ refusal stops it, and the buyer reads its `message` as it is: on the purchase pa
 the message in the account's language (`accounts.get`).
 
 **`adjust-grant`** is asked before every grant: an admin's (admin UI and CLI), a code's, a paid
-order's, a store purchase's, a trial's and the plugin's own. The engine takes from the answer
-only:
+order's (a store purchase is one: source `order`), a trial's and the plugin's own. The engine
+takes from the answer only:
 
 - `months` and `days`, each capped at what a plan may be (120 months, 3660 days); both `0`
   keeps the plan's length;
