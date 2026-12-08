@@ -147,6 +147,7 @@ pub async fn run(config_path: &Path, command: OrgCommand) -> anyhow::Result<()> 
             }
             OrgCommand::Billing {
                 org,
+                product,
                 currency,
                 postpaid,
                 cap,
@@ -154,7 +155,7 @@ pub async fn run(config_path: &Path, command: OrgCommand) -> anyhow::Result<()> 
                 let organization = find(&pool, &org).await?;
                 billing(
                     &pool,
-                    &config.products,
+                    metered_product(&config.products, product.as_deref())?,
                     &organization,
                     currency.as_deref(),
                     postpaid.as_deref(),
@@ -256,9 +257,14 @@ async fn show(
         account_name(pool, organization.holder_id).await?
     );
     println!("Created:   {}", format_time(organization.created_at));
-    match credits::get(pool, organization.holder_id).await? {
-        Some(account) => println!(
-            "Billing:   {} {}{}{}",
+    let accounts = credits::of_user(pool, organization.holder_id).await?;
+    if accounts.is_empty() {
+        println!("Billing:   none");
+    }
+    for account in accounts {
+        println!(
+            "Billing:   {}: {} {}{}{}",
+            account.product,
             account.currency,
             if account.postpaid {
                 "postpaid"
@@ -275,8 +281,7 @@ async fn show(
             account
                 .limited
                 .map_or(String::new(), |(_, limit)| format!(", limited ({limit:?})")),
-        ),
-        None => println!("Billing:   none"),
+        );
     }
     let assignments = organizations::assignments(pool, organization.id).await?;
     let members = organizations::members(pool, organization.id).await?;
@@ -326,7 +331,7 @@ async fn show(
             vec![period.username.clone()]
         });
     }
-    let bills = bills::of_user(pool, organization.holder_id, 12).await?;
+    let bills = bills::of_user(pool, organization.holder_id, None, 12).await?;
     if !bills.is_empty() {
         println!();
         let rows: Vec<Vec<String>> = bills
@@ -334,13 +339,14 @@ async fn show(
             .map(|bill| {
                 vec![
                     bill.number.clone(),
+                    bill.product.clone(),
                     format_time(bill.period_start),
                     format!("{} {}", sales::decimal(bill.amount), bill.currency),
                     bill.state.as_str().to_owned(),
                 ]
             })
             .collect();
-        print_table(&["BILL", "FROM", "AMOUNT", "STATE"], &rows);
+        print_table(&["BILL", "PRODUCT", "FROM", "AMOUNT", "STATE"], &rows);
     }
     Ok(())
 }
@@ -375,10 +381,31 @@ fn print_history(
     print_table(&header, &rows);
 }
 
-/// `org billing`.
+/// The product with meters `slug` names, or the only one; `org billing --product`.
+fn metered_product<'a>(
+    products: &'a gono_server_core::products::Products,
+    slug: Option<&str>,
+) -> anyhow::Result<&'a gono_server_core::products::Product> {
+    match slug {
+        Some(slug) => products
+            .metered()
+            .find(|product| product.slug == slug)
+            .with_context(|| format!("{slug} is not a product with meters")),
+        None => {
+            let mut metered = products.metered();
+            let first = metered.next().context("no product has meters")?;
+            if metered.next().is_some() {
+                bail!("several products have meters: name one with --product");
+            }
+            Ok(first)
+        }
+    }
+}
+
+/// `org billing`: changes the organization's billing account of `product`.
 async fn billing(
     pool: &db::Pool,
-    products: &gono_server_core::products::Products,
+    product: &gono_server_core::products::Product,
     organization: &Organization,
     currency: Option<&str>,
     postpaid: Option<&str>,
@@ -389,21 +416,22 @@ async fn billing(
     if currency.is_none() && postpaid.is_none() && cap.is_none() {
         bail!("say what changes: --currency, --postpaid or --cap");
     }
+    let slug = product.slug.as_str();
     if let Some(currency) = currency {
-        let sold = products
-            .metered()
-            .and_then(|product| product.sale.as_ref())
+        let sold = product
+            .sale
+            .as_ref()
             .is_some_and(|sale| sale.currencies().any(|code| code == currency));
         if !sold {
-            bail!("the metered product is not sold in {currency}");
+            bail!("{slug} is not sold in {currency}");
         }
-        credits::set_currency(pool, holder, currency, Actor::Cli.into(), now)
+        credits::set_currency(pool, holder, slug, currency, Actor::Cli.into(), now)
             .await?
             .map_err(|refused| anyhow::anyhow!("cannot set the currency: {refused:?}"))?;
-        println!("{} is billed in {currency}.", organization.name);
+        println!("{} is billed for {slug} in {currency}.", organization.name);
     }
     if postpaid.is_some() || cap.is_some() {
-        let account = credits::get(pool, holder)
+        let account = credits::get(pool, holder, slug)
             .await?
             .context("the organization has no billing account: set --currency first")?;
         let postpaid = match postpaid {
@@ -419,11 +447,11 @@ async fn billing(
                 Some(sales::parse_price(text).map_err(|err| anyhow::anyhow!("--cap {err}"))?)
             }
         };
-        credits::set_postpaid(pool, holder, postpaid, cap, Actor::Cli.into(), now)
+        credits::set_postpaid(pool, holder, slug, postpaid, cap, Actor::Cli.into(), now)
             .await?
             .map_err(|refused| anyhow::anyhow!("cannot change postpaid billing: {refused:?}"))?;
         println!(
-            "{} is {}{}.",
+            "{} is {} for {slug}{}.",
             organization.name,
             if postpaid { "postpaid" } else { "prepaid" },
             cap.map_or(String::new(), |cap| format!(

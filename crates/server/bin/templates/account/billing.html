@@ -1,6 +1,9 @@
 {%- extends "account/frame.html" -%}
 {%- block content %}
 <div class="stack">
+  {%- if !products.is_empty() %}
+  <nav class="tabs page-tabs">{% for link in products %}<a class="tabs__item" href="{{ link.href }}"{% if link.current %} aria-current="page"{% endif %}>{{ link.name }}</a>{% endfor %}</nav>
+  {%- endif %}
   <section class="panel" aria-labelledby="balance-title">
     <div class="panel-head"><div><h2 id="balance-title">{{ chrome.t.billing_balance }}</h2></div>{% if let Some(top_up) = top_up %}<a class="btn sm primary" href="{{ top_up }}">{{ chrome.t.billing_top_up }}</a>{% endif %}</div>
     <div class="panel-body">

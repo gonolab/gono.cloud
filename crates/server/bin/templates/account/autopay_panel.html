@@ -1,5 +1,5 @@
-  <section class="panel" id="autopay" aria-labelledby="autopay-title">
-    <div class="panel-head"><div><h2 id="autopay-title">{{ chrome.t.autopay_title }}</h2><p class="muted small">{{ chrome.t.autopay_intro }}</p></div></div>
+  <section class="panel" id="{{ autopay.anchor }}" aria-labelledby="{{ autopay.anchor }}-title">
+    <div class="panel-head"><div><h2 id="{{ autopay.anchor }}-title">{{ chrome.t.autopay_title }}{% if let Some(name) = autopay.name %} · {{ name }}{% endif %}</h2><p class="muted small">{{ chrome.t.autopay_intro }}</p></div></div>
     {%- if let Some(text) = autopay.state %}
     <div class="panel-body">
       <p class="small">{{ text }}</p>
@@ -17,6 +17,7 @@
     {%- if let Some(form) = autopay.form %}
     <form class="panel-body" method="post" action="{{ form.action }}">
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <input type="hidden" name="product" value="{{ autopay.product }}">
       {%- if autopay.org %}
       <input type="hidden" name="org" value="1">
       {%- endif %}

@@ -50,54 +50,54 @@
       {%- endif %}
     </div>
     {%- endif %}
-    {%- if let Some(billing) = billing %}
-    <div class="panel" id="billing-usage">
-      <div class="panel-head"><div><h2>{{ chrome.t.a_billing_title }}</h2><p class="muted small">{{ chrome.t.a_billing_note }}</p></div></div>
+    {%- for panel in billing %}
+    <div class="panel" id="{{ panel.anchor }}-usage">
+      <div class="panel-head"><div><h2>{{ chrome.t.a_billing_title }}{% if let Some(name) = panel.name %} · {{ name }}{% endif %}</h2><p class="muted small">{{ chrome.t.a_billing_note }}</p></div></div>
       <div class="table-wrap"><table>
         <thead><tr><th>{{ chrome.t.a_billing_month }}</th><th>{{ chrome.t.billing_used }}</th><th>{{ chrome.t.billing_charged }}</th></tr></thead>
         <tbody>
-        {%- for (meter, used, charged) in billing.month %}
+        {%- for (meter, used, charged) in panel.month %}
           <tr><td>{{ meter }}</td><td class="num">{{ used }}</td><td class="num">{{ charged }}</td></tr>
         {%- endfor %}
         </tbody>
       </table></div>
-      {%- if !billing.hours.is_empty() %}
+      {%- if !panel.hours.is_empty() %}
       <div class="panel-body"><h3>{{ chrome.t.a_billing_hours }}</h3></div>
       <div class="table-wrap"><table>
         <thead><tr><th>{{ chrome.t.a_billing_hour }}</th><th>{{ chrome.t.billing_meter }}</th><th>{{ chrome.t.a_billing_counted }}</th><th>{{ chrome.t.a_billing_charged }}</th></tr></thead>
         <tbody>
-        {%- for (hour, meter, counted, charged) in billing.hours %}
+        {%- for (hour, meter, counted, charged) in panel.hours %}
           <tr><td class="num nowrap">{{ hour }}</td><td>{{ meter }}</td><td class="num">{{ counted }}</td><td class="num">{{ charged }}</td></tr>
         {%- endfor %}
         </tbody>
       </table></div>
       {%- endif %}
-      {%- if !billing.bills.is_empty() %}
+      {%- if !panel.bills.is_empty() %}
       <div class="panel-body"><h3>{{ chrome.t.billing_bills }}</h3></div>
       <div class="table-wrap"><table>
         <thead><tr><th>{{ chrome.t.bill_number }}</th><th>{{ chrome.t.bill_month }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
         <tbody>
-        {%- for bill in billing.bills %}
+        {%- for bill in panel.bills %}
           <tr><td class="mono">{% if let Some(order) = bill.order %}<a href="{{ order }}">{{ bill.number }}</a>{% else %}{{ bill.number }}{% endif %}</td><td class="mono">{{ bill.month }}</td><td class="num">{{ bill.amount }}</td><td>{% if bill.unpaid %}<span class="badge warn">{{ bill.state }}</span>{% else %}{{ bill.state }}{% endif %}</td></tr>
         {%- endfor %}
         </tbody>
       </table></div>
       {%- endif %}
       <div class="panel-body"><h3>{{ chrome.t.billing_ledger }}</h3></div>
-      {%- if billing.entries.is_empty() %}
+      {%- if panel.entries.is_empty() %}
       <div class="empty">{{ chrome.t.billing_ledger_none }}</div>
       {%- else %}
       <div class="table-wrap"><table>
         <thead><tr><th>{{ chrome.t.order_when }}</th><th>{{ chrome.t.billing_entry }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.billing_credits }}</th></tr></thead>
         <tbody>
-        {%- for entry in billing.entries %}
+        {%- for entry in panel.entries %}
           <tr><td class="num nowrap">{{ entry.when }}</td><td>{{ entry.kind }}{% if !entry.note.is_empty() %}<div class="muted small">{{ entry.note }}</div>{% endif %}</td><td class="num">{{ entry.amount }}</td><td class="num">{{ entry.balance }}</td></tr>
         {%- endfor %}
         </tbody>
       </table></div>
       {%- endif %}
     </div>
-    {%- endif %}
+    {%- endfor %}
     {%- if let Some(products) = products %}
     {%- for product in products %}
     <div class="panel" id="product-{{ product.slug }}">
@@ -265,10 +265,10 @@
         <button class="btn primary block" type="submit">{{ chrome.t.a_quota_save }}</button>
       </form>
     </div></div>
-    {%- if let Some(billing) = billing %}
-    <div class="panel" id="billing"><div class="panel-body">
-      <h2>{{ chrome.t.billing_balance }}</h2>
-      {%- if let Some(account) = billing.account %}
+    {%- for panel in billing %}
+    <div class="panel" id="{{ panel.anchor }}"><div class="panel-body">
+      <h2>{{ chrome.t.billing_balance }}{% if let Some(name) = panel.name %} · {{ name }}{% endif %}</h2>
+      {%- if let Some(account) = panel.account %}
       {%- if let Some(limited) = account.limited %}
       <div class="flash bad mt-18" role="status">{{ limited }}</div>
       {%- else if account.low %}
@@ -279,27 +279,27 @@
       <p class="muted small">{{ chrome.t.a_billing_none }}</p>
       {%- endif %}
       <form method="post" action="{{ base }}/billing/currency" class="inline-form mt-18">
-        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
-        <select name="currency" aria-label="{{ chrome.t.billing_currency }}">{% for (code, current) in billing.currencies %}<option value="{{ code }}"{% if current %} selected{% endif %}>{{ code }}</option>{% endfor %}</select>
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}"><input type="hidden" name="product" value="{{ panel.slug }}">
+        <select name="currency" aria-label="{{ chrome.t.billing_currency }}">{% for (code, current) in panel.currencies %}<option value="{{ code }}"{% if current %} selected{% endif %}>{{ code }}</option>{% endfor %}</select>
         <button class="btn" type="submit">{{ chrome.t.a_billing_currency_save }}</button>
       </form>
-      {%- if let Some(account) = billing.account %}
+      {%- if let Some(account) = panel.account %}
       <form method="post" action="{{ base }}/billing/adjust" class="mt-18">
-        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}"><input type="hidden" name="product" value="{{ panel.slug }}">
         <h3>{{ chrome.t.a_billing_adjust }}</h3>
-        <label class="field" for="billing-amount"><span>{{ chrome.t.a_billing_adjust_amount }}</span><input id="billing-amount" name="amount" required autocomplete="off" inputmode="decimal" placeholder="10.00"></label>
-        <label class="field" for="billing-note"><span>{{ chrome.t.a_billing_adjust_note }}</span><input id="billing-note" name="note" maxlength="200" autocomplete="off"></label>
+        <label class="field" for="{{ panel.anchor }}-amount"><span>{{ chrome.t.a_billing_adjust_amount }}</span><input id="{{ panel.anchor }}-amount" name="amount" required autocomplete="off" inputmode="decimal" placeholder="10.00"></label>
+        <label class="field" for="{{ panel.anchor }}-note"><span>{{ chrome.t.a_billing_adjust_note }}</span><input id="{{ panel.anchor }}-note" name="note" maxlength="200" autocomplete="off"></label>
         <button class="btn block" type="submit">{{ chrome.t.a_billing_adjust_save }}</button>
       </form>
       <form method="post" action="{{ base }}/billing/postpaid" class="mt-18">
-        <input type="hidden" name="csrf" value="{{ frame.csrf }}">
+        <input type="hidden" name="csrf" value="{{ frame.csrf }}"><input type="hidden" name="product" value="{{ panel.slug }}">
         <label class="check"><input type="checkbox" name="postpaid" value="on"{% if account.postpaid %} checked{% endif %}><span>{{ chrome.t.a_billing_postpaid }}</span></label>
-        <label class="field" for="billing-cap"><span>{{ chrome.t.a_billing_cap }}</span><input id="billing-cap" name="cap" value="{{ account.cap }}" autocomplete="off" inputmode="decimal"></label>
+        <label class="field" for="{{ panel.anchor }}-cap"><span>{{ chrome.t.a_billing_cap }}</span><input id="{{ panel.anchor }}-cap" name="cap" value="{{ account.cap }}" autocomplete="off" inputmode="decimal"></label>
         <button class="btn block" type="submit">{{ chrome.t.a_billing_postpaid_save }}</button>
       </form>
       {%- endif %}
     </div></div>
-    {%- endif %}
+    {%- endfor %}
     <div class="panel"><div class="panel-body">
       <h2>{{ chrome.t.a_account }}</h2>
       <dl class="facts mt-18"><dt>{{ chrome.t.a_user_id }}</dt><dd class="mono">{{ user.id }}</dd><dt>{{ chrome.t.a_created }}</dt><dd>{{ user.created }}</dd><dt>{{ chrome.t.a_changed }}</dt><dd>{{ user.updated }}</dd><dt>{{ chrome.t.a_storage_used }}</dt><dd>{{ user.storage }}</dd><dt>{{ chrome.t.email_title }}</dt><dd>{{ user.email }}</dd><dt>{{ chrome.t.a_created_via }}</dt><dd>{{ user.created_via }}</dd><dt>{{ chrome.t.web_password }}</dt><dd>{% if user.has_password %}{{ chrome.t.a_password_set }}{% else %}{{ chrome.t.a_password_none }}{% endif %}</dd><dt>{{ chrome.t.tf_title }}</dt><dd>{{ user.two_factor }}</dd></dl>

@@ -10,6 +10,7 @@ use gono_server_core::{
     locks::LockStore,
     metering::{Counters, Meter},
     sealing::Key,
+    services::Service,
 };
 use gono_server_dav::ScopedFs;
 
@@ -101,10 +102,10 @@ impl S3State {
         let _ = self.inner.counters.set(counters);
     }
 
-    /// Adds `amount` to `user_id`'s `meter`, when metering is on.
+    /// Adds `amount` to `user_id`'s `meter` of S3, when metering is on.
     pub(crate) fn count(&self, user_id: i64, meter: Meter, amount: u64) {
         if let Some(counters) = self.inner.counters.get() {
-            counters.add(user_id, meter, amount);
+            counters.add(user_id, Service::S3, meter, amount);
         }
     }
 

@@ -8,7 +8,7 @@ plan, which includes an allowance every month.
 | --- | --- | --- |
 | Relayed traffic | ¥0.80 / GB | 20 GB |
 | Downloads | ¥0.50 / GB | 50 GB |
-| Storage | ¥0.01 / GB-day | 10 GB |
+| Storage | ¥0.01 / GB-day | 300 GB-days |
 | Requests | ¥0.05 / 10000 | 100000 |
 
 The monthly plan is ¥20.00. Once your credits are spent, the services fall to their free tier:

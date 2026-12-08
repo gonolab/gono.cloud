@@ -129,11 +129,12 @@
       </form>
     </div>
   </section>
-  {%- if manage.balance.is_some() || !manage.bills.is_empty() %}
+  {%- if !manage.balances.is_empty() || !manage.bills.is_empty() %}
   <section class="panel" id="bills" aria-labelledby="org-bills-title">
     <div class="panel-head"><div><h2 id="org-bills-title">{{ chrome.t.org_bills }}</h2><p class="muted small">{{ chrome.t.org_bills_note }}</p></div></div>
-    {%- if let Some(balance) = manage.balance %}
+    {%- for (product, balance) in manage.balances %}
     <div class="panel-body">
+      {%- if !product.is_empty() %}<h3>{{ product }}</h3>{% endif %}
       {%- if let Some(limited) = balance.limited %}
       <div class="flash bad" role="alert">{{ limited }}</div>
       {%- endif %}
@@ -142,7 +143,7 @@
         <dt>{{ chrome.t.billing_currency }}</dt><dd class="mono">{{ balance.currency }}</dd>
       </dl>
     </div>
-    {%- endif %}
+    {%- endfor %}
     {%- if !manage.bills.is_empty() %}
     <div class="table-wrap"><table>
       <thead><tr><th>{{ chrome.t.bill_number }}</th><th>{{ chrome.t.bill_month }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
@@ -155,9 +156,9 @@
     {%- endif %}
   </section>
   {%- endif %}
-  {%- if let Some(autopay) = manage.autopay %}
+  {%- for autopay in manage.autopays %}
   {%- include "account/autopay_panel.html" %}
-  {%- endif %}
+  {%- endfor %}
   {%- if !manage.orders.is_empty() %}
   <section class="panel" id="orders" aria-labelledby="orders-title">
     <div class="panel-head"><div><h2 id="orders-title">{{ chrome.t.org_orders }}</h2></div></div>

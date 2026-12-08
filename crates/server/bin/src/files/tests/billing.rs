@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use base64::Engine as _;
 use gono_server_core::{
     audit::Actor,
     bills::{self, ISSUE_AFTER_SECS},
@@ -12,7 +13,7 @@ use gono_server_core::{
     metering::{self, Count, HOUR, Meter},
     orders::{self, Status},
     products::Products,
-    services::Services,
+    services::{Service, Services},
     users,
 };
 use gono_server_plugins::{Payment, Plugins, Set};
@@ -23,8 +24,8 @@ use super::{
 
 const GB: u64 = 1_000_000_000;
 
-/// [`REGISTRY`] with meters that grant the web files, a credits plan and the channel
-/// `fake-pay`.
+/// [`REGISTRY`] with meters that grant the web files and the relay, a credits plan and the
+/// channel `fake-pay`.
 pub(super) fn registry() -> String {
     format!(
         "{}
@@ -51,7 +52,10 @@ prices.CNY = \"0.01\"
                 "[products.example-app.sale.prices.CNY]\n",
                 "[products.example-app.sale.prices.CNY]\ncredits-50 = \"50\"\n",
             )
-            .replace("seats = 2\n", "seats = 2\nservices = [\"files\"]\n")
+            .replace(
+                "seats = 2\n",
+                "seats = 2\nservices = [\"files\", \"relay\"]\n",
+            )
     )
 }
 
@@ -71,20 +75,206 @@ pub(super) async fn metered(f: &mut Fixture) -> Arc<Fake> {
     fake
 }
 
-/// Writes `amount` of `meter` for `user` in the hour starting at `hour`.
+/// The product with meters of [`registry`].
+pub(super) const METERED: &str = "example-app";
+
+/// Writes `amount` of `meter` for `user` in the hour starting at `hour`: of the relay for
+/// relayed bytes, else of the web files.
 pub(super) async fn count(f: &Fixture, user: i64, meter: Meter, hour: i64, amount: u64) {
+    let service = match meter {
+        Meter::RelayBytes => Service::Relay,
+        _ => Service::Files,
+    };
     metering::flush(
         &f.state.db,
         "test",
         hour,
         &[Count {
             user_id: user,
+            service,
+            product: METERED.into(),
             meter,
             amount,
         }],
     )
     .await
     .unwrap();
+}
+
+/// Two products with meters: `drive` meters the requests and downloads of WebDAV, `relay-pack`
+/// the relay's traffic. Nothing meters the web file UI.
+const TWO_METERED: &str = r#"
+[products.drive]
+name = "Drive"
+class = "licence-only"
+services = ["webdav"]
+
+[products.drive.plans.credits-10]
+credits = true
+
+[products.drive.sale.prices.CNY]
+credits-10 = "10"
+
+[products.drive.meters.requests]
+unit = 10000
+prices.CNY = "0.01"
+
+[products.drive.meters.download_bytes]
+unit = "1 GB"
+prices.CNY = "0.50"
+
+[products.relay-pack]
+name = "Relay pack"
+class = "licence-only"
+services = ["relay"]
+
+[products.relay-pack.plans.credits-10]
+credits = true
+
+[products.relay-pack.sale.prices.CNY]
+credits-10 = "10"
+
+[products.relay-pack.meters.relay_bytes]
+unit = "1 GB"
+prices.CNY = "0.80"
+"#;
+
+/// D45: each request of WebDAV (direct links and the API of the Nextcloud apps included) and of
+/// the web file UI, and the bytes they send, count under the product with meters that grants
+/// the service; a service no product meters counts nothing.
+#[tokio::test]
+async fn requests_and_downloads_count_for_the_product_that_meters_the_service() {
+    let mut f = fixture().await;
+    f.state.products = Arc::new(Products::from_toml(TWO_METERED).unwrap());
+    let counters = metering::Counters::new(&f.state.products);
+    f.state.metering = Some(counters.clone());
+    let mut browser = Browser::new(&f.state);
+    let basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("alice:{}", f.device))
+    );
+    let put = browser
+        .send(
+            "PUT",
+            "/remote.php/dav/files/alice/hello.txt",
+            &[("Authorization", &basic)],
+            axum::body::Body::from("hello, world"),
+        )
+        .await;
+    assert!(put.status.is_success(), "{}", put.status);
+    let got = browser
+        .send(
+            "GET",
+            "/remote.php/dav/files/alice/hello.txt",
+            &[("Authorization", &basic)],
+            axum::body::Body::empty(),
+        )
+        .await;
+    assert_eq!(got.status, StatusCode::OK);
+    let user = browser
+        .send(
+            "GET",
+            "/ocs/v2.php/cloud/user?format=json",
+            &[("Authorization", &basic), ("OCS-APIRequest", "true")],
+            axum::body::Body::empty(),
+        )
+        .await;
+    assert_eq!(user.status, StatusCode::OK, "{}", user.text());
+    // The web file UI is no product's: not counted.
+    browser.sign_in().await;
+    assert_eq!(
+        browser.get("/apps/files/hello.txt?download").await.status,
+        StatusCode::OK
+    );
+
+    let alice = super::commerce::alice_id(&f).await;
+    let mut counts = counters.take();
+    counts.sort_by_key(|count| count.meter.as_str());
+    assert_eq!(
+        counts,
+        [
+            Count {
+                user_id: alice,
+                service: Service::Webdav,
+                product: "drive".into(),
+                meter: Meter::DownloadBytes,
+                amount: 12,
+            },
+            Count {
+                user_id: alice,
+                service: Service::Webdav,
+                product: "drive".into(),
+                meter: Meter::Requests,
+                amount: 3,
+            },
+        ]
+    );
+}
+
+/// D45: each product with meters is paid for on its own; the billing tab switches between them.
+#[tokio::test]
+async fn the_billing_tab_shows_each_product_with_meters() {
+    let mut f = fixture().await;
+    f.state.products = Arc::new(Products::from_toml(TWO_METERED).unwrap());
+    metering::keep_services(&f.state.db, &f.state.products)
+        .await
+        .unwrap();
+    let alice = super::commerce::alice_id(&f).await;
+    credits::set_currency(
+        &f.state.db,
+        alice,
+        "relay-pack",
+        "CNY",
+        Actor::Admin.into(),
+        0,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    credits::adjust(
+        &f.state.db,
+        alice,
+        "relay-pack",
+        700,
+        Some("welcome"),
+        Actor::Admin.into(),
+        0,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+
+    // The first product by default: no billing account of it yet.
+    let text = browser.get("/account/billing").await.text();
+    for shown in [
+        "href=\"/account/billing?product=drive\" aria-current=\"page\">Drive</a>",
+        "href=\"/account/billing?product=relay-pack\">Relay pack</a>",
+        "No credits yet.",
+        "Downloads",
+        "Requests",
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    assert!(!text.contains("Relayed traffic"), "{text}");
+    let text = browser
+        .get("/account/billing?product=relay-pack")
+        .await
+        .text();
+    for shown in [
+        "href=\"/account/billing?product=relay-pack\" aria-current=\"page\">Relay pack</a>",
+        "<b>¥7.00</b>",
+        "welcome",
+        "Relayed traffic",
+    ] {
+        assert!(text.contains(shown), "{shown} is missing: {text}");
+    }
+    assert!(!text.contains("Downloads"), "{text}");
+    assert_eq!(
+        browser.get("/account/billing?product=nope").await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 /// Charges what ended by `at`.
@@ -189,7 +379,10 @@ async fn the_billing_tab_sells_credits_and_charges_usage_to_them() {
     let hour = metering::hour_of(now) - 2 * HOUR;
     count(&f, alice, Meter::RelayBytes, hour, 12 * GB).await;
     charge(&f, now).await;
-    let account = credits::get(&f.state.db, alice).await.unwrap().unwrap();
+    let account = credits::get(&f.state.db, alice, METERED)
+        .await
+        .unwrap()
+        .unwrap();
     // 12 GB at ¥0.80, nothing included without a plan.
     assert_eq!(account.balance, 5000 - 960);
 
@@ -230,14 +423,22 @@ async fn a_postpaid_bill_is_paid_on_its_page() {
     offer_products(&mut f).await;
     let fake = metered(&mut f).await;
     let alice = super::commerce::alice_id(&f).await;
-    credits::set_currency(&f.state.db, alice, "CNY", Actor::Admin.into(), 0)
+    credits::set_currency(&f.state.db, alice, METERED, "CNY", Actor::Admin.into(), 0)
         .await
         .unwrap()
         .unwrap();
-    credits::set_postpaid(&f.state.db, alice, true, None, Actor::Admin.into(), 0)
-        .await
-        .unwrap()
-        .unwrap();
+    credits::set_postpaid(
+        &f.state.db,
+        alice,
+        METERED,
+        true,
+        None,
+        Actor::Admin.into(),
+        0,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     // 12 GB relayed 40 days ago: last month's bill or the one before, issued since.
     let now = db::unix_now();
     let hour = metering::hour_of(now - 40 * 86_400);
@@ -363,9 +564,9 @@ async fn a_due_deletion_waits_for_an_unpaid_bill() {
     };
     due(now - 60).await.unwrap();
     sqlx::query(
-        "INSERT INTO bills (id, number, user_id, currency, period_start, period_end, amount, \
-         state, issued_at, due_at, created_at, updated_at) \
-         VALUES (1, 'B1ABCDEFGH', ?, 'CNY', ?, ?, 1000, 'issued', ?, ?, ?, ?)",
+        "INSERT INTO bills (id, number, user_id, product, currency, period_start, period_end, \
+         amount, state, issued_at, due_at, created_at, updated_at) \
+         VALUES (1, 'B1ABCDEFGH', ?, 'example-app', 'CNY', ?, ?, 1000, 'issued', ?, ?, ?, ?)",
     )
     .bind(alice.id)
     .bind(asked)

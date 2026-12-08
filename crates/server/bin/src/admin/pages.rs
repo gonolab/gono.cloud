@@ -398,7 +398,7 @@ pub struct UserPage {
     /// What it stores and its quota.
     pub quota: super::quota::QuotaPanel,
     /// Its metered usage, credits and bills; `None` while the server meters nothing.
-    pub billing: Option<super::billing::BillingPanel>,
+    pub billing: Vec<super::billing::BillingPanel>,
     /// Its auto-renewal mandates, newest first.
     pub mandates: Vec<super::mandates::MandateRow>,
 }

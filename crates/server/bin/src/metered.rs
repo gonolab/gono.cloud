@@ -1,6 +1,8 @@
-//! Metered downloads of the HTTP server ([`gono_server_core::metering`]): the bytes of files
-//! sent by WebDAV `GET`s, direct links and the web file UI (downloads, previews and zip
-//! archives), counted for the account that reads them. S3 counts its own, for the buckets'
+//! Metered usage of the HTTP server ([`gono_server_core::metering`]): the requests of WebDAV
+//! and of the web file UI, and the bytes of files they send (WebDAV `GET`s, direct links,
+//! downloads, previews and zip archives), counted for the account that reads them under the
+//! service that serves them: WebDAV (direct links included) or the web file UI. The product
+//! with meters that grants the service meters it (D45). S3 counts its own, for the buckets'
 //! owners (anonymous reads of public buckets included).
 //!
 //! A response is counted when it is made, by its `Content-Length`: a client that goes away
@@ -25,6 +27,7 @@ use gono_server_core::{
     mandates::{self, Collected, Collection},
     metering::{self, Counters, Meter},
     products::Products,
+    services::Service,
     users,
 };
 use tokio::task::JoinHandle;
@@ -37,9 +40,22 @@ use crate::{
     mail::{self, Composed, Mailer},
 };
 
-/// Counts the body of `response` to a `GET` (`method`) as `user_id`'s downloaded bytes, when
-/// metering is on and it succeeded.
-pub(crate) fn count_response(state: &AppState, user_id: i64, method: &Method, response: &Response) {
+/// Counts a request of `user_id` to `service`, when metering is on.
+pub(crate) fn count_request(state: &AppState, user_id: i64, service: Service) {
+    if let Some(counters) = &state.metering {
+        counters.add(user_id, service, Meter::Requests, 1);
+    }
+}
+
+/// Counts the body of `response` to a `GET` (`method`) of `service` as `user_id`'s downloaded
+/// bytes, when metering is on and it succeeded.
+pub(crate) fn count_response(
+    state: &AppState,
+    user_id: i64,
+    service: Service,
+    method: &Method,
+    response: &Response,
+) {
     let Some(counters) = &state.metering else {
         return;
     };
@@ -52,21 +68,22 @@ pub(crate) fn count_response(state: &AppState, user_id: i64, method: &Method, re
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     if let Some(length) = length {
-        counters.add(user_id, Meter::DownloadBytes, length);
+        counters.add(user_id, service, Meter::DownloadBytes, length);
     }
 }
 
-/// `stream`, counting the bytes that pass as `user_id`'s downloaded bytes when `counters` is
-/// set.
+/// `stream`, counting the bytes that pass as `user_id`'s downloaded bytes of `service` when
+/// `counters` is set.
 pub(crate) fn counting<S, E>(
     counters: Option<Counters>,
     user_id: i64,
+    service: Service,
     stream: S,
 ) -> impl Stream<Item = Result<Bytes, E>>
 where
     S: Stream<Item = Result<Bytes, E>>,
 {
-    let slot = counters.map(|counters| counters.slot(user_id, Meter::DownloadBytes));
+    let slot = counters.and_then(|counters| counters.slot(user_id, service, Meter::DownloadBytes));
     stream.inspect(move |item| {
         if let (Some(slot), Ok(bytes)) = (&slot, item) {
             slot.add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
@@ -94,7 +111,7 @@ const PER_PASS: i64 = 100;
 pub struct Metering {
     /// The database.
     pub db: db::Pool,
-    /// `[products.*]`: the metered product's prices.
+    /// `[products.*]`: the prices of the products with meters.
     pub products: Arc<Products>,
     /// What this instance counted.
     pub counters: Counters,
@@ -129,14 +146,16 @@ impl Metering {
         if !crate::janitor::holds(&self.db, "metering", LEASE_SECS, now).await {
             return;
         }
-        if let Err(err) = metering::sample_storage(&self.db, metering::hour_of(now)).await {
+        if let Err(err) =
+            metering::sample_storage(&self.db, &self.products, metering::hour_of(now)).await
+        {
             tracing::warn!(error = %err, "cannot sample the storage of metered accounts");
         }
         loop {
             match metering::charge(&self.db, &self.products, now, CHARGE_BATCH).await {
                 Ok(charged) => {
-                    for user in &charged.limited {
-                        tracing::info!(user, "metered services fell to their free tier");
+                    for (user, product) in &charged.limited {
+                        tracing::info!(user, product, "metered services fell to their free tier");
                     }
                     if i64::try_from(charged.accounts).unwrap_or(0) < CHARGE_BATCH {
                         break;
@@ -173,7 +192,6 @@ impl Metering {
     /// or for an account without an address, they are only recorded: the account sees its
     /// state on the billing page.
     async fn notify(&self, now: i64) {
-        let offset = self.products.metered().map_or(0, metering::offset_of);
         match credits::due_notices(&self.db, PER_PASS).await {
             Ok(due) => {
                 for due in due {
@@ -185,6 +203,7 @@ impl Metering {
                             mail::credits_notice(
                                 &self.base_url,
                                 username,
+                                (&self.products, &account.product),
                                 &due.notice,
                                 &balance,
                                 &cap,
@@ -192,8 +211,14 @@ impl Metering {
                         })
                         .await;
                     if sent
-                        && let Err(err) =
-                            credits::noticed(&self.db, account.user_id, &due.notice, now).await
+                        && let Err(err) = credits::noticed(
+                            &self.db,
+                            account.user_id,
+                            &account.product,
+                            &due.notice,
+                            now,
+                        )
+                        .await
                     {
                         tracing::warn!(error = %err, "cannot record a notice of credits");
                     }
@@ -217,10 +242,10 @@ impl Metering {
                             mail::bill_notice(
                                 &self.base_url,
                                 username,
+                                &self.products,
                                 &bill,
                                 notice,
                                 &amount,
-                                offset,
                                 |lang| collection_note(lang, collection.as_ref()),
                             )
                         })

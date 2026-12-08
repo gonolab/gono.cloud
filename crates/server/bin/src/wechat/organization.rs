@@ -252,10 +252,14 @@ async fn managed(
         .map(|period| period_json(state, period))
         .collect::<Vec<_>>()
         .into();
-    body["account"] = credits::get(&state.db, organization.holder_id)
+    // The organization's billing accounts, one per product with meters (D45); `account` is the
+    // one of the first product with meters, as before several products could meter usage.
+    let accounts: Vec<Value> = credits::of_user(&state.db, organization.holder_id)
         .await?
+        .iter()
         .map(|account| {
             json!({
+                "product": account.product,
                 "currency": account.currency,
                 "balance": account.balance,
                 "postpaid": account.postpaid,
@@ -263,8 +267,15 @@ async fn managed(
                 "limited": account.limited.map(|(_, limit)| limit.as_str()),
             })
         })
+        .collect();
+    let first = state.products.metered().next().map(|product| &product.slug);
+    body["account"] = accounts
+        .iter()
+        .find(|account| first.is_some_and(|slug| account["product"] == slug.as_str()))
+        .cloned()
         .into();
-    body["bills"] = bills::of_user(&state.db, organization.holder_id, LISTED)
+    body["accounts"] = accounts.into();
+    body["bills"] = bills::of_user(&state.db, organization.holder_id, None, LISTED)
         .await?
         .iter()
         .filter(|bill| bill.state != bills::State::Void)

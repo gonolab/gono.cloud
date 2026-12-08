@@ -540,7 +540,7 @@ impl Engine {
 
     /// Places the order that pays bill `number` of `purchase.user_id` and starts paying it
     /// through `purchase.pay`, as [`Engine::checkout`] does for a plan ([`bills::order`]); the
-    /// purchase's `ask` names the metered product and the bill's currency.
+    /// purchase's `ask` names the bill's product and currency.
     pub async fn pay_bill(
         &self,
         number: &str,
@@ -549,7 +549,11 @@ impl Engine {
         let Pay::Channel { channel, method } = purchase.pay else {
             return Ok(Err(CheckoutError::NoMethod));
         };
-        let Some(sale) = self.products.metered().and_then(|p| p.sale.as_ref()) else {
+        let Some(sale) = self
+            .products
+            .find(purchase.ask.product)
+            .and_then(|p| p.sale.as_ref())
+        else {
             return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotOnSale)));
         };
         let offered = self

@@ -3,12 +3,14 @@
 //!
 //! | Request | What it does |
 //! |---|---|
-//! | `GET /gono/v1/wechat/billing/autopay?organization=` | The live mandate of bills, the channels that sign one, the postpaid cap and the consent text. |
-//! | `POST /gono/v1/wechat/billing/autopay` `{channel, cap, organization}` | Starts signing: the mandate and the call the mini program makes. |
+//! | `GET /gono/v1/wechat/billing/autopay?product=&organization=` | The live mandate of the product's bills, the channels that sign one, the postpaid cap and the consent text. |
+//! | `POST /gono/v1/wechat/billing/autopay` `{product, channel, cap, organization}` | Starts signing: the mandate and the call the mini program makes. |
 //! | `POST /gono/v1/wechat/billing/autopay/check` `{mandate}` | Asks the channel whether it was signed (after the call). |
 //! | `POST /gono/v1/wechat/billing/autopay/cancel` `{mandate}` | Cancels it. |
 //!
-//! With `organization=true` the payer reads and signs automatic payment of the bills of the
+//! Each product with meters has its own bills, and its own automatic payment (D45): `product`
+//! is its slug, the first product with meters by default, as on `billing`. With
+//! `organization=true` the payer reads and signs automatic payment of the bills of the
 //! organization it pays for; check and cancel take the organization's mandates as its own.
 
 use std::net::{IpAddr, SocketAddr};
@@ -55,9 +57,13 @@ async fn caller(
     Ok((account, client))
 }
 
-/// The live mandate of bills of `user_id` as JSON, or `null`.
-async fn live_json(state: &AppState, user_id: i64) -> Result<Value, gono_server_core::Error> {
-    Ok(mandates::of_bills(&state.db, user_id)
+/// The live mandate of the bills of `product` of `user_id` as JSON, or `null`.
+async fn live_json(
+    state: &AppState,
+    user_id: i64,
+    product: &str,
+) -> Result<Value, gono_server_core::Error> {
+    Ok(mandates::of_bills(&state.db, user_id, product)
         .await?
         .map_or(Value::Null, |mandate| mandate_json(&mandate, None)))
 }
@@ -65,17 +71,22 @@ async fn live_json(state: &AppState, user_id: i64) -> Result<Value, gono_server_
 /// The query of [`show`].
 #[derive(Debug, Default, Deserialize)]
 pub struct AutopayQuery {
+    /// The product with meters; the first by default.
+    #[serde(default)]
+    product: Option<String>,
     /// The organization the account pays for.
     #[serde(default)]
     organization: bool,
 }
 
-/// `GET /gono/v1/wechat/billing/autopay?organization=`: `autopay` (the live mandate of bills,
-/// pending or active, or `null`: its `price` is the cap per bill), `postpaid` (the account is
-/// postpaid: only then may it sign), `currency`, `cap` (the postpaid cap, the most a cap may
-/// be, or `null` when there is none), `channels` (`{channel, label}`, the channels that sign
-/// mandates of bills in the currency; empty: automatic payment is not offered) and `consent`
-/// (the text to agree to, in Chinese). `404 not_found` while the server meters nothing.
+/// `GET /gono/v1/wechat/billing/autopay?product=&organization=`: `product` (the slug of the
+/// product with meters asked for, the first by default), `autopay` (the live mandate of its
+/// bills, pending or active, or `null`: its `price` is the cap per bill), `postpaid` (the
+/// account is postpaid for the product: only then may it sign), `currency`, `cap` (the
+/// postpaid cap, the most a cap may be, or `null` when there is none), `channels` (`{channel,
+/// label}`, the channels of the product's sale that sign mandates of bills in the currency;
+/// empty: automatic payment is not offered) and `consent` (the text to agree to, in Chinese).
+/// `404 not_found` for a product without meters, or while the server meters nothing.
 pub async fn show(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -90,16 +101,15 @@ pub async fn show(
         Ok(buyer_id) => buyer_id,
         Err(response) => return *response,
     };
-    let Some(sale) = state
-        .products
-        .metered()
-        .and_then(|product| product.sale.as_ref())
+    let Some(product) =
+        crate::files::account::billing::metered_product(&state.products, query.product.as_deref())
     else {
         return error(StatusCode::NOT_FOUND, "not_found");
     };
+    let slug = product.slug.as_str();
     let found = async {
-        let billing = credits::get(&state.db, buyer_id).await?;
-        let autopay = live_json(&state, buyer_id).await?;
+        let billing = credits::get(&state.db, buyer_id, slug).await?;
+        let autopay = live_json(&state, buyer_id, slug).await?;
         Ok::<_, gono_server_core::Error>((billing, autopay))
     }
     .await;
@@ -110,7 +120,10 @@ pub async fn show(
     let postpaid = billing.as_ref().is_some_and(|billing| billing.postpaid);
     let engine = Engine::of(&state);
     let mut channels = Vec::new();
-    if let Some(billing) = billing.as_ref().filter(|billing| billing.postpaid) {
+    if let (Some(billing), Some(sale)) = (
+        billing.as_ref().filter(|billing| billing.postpaid),
+        product.sale.as_ref(),
+    ) {
         for channel in engine.bill_channels(sale, &billing.currency).await {
             let label = engine.channel_label(&channel, Lang::Zh).await;
             channels.push(json!({ "channel": channel, "label": label }));
@@ -120,6 +133,7 @@ pub async fn show(
     json(
         StatusCode::OK,
         &json!({
+            "product": slug,
             "autopay": autopay,
             "postpaid": postpaid,
             "currency": billing.as_ref().map(|billing| billing.currency.clone()),
@@ -137,6 +151,9 @@ pub async fn show(
 /// The body of [`sign`].
 #[derive(Debug, Deserialize)]
 struct SignRequest {
+    /// The product with meters whose bills it pays; the first by default.
+    #[serde(default)]
+    product: Option<String>,
     channel: String,
     /// The cap per bill in minor units; the postpaid cap when missing.
     #[serde(default)]
@@ -145,9 +162,10 @@ struct SignRequest {
     organization: bool,
 }
 
-/// `POST /gono/v1/wechat/billing/autopay` `{channel, cap, organization}`: starts automatic
-/// payment of bills through `channel` (one of `channels`) up to `cap` per bill, once the
-/// signer agreed to `consent`. `201 {autopay, call}`: `call` is what the channel asks the mini
+/// `POST /gono/v1/wechat/billing/autopay` `{product, channel, cap, organization}`: starts
+/// automatic payment of the bills of `product` (the first product with meters by default)
+/// through `channel` (one of `channels`) up to `cap` per bill, once the signer agreed to
+/// `consent`. `201 {autopay, call}`: `call` is what the channel asks the mini
 /// program to do (for WeChat Pay `{"navigateToMiniProgram": {...}}` to sign); then [`check`].
 /// `409` with `not_postpaid`, `cap`, `renewing` (it is on already) or a checkout's refusals,
 /// `503 channel_unavailable`.
@@ -169,12 +187,19 @@ pub async fn sign(
         Ok(buyer_id) => buyer_id,
         Err(response) => return *response,
     };
+    let Some(product) = crate::files::account::billing::metered_product(
+        &state.products,
+        request.product.as_deref(),
+    ) else {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    };
     let openid = match openid(&state, account.identity_id).await {
         Ok(openid) => openid,
         Err(response) => return *response,
     };
     let sign = SignBills {
         user_id: buyer_id,
+        product: &product.slug,
         cap: request.cap,
         channel: &request.channel,
         client: Client::MiniProgram,
@@ -239,9 +264,9 @@ async fn own_mandate(
     }
 }
 
-/// `{autopay}` of `user_id` afterwards.
-async fn answer(state: &AppState, user_id: i64) -> Response {
-    match live_json(state, user_id).await {
+/// `{autopay}` of the bills of `mandate`'s product of its account afterwards.
+async fn answer(state: &AppState, mandate: &Mandate) -> Response {
+    match live_json(state, mandate.user_id, &mandate.product).await {
         Ok(autopay) => json(StatusCode::OK, &json!({ "autopay": autopay })),
         Err(err) => database(&err, "read automatic payment"),
     }
@@ -262,7 +287,7 @@ pub async fn check(
     if let Err(err) = Engine::of(&state).check_mandate(&mandate).await {
         return database(&err, "check a mandate");
     }
-    answer(&state, mandate.user_id).await
+    answer(&state, &mandate).await
 }
 
 /// `POST /gono/v1/wechat/billing/autopay/cancel` `{mandate}`: cancels automatic payment at
@@ -288,5 +313,5 @@ pub async fn cancel(
     {
         return database(&err, "cancel automatic payment");
     }
-    answer(&state, mandate.user_id).await
+    answer(&state, &mandate).await
 }

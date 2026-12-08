@@ -30,14 +30,15 @@
 //!   signed mandate that ends.
 //! - **Retention.** Like orders, mandates of a deleted account are anonymized
 //!   ([`crate::orders::anonymize_in`]) and purged with them.
-//! - **Bills** (D42, [`Pays::Bills`]): a mandate may pay the account's postpaid bills instead
-//!   of a plan ([`crate::bills`]). It is signed alone, for a cap (`price`: the postpaid cap or a
-//!   lower one the signer chose) and in the currency of the account's bills. Each bill issued
-//!   after it was signed, in its currency and at most its cap, is collected through it
-//!   ([`collect_bill`], [`place_bill`]): an order pays the bill, noticed and charged like a
-//!   renewal. A charge that fails leaves the bill to its page and the overdue rules
-//!   (`collection` `failed`); [`MAX_BILL_FAILURES`] bills in a row that fail end the mandate.
-//!   An account has at most one live mandate of bills.
+//! - **Bills** (D42, [`Pays::Bills`]): a mandate may pay the account's postpaid bills of a
+//!   metered product (its `product`, D45) instead of a plan ([`crate::bills`]). It is signed
+//!   alone, for a cap (`price`: the product's postpaid cap or a lower one the signer chose) and
+//!   in the currency of the product's bills. Each bill of the product issued after it was
+//!   signed, in its currency and at most its cap, is collected through it ([`collect_bill`],
+//!   [`place_bill`]): an order pays the bill, noticed and charged like a renewal. A charge that
+//!   fails leaves the bill to its page and the overdue rules (`collection` `failed`);
+//!   [`MAX_BILL_FAILURES`] bills in a row that fail end the mandate. An account has at most one
+//!   live mandate of bills per metered product.
 //! - **Organizations** (D43, [`crate::organizations`]): the payer signs for the organization,
 //!   whose holder account is the mandate's. A renewal of a plan renews the add-on seats the
 //!   holder has with it, at the tier's seat price for the plan's months
@@ -463,14 +464,16 @@ pub async fn current(pool: &Pool, user_id: i64, product: &str) -> Result<Option<
     row.map(Mandate::try_from).transpose()
 }
 
-/// The live mandate of bills of account `user_id` (pending or active), if any.
-pub async fn of_bills(pool: &Pool, user_id: i64) -> Result<Option<Mandate>> {
+/// The live mandate of account `user_id` that pays the bills of metered product `product`
+/// (pending or active), if any.
+pub async fn of_bills(pool: &Pool, user_id: i64, product: &str) -> Result<Option<Mandate>> {
     let sql = format!(
-        "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND kind = 'bills' \
-         AND state IN ('pending', 'active') ORDER BY id DESC LIMIT 1"
+        "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND product = ? \
+         AND kind = 'bills' AND state IN ('pending', 'active') ORDER BY id DESC LIMIT 1"
     );
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
+        .bind(product)
         .fetch_optional(pool)
         .await?;
     row.map(Mandate::try_from).transpose()
@@ -569,10 +572,10 @@ pub async fn create(
     if new.price <= 0 {
         return Ok(Err(Refusal::Price));
     }
-    // A plan's mandates are one per product, bills' one per account.
+    // One mandate of an account renews a product's plan, one pays a metered product's bills.
     let same = match new.pays {
         Pays::Plan => "user_id = ? AND kind = 'plan' AND product = ?",
-        Pays::Bills => "user_id = ? AND kind = 'bills' AND ? IS NOT NULL",
+        Pays::Bills => "user_id = ? AND kind = 'bills' AND product = ?",
     };
     let mut tx = db::begin_immediate(pool).await?;
     let renewing: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -1776,9 +1779,9 @@ pub enum Collected {
     NoMandate,
 }
 
-/// Marks issued `bill` to be collected through its account's mandate of bills (D42), if the
-/// account has an active one that was signed before the bill was issued, in the bill's
-/// currency: collecting, and the renewal job looks at the mandate now; or over the cap, when
+/// Marks issued `bill` to be collected through its account's mandate of the bills of its
+/// product (D42), if the account has an active one that was signed before the bill was issued,
+/// in the bill's currency: collecting, and the renewal job looks at the mandate now; or over the cap, when
 /// the bill comes to more than the mandate's cap. A bill marked before is left as it is.
 pub async fn collect_bill(pool: &Pool, bill: &crate::bills::Bill, now: i64) -> Result<Collected> {
     let Some(issued_at) = bill.issued_at else {
@@ -1786,11 +1789,13 @@ pub async fn collect_bill(pool: &Pool, bill: &crate::bills::Bill, now: i64) -> R
     };
     let mut tx = db::begin_immediate(pool).await?;
     let sql = format!(
-        "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND kind = 'bills' \
-         AND state = 'active' AND currency = ? AND signed_at <= ? ORDER BY id DESC LIMIT 1"
+        "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND product = ? \
+         AND kind = 'bills' AND state = 'active' AND currency = ? AND signed_at <= ? \
+         ORDER BY id DESC LIMIT 1"
     );
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(bill.user_id)
+        .bind(&bill.product)
         .bind(&bill.currency)
         .bind(issued_at)
         .fetch_optional(&mut *tx)

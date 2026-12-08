@@ -3,15 +3,17 @@
 //!
 //! | Request | What it does |
 //! |---|---|
-//! | `POST /account/billing/autopay` | Starts signing ([`sign`]): `channel`, `cap` (empty for the postpaid cap), the ticked `agree`, and `org=1` for the organization. On to the channel's page, or its QR code. |
+//! | `POST /account/billing/autopay` | Starts signing ([`sign`]): `product` (the product with meters, the first by default), `channel`, `cap` (empty for the postpaid cap), the ticked `agree`, and `org=1` for the organization. On to the channel's page, or its QR code. |
 //! | `GET /account/billing/autopay/<id>` | Asks the channel whether it was signed ([`check`]), where channels send the signer back to; then the tab. |
 //! | `POST /account/billing/autopay/<id>/cancel` | Cancels it ([`cancel`]); bills already paid stay paid. |
 //!
-//! The panel shows only to a postpaid account whose server sells the metered product through a
-//! channel that charges a different amount each time (`supports.bills`), or that has a live
-//! mandate of bills. Its consent text is above an unticked box; the cap is at most the
-//! account's postpaid cap. Refusals come back to the tab as `?failed=autopay-<code>`, notices
-//! as `?done=autopay-<what>`.
+//! Each product with meters has its own bills (D45), and its own panel: on the billing tab of
+//! the product shown, on the organization tab one for each. A panel shows only to an account
+//! postpaid for the product, when the product's sale has a channel that charges a different
+//! amount each time (`supports.bills`), or when the product's bills have a live mandate. Its
+//! consent text is above an unticked box; the cap is at most the account's postpaid cap for the
+//! product. Refusals come back to the tab of the product as `?failed=autopay-<code>`, notices as
+//! `?done=autopay-<what>`.
 
 use std::net::SocketAddr;
 
@@ -26,7 +28,9 @@ use gono_server_core::{
     audit::Actor,
     credits,
     mandates::{self, EndReason, Mandate, Pays, State as MandateState},
-    organizations, sales,
+    organizations,
+    products::Product,
+    sales,
 };
 use gono_server_plugins::payment_types::Action;
 use serde::Deserialize;
@@ -36,7 +40,7 @@ use crate::{
     app::AppState,
     client_ip::client_ip,
     files::{Visitor, internal, not_found},
-    i18n::{Text, fill},
+    i18n::{Lang, Text, fill},
     payments::{self, Engine},
     renewals::{SignBills, SignError, Signing},
     web::{self, Nav, page},
@@ -50,6 +54,13 @@ pub const PATH: &str = "/account/billing/autopay";
 pub struct AutopayPanel {
     /// The bills are the organization's.
     pub org: bool,
+    /// The slug of the product with meters whose bills it pays.
+    pub product: String,
+    /// The panel's id: `autopay` for the first product with meters, `autopay-<slug>` for the
+    /// others.
+    pub anchor: String,
+    /// The product's name, while several products have meters.
+    pub name: Option<String>,
     /// Its live mandate, in words: active, or waiting for the signature.
     pub state: Option<String>,
     /// It waits for the signature: "I have signed".
@@ -97,27 +108,52 @@ fn tab_path(org: bool) -> &'static str {
     }
 }
 
-fn back(org: bool, query: &str) -> Response {
-    web::see_other(&format!("{}?{query}#autopay", tab_path(org)), &[])
+/// The id of the panel of `product`'s bills on its tab.
+fn anchor(state: &AppState, product: &str) -> String {
+    match state.products.metered().next() {
+        Some(first) if first.slug != product => format!("autopay-{product}"),
+        _ => "autopay".to_owned(),
+    }
 }
 
-/// The panel for the bills of account `account_id` (`org`: the organization's holder), with
-/// its billing account, if it is shown.
+/// Back to the panel of `product`'s bills on its tab, with `query`.
+fn back(state: &AppState, org: bool, product: &str, query: &str) -> Response {
+    web::see_other(
+        &format!(
+            "{}?product={product}&{query}#{}",
+            tab_path(org),
+            anchor(state, product)
+        ),
+        &[],
+    )
+}
+
+/// The panel for the bills of metered `product` of account `account_id` (`org`: the
+/// organization's holder), with its billing account of the product, if it is shown.
 pub(super) async fn panel(
     state: &AppState,
     visitor: &Visitor,
     account_id: i64,
+    product: &Product,
     account: Option<&credits::Account>,
     org: bool,
 ) -> gono_server_core::Result<Option<AutopayPanel>> {
     let t = visitor.t();
     let lang = visitor.lang();
     let engine = Engine::of(state);
-    if let Some(mandate) = mandates::of_bills(&state.db, account_id).await? {
+    let name = state
+        .products
+        .metered()
+        .nth(1)
+        .map(|_| product.name(lang == Lang::Zh).to_owned());
+    if let Some(mandate) = mandates::of_bills(&state.db, account_id, &product.slug).await? {
         let channel = engine.channel_label(&mandate.channel, lang).await;
         let pending = mandate.state == MandateState::Pending;
         return Ok(Some(AutopayPanel {
             org,
+            product: product.slug.clone(),
+            anchor: anchor(state, &product.slug),
+            name,
             state: Some(if pending {
                 fill(t.autopay_pending, &[&channel])
             } else {
@@ -133,10 +169,7 @@ pub(super) async fn panel(
     }
     let (Some(account), Some(sale)) = (
         account.filter(|account| account.postpaid),
-        state
-            .products
-            .metered()
-            .and_then(|product| product.sale.as_ref()),
+        product.sale.as_ref(),
     ) else {
         return Ok(None);
     };
@@ -157,6 +190,9 @@ pub(super) async fn panel(
     }
     Ok(Some(AutopayPanel {
         org,
+        product: product.slug.clone(),
+        anchor: anchor(state, &product.slug),
+        name,
         state: None,
         check: None,
         cancel: None,
@@ -215,6 +251,9 @@ pub struct SignForm {
     /// `1` for the organization the visitor pays for.
     #[serde(default)]
     org: String,
+    /// The product with meters whose bills it pays; the first by default.
+    #[serde(default)]
+    product: String,
     #[serde(default)]
     channel: String,
     /// "500.00", or empty for the postpaid cap.
@@ -253,23 +292,30 @@ pub async fn sign(
         Err(response) => return *response,
     };
     let org = !form.org.is_empty();
+    let Some(product) =
+        super::billing::metered_product(&state.products, Some(form.product.as_str()))
+    else {
+        return not_found(&visitor);
+    };
+    let slug = product.slug.as_str();
     let account_id = match account_of(&state, &visitor, org).await {
         Ok(Some(account_id)) => account_id,
         Ok(None) => return not_found(&visitor),
         Err(err) => return internal(&visitor, "start automatic payment", &err),
     };
     if form.agree.is_empty() {
-        return back(org, "failed=autopay-agree");
+        return back(&state, org, slug, "failed=autopay-agree");
     }
     let cap = match form.cap.trim() {
         "" => None,
         typed => match sales::parse_price(typed) {
             Ok(cap) => Some(cap),
-            Err(_) => return back(org, "failed=autopay-cap"),
+            Err(_) => return back(&state, org, slug, "failed=autopay-cap"),
         },
     };
     let sign = SignBills {
         user_id: account_id,
+        product: slug,
         cap,
         channel: &form.channel,
         client: payments::client_of(&headers),
@@ -294,16 +340,16 @@ pub async fn sign(
                             frame: AccountFrame::new(&state, &visitor, tab(org), None, None),
                             svg,
                             check,
-                            back: tab_path(org).to_owned(),
+                            back: format!("{}?product={slug}", tab_path(org)),
                         },
                     ),
-                    None => back(org, "failed=autopay-unavailable"),
+                    None => back(&state, org, slug, "failed=autopay-unavailable"),
                 },
                 // A call of the mini program's: not in a browser.
-                Action::ClientCall(_) => back(org, "failed=autopay-unavailable"),
+                Action::ClientCall(_) => back(&state, org, slug, "failed=autopay-unavailable"),
             }
         }
-        Ok(Err(err)) => back(org, &format!("failed=autopay-{}", code(&err))),
+        Ok(Err(err)) => back(&state, org, slug, &format!("failed=autopay-{}", code(&err))),
         Err(err) => internal(&visitor, "start automatic payment", &err),
     }
 }
@@ -357,13 +403,12 @@ pub async fn check(
         Err(err) => return internal(&visitor, "check automatic payment", &err),
     };
     let org = mandate.user_id != visitor.user.user_id;
+    let back = |query: &str| back(&state, org, &mandate.product, query);
     match Engine::of(&state).check_mandate(&mandate).await {
         Ok(checked) => match checked.state {
-            MandateState::Pending => back(org, "done=autopay-waiting"),
-            MandateState::Active | MandateState::AwaitingConsent => {
-                back(org, "done=autopay-signed")
-            }
-            MandateState::Cancelled | MandateState::Ended => back(org, ""),
+            MandateState::Pending => back("done=autopay-waiting"),
+            MandateState::Active | MandateState::AwaitingConsent => back("done=autopay-signed"),
+            MandateState::Cancelled | MandateState::Ended => back(""),
         },
         Err(err) => internal(&visitor, "check automatic payment", &err),
     }
@@ -400,7 +445,7 @@ pub async fn cancel(
         .cancel_mandate(&mandate, EndReason::Account, Actor::User, Some(client))
         .await
     {
-        Ok(_) => back(org, "done=autopay-cancelled"),
+        Ok(_) => back(&state, org, &mandate.product, "done=autopay-cancelled"),
         Err(err) => internal(&visitor, "cancel automatic payment", &err),
     }
 }

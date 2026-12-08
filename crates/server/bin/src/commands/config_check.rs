@@ -311,12 +311,7 @@ fn meters_summary(product: &gono_server_core::products::Product) -> String {
                 .collect();
             let mut text = format!("{} {} per {}", meter.id, prices.join(" / "), meter.unit);
             if let Some(included) = &meter.included {
-                let per = if meter.id == "storage_gb_days" {
-                    "stored"
-                } else {
-                    "a month"
-                };
-                text.push_str(&format!(", {included} {per} included"));
+                text.push_str(&format!(", {included} a month included"));
             }
             text
         })

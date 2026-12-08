@@ -655,16 +655,18 @@ pub async fn seats_of(pool: &Pool, user_id: i64) -> Result<Vec<Seat>> {
     .await?)
 }
 
-/// The account whose credits or bills pay for the metered usage of account `user_id`: the
-/// holder of its organization while that organization is postpaid, else the account itself
-/// ([`crate::services`]'s `billed_to!`).
-pub async fn billed_to_in(conn: &mut AnyConnection, user_id: i64) -> Result<i64> {
+/// The account whose credits or bills of `product` pay for the metered usage of `product` by
+/// account `user_id`: the holder of its organization while that organization pays the product
+/// afterwards, else the account itself ([`crate::services`]'s `billed_to!`).
+pub async fn billed_to_in(conn: &mut AnyConnection, user_id: i64, product: &str) -> Result<i64> {
+    // The product is the first parameter: `billed_to!` names it before `u.id = ?`.
     let sql = concat!(
         "SELECT ",
-        crate::services::billed_to!(),
+        crate::services::billed_to!("?"),
         " FROM users u WHERE u.id = ?"
     );
     Ok(sqlx::query_scalar::<_, i64>(sql)
+        .bind(product)
         .bind(user_id)
         .fetch_optional(&mut *conn)
         .await?

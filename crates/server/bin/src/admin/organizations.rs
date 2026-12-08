@@ -378,20 +378,34 @@ async fn render(
     let holder_name = holder
         .map(|holder| holder.username.to_string())
         .unwrap_or_default();
-    let account = credits::get(&state.db, organization.holder_id).await?;
-    let billing = account.map(|account| {
-        let mode = match account.postpaid {
-            true => t.billing_postpaid,
-            false => t.billing_prepaid,
-        };
-        let cap = account
-            .cap
-            .filter(|_| account.postpaid)
-            .map(|cap| fill(t.billing_cap, &[&money(cap, &account.currency)]));
-        match cap {
-            Some(cap) => format!("{mode} · {} · {cap}", account.currency),
-            None => format!("{mode} · {}", account.currency),
-        }
+    // The billing accounts of the organization, one per product with meters (D45).
+    let several = state.products.metered().nth(1).is_some();
+    let accounts = credits::of_user(&state.db, organization.holder_id).await?;
+    let billing = (!accounts.is_empty()).then(|| {
+        accounts
+            .iter()
+            .map(|account| {
+                let mode = match account.postpaid {
+                    true => t.billing_postpaid,
+                    false => t.billing_prepaid,
+                };
+                let cap = account
+                    .cap
+                    .filter(|_| account.postpaid)
+                    .map(|cap| fill(t.billing_cap, &[&money(cap, &account.currency)]));
+                let terms = match cap {
+                    Some(cap) => format!("{mode} · {} · {cap}", account.currency),
+                    None => format!("{mode} · {}", account.currency),
+                };
+                if several {
+                    let name = state.products.name(&account.product, lang == Lang::Zh);
+                    format!("{name}: {terms}")
+                } else {
+                    terms
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     });
     let invitations = organizations::invitations(&state.db, organization.id)
         .await?
@@ -444,14 +458,21 @@ async fn render(
             status: account_orders::status(t, order.status),
         })
         .collect();
-    let metered = state.products.metered();
-    let bills = bills::of_user(&state.db, organization.holder_id, LISTED as i64)
+    let bills = bills::of_user(&state.db, organization.holder_id, None, LISTED as i64)
         .await?
         .iter()
         .map(|bill| LineRow {
             href: bill.order_id.map(|id| admin.url(&format!("/orders/{id}"))),
             number: bill.number.clone(),
-            what: bill_month(metered, bill),
+            what: if several {
+                format!(
+                    "{} · {}",
+                    state.products.name(&bill.product, lang == Lang::Zh),
+                    bill_month(state.products.find(&bill.product), bill)
+                )
+            } else {
+                bill_month(state.products.find(&bill.product), bill)
+            },
             amount: money(bill.amount, &bill.currency),
             status: bill_state(t, bill.state),
         })

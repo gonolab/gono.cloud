@@ -4118,6 +4118,7 @@ async fn the_mini_program_shows_credits_usage_and_bills_and_pays_a_bill() {
         .await
         .json();
     assert_eq!(body["product"], "example-app");
+    assert_eq!(body["products"][0]["slug"], "example-app");
     assert_eq!(body["account"], Value::Null);
     assert_eq!(body["usage"][0]["meter"], "relay_bytes");
     assert_eq!(body["usage"][0]["price"], 80);
@@ -4126,14 +4127,23 @@ async fn the_mini_program_shows_credits_usage_and_bills_and_pays_a_bill() {
     assert_eq!(body["more"], false);
 
     // A postpaid account with a bill issued for 12 GB relayed 40 days ago.
-    credits::set_currency(&f.state.db, alice, "CNY", Actor::Admin.into(), 0)
+    let metered = super::billing::METERED;
+    credits::set_currency(&f.state.db, alice, metered, "CNY", Actor::Admin.into(), 0)
         .await
         .unwrap()
         .unwrap();
-    credits::set_postpaid(&f.state.db, alice, true, None, Actor::Admin.into(), 0)
-        .await
-        .unwrap()
-        .unwrap();
+    credits::set_postpaid(
+        &f.state.db,
+        alice,
+        metered,
+        true,
+        None,
+        Actor::Admin.into(),
+        0,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let hour = metering::hour_of(db::unix_now() - 40 * 86_400);
     super::billing::count(&f, alice, Meter::RelayBytes, hour, 12_000_000_000).await;
     metering::charge(&f.state.db, &f.state.products, hour + 3 * HOUR, 100)

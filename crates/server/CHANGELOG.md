@@ -295,9 +295,21 @@ compatible within a major version: released clients keep working with newer serv
   storage quotas.
 - **Metered usage** (`[products.<slug>.meters.<meter>]`, `docs/deployment.md`, "Metered
   usage"): bytes relayed at the full rate, bytes downloaded (WebDAV, the web file UI, direct
-  links, S3), storage sampled hourly and S3 requests are counted per account by every instance,
-  written every minute and charged by the hour at the prices of one product, with an allowance
-  each month while a plan of it runs. Fractions of a minor unit carry over.
+  links, S3), storage sampled hourly in GB-days, and requests (WebDAV, direct links, the API of
+  the Nextcloud apps, the web file UI and S3) are counted per account by every instance,
+  written every minute and charged by the hour at the prices of the product that meters them,
+  with an allowance each month while a plan of it runs. Fractions of a minor unit carry over.
+- **Several products with meters** (D45): each meters the usage of the services it grants and
+  is paid for on its own, with a billing account (currency, credits, postpaid terms, cap), a
+  ledger and monthly bills per account and product; an overdue bill takes only its product's
+  services to their free tier. `config check` refuses two products with meters that grant the
+  same service, more than one that meters storage, and a meter that counts none of its
+  product's services. The billing tab (`?product=`), the admin UI (a panel per product), the
+  mini program (`?product=`, `products`, the organization's `accounts`), the mails and
+  `gono-cloud org billing --product` name the product.
+- Storage is priced in GB-days: `unit` and `included` of `storage_gb_days` are sizes stored for
+  days (`"1 GB-day"`, `"300 GB-days"`, an allowance a month like the other meters), and the
+  bills and the billing tab show GB-days.
 - **Prepaid credits**: plans with `credits = true` are top-ups that add their list price to the
   account's credits, in one currency per account. While they last, the account may use the
   metered product's `services` without an admin's switch. Usage spends them; when they run low
@@ -322,7 +334,8 @@ compatible within a major version: released clients keep working with newer serv
 - Plugin events `credits-low`, `bill-issued` and `bill-overdue` (WIT `gono:commerce` product
   world); template T1 forwards them.
 - **Template T5** (`templates/metered-usage`): a metered product to copy, with a monthly plan
-  that includes an allowance, top-ups of credits and prices for the four meters.
+  that includes an allowance, top-ups of credits and prices for the four meters, and how to
+  split the file services and the relay into two products with meters.
 - Migration 45: `usage_counters`, `billing_accounts`, `credit_entries`, `bills`,
   `usage_charges` and `metered_services`, and the grace reason `unfunded` of `storage_usage`
   (the table is built again).
@@ -400,6 +413,10 @@ compatible within a major version: released clients keep working with newer serv
   `organization_seats`.
 - Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
 - Migration 75: `organization_seat_history`, opened for every seat assigned when it runs.
+- Migration 80: the books of metered usage name their product (`usage_counters`,
+  `billing_accounts`, `credit_entries`, `bills`, `usage_charges`, and `metered_services` per
+  product and service). Rows written before it name none; the server gives them to its first
+  product with meters, by slug, when it starts.
 - **Automatic payment of bills** (`docs/deployment.md`, "Automatic payment of bills"): a
   postpaid account, or an organization's payer for the organization, signs a mandate of bills
   on the Billing (or Organization) tab or in the mini program (`billing/autopay`), with its own

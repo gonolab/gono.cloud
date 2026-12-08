@@ -1900,10 +1900,21 @@ fn organizations_are_managed_from_the_command_line() {
     assert!(shown(&["org", "history", "bob"]).contains("bob held no seat of an organization."));
     assert!(shown(&["org", "remove", "Acme", "admin"]).contains("Removed admin from Acme."));
     assert!(refused(&["org", "remove", "Acme", "bob"]).contains("the payer cannot leave"));
-    // Postpaid billing needs a metered product.
+    // Postpaid billing needs a product with meters.
     assert!(
-        refused(&["org", "billing", "Acme", "--currency", "CNY"])
-            .contains("the metered product is not sold in CNY")
+        refused(&["org", "billing", "Acme", "--currency", "CNY"]).contains("no product has meters")
+    );
+    assert!(
+        refused(&[
+            "org",
+            "billing",
+            "Acme",
+            "--product",
+            "team",
+            "--currency",
+            "CNY"
+        ])
+        .contains("team is not a product with meters")
     );
     // The payer is not deleted while it pays.
     assert!(refused(&["user", "delete", "bob"]).contains("Acme"));

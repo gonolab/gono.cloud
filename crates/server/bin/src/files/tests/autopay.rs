@@ -68,13 +68,16 @@ async fn autopaying() -> (Fixture, Arc<Signer>, Arc<MemoryMailer>, i64) {
     (f, signer, mailer, alice)
 }
 
-/// Makes `user_id` postpaid in CNY, up to `cap` a month.
+/// The product with meters of the billing tests.
+const METERED: &str = "example-app";
+
+/// Makes `user_id` postpaid for [`METERED`] in CNY, up to `cap` a month.
 pub(super) async fn postpaid(pool: &Pool, user_id: i64, cap: Option<i64>) {
-    credits::set_currency(pool, user_id, "CNY", Actor::Admin.into(), 0)
+    credits::set_currency(pool, user_id, METERED, "CNY", Actor::Admin.into(), 0)
         .await
         .unwrap()
         .unwrap();
-    credits::set_postpaid(pool, user_id, true, cap, Actor::Admin.into(), 0)
+    credits::set_postpaid(pool, user_id, METERED, true, cap, Actor::Admin.into(), 0)
         .await
         .unwrap()
         .unwrap();
@@ -87,13 +90,14 @@ async fn insert_bill(pool: &Pool, user_id: i64, amount: i64, start: i64) -> Bill
     let id = db::next_id(&mut tx, "bills").await.unwrap();
     let number = format!("{}{id:06}", bills::NUMBER_PREFIX);
     sqlx::query(
-        "INSERT INTO bills (id, number, user_id, currency, period_start, period_end, amount, \
-         state, issued_at, due_at, created_at, updated_at) \
-         VALUES (?, ?, ?, 'CNY', ?, ?, ?, 'issued', ?, ?, ?, ?)",
+        "INSERT INTO bills (id, number, user_id, product, currency, period_start, period_end, \
+         amount, state, issued_at, due_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, 'CNY', ?, ?, ?, 'issued', ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(&number)
     .bind(user_id)
+    .bind(METERED)
     .bind(start)
     .bind(start + 30 * DAY)
     .bind(amount)
@@ -202,6 +206,7 @@ async fn bills_are_paid_automatically_once_signed_on_the_billing_tab() {
     let sign = |cap: &'static str, agree: &'static str| {
         [
             ("csrf", csrf.clone()),
+            ("product", METERED.to_owned()),
             ("channel", CHANNEL.to_owned()),
             ("cap", cap.to_owned()),
             ("agree", agree.to_owned()),
@@ -237,7 +242,7 @@ async fn bills_are_paid_automatically_once_signed_on_the_billing_tab() {
     let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let signing = browser.post("/account/billing/autopay", &form).await;
     assert_eq!(signing.status, StatusCode::OK, "{}", signing.text());
-    let mandate = mandates::of_bills(&f.state.db, alice)
+    let mandate = mandates::of_bills(&f.state.db, alice, METERED)
         .await
         .unwrap()
         .unwrap();
@@ -253,7 +258,7 @@ async fn bills_are_paid_automatically_once_signed_on_the_billing_tab() {
     assert_eq!(checked.status, StatusCode::SEE_OTHER);
     assert_eq!(
         checked.location(),
-        "/account/billing?done=autopay-signed#autopay"
+        "/account/billing?product=example-app&done=autopay-signed#autopay"
     );
     let tab = browser.get("/account/billing").await.text();
     assert!(
@@ -302,7 +307,7 @@ async fn bills_are_paid_automatically_once_signed_on_the_billing_tab() {
         .await;
     assert_eq!(
         cancelled.location(),
-        "/account/billing?done=autopay-cancelled#autopay"
+        "/account/billing?product=example-app&done=autopay-cancelled#autopay"
     );
     let page = browser
         .get(&format!("/account/billing/bills/{}", waiting.number))
@@ -428,18 +433,23 @@ async fn the_payer_signs_automatic_payment_and_auto_renewal_for_its_organization
         )
         .await;
     assert_eq!(signing.status, StatusCode::OK, "{}", signing.text());
-    let mandate = mandates::of_bills(&f.state.db, holder)
+    let mandate = mandates::of_bills(&f.state.db, holder, METERED)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(mandate.price, 10_000);
-    assert_eq!(mandates::of_bills(&f.state.db, alice).await.unwrap(), None);
+    assert_eq!(
+        mandates::of_bills(&f.state.db, alice, METERED)
+            .await
+            .unwrap(),
+        None
+    );
     let checked = browser
         .get(&format!("/account/billing/autopay/{}", mandate.id))
         .await;
     assert_eq!(
         checked.location(),
-        "/account/organization?done=autopay-waiting#autopay"
+        "/account/organization?product=example-app&done=autopay-waiting#autopay"
     );
 
     // Auto-renewal of a plan for the organization, with what it says of seats.

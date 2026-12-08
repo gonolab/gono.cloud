@@ -590,8 +590,9 @@ async fn dav_namespace(
 }
 
 /// Hands an authenticated WebDAV request to dav-server, except `REPORT`, which dav-server does
-/// not implement (see [`gono_server_dav::report`]).
+/// not implement (see [`gono_server_dav::report`]). Each is a metered request of WebDAV.
 async fn serve_dav(state: &AppState, identity: Arc<Identity>, request: Request) -> Response {
+    crate::metered::count_request(state, identity.user_id, Service::Webdav);
     let request = match check_xml_body(request).await {
         Ok(request) => request,
         Err(status) => return status.into_response(),
@@ -604,7 +605,7 @@ async fn serve_dav(state: &AppState, identity: Arc<Identity>, request: Request) 
     let user_id = identity.user_id;
     let method = request.method().clone();
     let response = state.dav.handle(identity, request).await.map(Body::new);
-    crate::metered::count_response(state, user_id, &method, &response);
+    crate::metered::count_response(state, user_id, Service::Webdav, &method, &response);
     response
 }
 
@@ -631,6 +632,7 @@ async fn uploads(
         Ok(request) => request,
         Err(status) => return status.into_response(),
     };
+    crate::metered::count_request(&state, identity.user_id, Service::Webdav);
     state.uploads.handle(identity, request).await.map(Body::new)
 }
 

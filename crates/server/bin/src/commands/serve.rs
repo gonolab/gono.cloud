@@ -467,17 +467,22 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     .spawn();
     // Metered usage, when a product prices it (`crate::metered`): the relay, S3 and the HTTP
     // server count; the task writes the counts and charges them.
-    let metering = products.metered().map(|product| {
+    // Each product with meters meters the services it grants (D45).
+    for product in products.metered() {
         tracing::info!(product = %product.slug, "metered usage priced");
-        crate::metered::Metering {
+    }
+    let metering = products
+        .metered()
+        .next()
+        .is_some()
+        .then(|| crate::metered::Metering {
             db: pool.clone(),
             products: Arc::clone(&products),
-            counters: gono_server_core::metering::Counters::default(),
+            counters: gono_server_core::metering::Counters::new(&products),
             due_days: config.billing.due_days,
             mailer: mailer.as_ref().map(|(_, mailer)| mailer.clone()),
             base_url: config.server.base_url.clone(),
-        }
-    });
+        });
     if let Some(metering) = &metering {
         if let Some(connect) = &connect {
             connect.directory().meter_with(metering.counters.clone());

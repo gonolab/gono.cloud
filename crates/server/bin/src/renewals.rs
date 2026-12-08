@@ -150,8 +150,11 @@ pub struct SignBills<'a> {
     /// The account whose bills it pays: the signer's own, or the holder of the organization it
     /// pays for.
     pub user_id: i64,
-    /// The most one bill may come to, in the account's currency: at most its postpaid cap,
-    /// which it is when `None`. Bills above it are paid on their page.
+    /// The metered product whose bills it pays (D45): each has its own.
+    pub product: &'a str,
+    /// The most one bill may come to, in the currency of the account's bills of the product:
+    /// at most its postpaid cap for the product, which it is when `None`. Bills above it are
+    /// paid on their page.
     pub cap: Option<i64>,
     /// The channel (`[payments.<id>]`), which signs mandates of bills.
     pub channel: &'a str,
@@ -549,22 +552,27 @@ impl Engine {
         Ok(Err(SignError::Checkout(failure)))
     }
 
-    /// Starts automatic payment of the bills of a postpaid account (D42): a mandate of bills,
-    /// whose price is the cap, signed through a channel that charges a different amount each
-    /// time ([`Self::bill_channels`]). Nothing is paid while signing; each bill issued after
-    /// the channel reports it signed is charged through it, if it is not above the cap.
+    /// Starts automatic payment of the bills of a metered product of an account postpaid for
+    /// it (D42): a mandate of bills, whose price is the cap, signed through a channel of the
+    /// product's sale that charges a different amount each time ([`Self::bill_channels`]).
+    /// Nothing is paid while signing; each bill of the product issued after the channel reports
+    /// it signed is charged through it, if it is not above the cap.
     pub async fn sign_bills(
         &self,
         sign: &SignBills<'_>,
     ) -> Result<Result<Signing, SignError>, Error> {
         let refused = |refusal| Ok(Err(SignError::Checkout(CheckoutError::Refused(refusal))));
-        let Some(product) = self.products.metered() else {
+        let Some(product) = self
+            .products
+            .metered()
+            .find(|product| product.slug == sign.product)
+        else {
             return refused(quotes::Refusal::NotOnSale);
         };
         let Some(sale) = &product.sale else {
             return refused(quotes::Refusal::NotOnSale);
         };
-        let Some(account) = credits::get(&self.db, sign.user_id)
+        let Some(account) = credits::get(&self.db, sign.user_id, &product.slug)
             .await?
             .filter(|account| account.postpaid)
         else {
@@ -1202,6 +1210,8 @@ impl Engine {
             AutopayParts {
                 base_url: Arc::clone(&self.base_url),
                 username,
+                products: Arc::clone(&self.products),
+                product: mandate.product.clone(),
                 holder,
                 channel: (
                     self.channel_label(&mandate.channel, Lang::Zh).await,
@@ -1217,6 +1227,9 @@ impl Engine {
 struct AutopayParts {
     base_url: Arc<url::Url>,
     username: String,
+    products: Arc<Products>,
+    /// The product with meters whose bills the mandate pays.
+    product: String,
     /// They are an organization's.
     holder: bool,
     /// The channel's name in Chinese and English.
@@ -1229,6 +1242,8 @@ impl AutopayParts {
         mail::Autopay {
             base_url: &self.base_url,
             username: &self.username,
+            products: &self.products,
+            product: &self.product,
             organization: self.holder,
             channel_zh: &self.channel.0,
             channel_en: &self.channel.1,

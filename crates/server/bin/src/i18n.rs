@@ -706,7 +706,6 @@ texts! {
     meter_gb_days_amount: "{} GB-days", "{} GB·天";
     meter_price: "{} per {}", "{}／{}";
     meter_included_month: "{} a month included", "每月包含 {}";
-    meter_included_stored: "{} stored included", "包含 {} 存储";
     credits_top_up: "Top-up", "充值";
     credits_usage: "Usage", "用量";
     credits_adjustment: "Adjustment", "调整";

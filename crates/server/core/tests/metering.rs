@@ -1,7 +1,7 @@
 //! Metered usage, prepaid credits and postpaid bills against a real database (SQLite, or MySQL
 //! with `GONO_TEST_MYSQL_URL`): counting and charging, included amounts, the fraction carried,
 //! the services funded usage grants and the free tier, top-ups and their refunds, bills from
-//! open to paid, and deleting an account.
+//! open to paid, several metered products side by side, and deleting an account.
 
 use std::sync::{Arc, LazyLock};
 
@@ -87,8 +87,8 @@ unit = "1 GB"
 prices.CNY = "0.50"
 
 [products.metered.meters.storage_gb_days]
-unit = "1 GB"
-included = "5 GB"
+unit = "1 GB-day"
+included = "1 GB-day"
 prices.CNY = "0.24"
 
 [products.metered.meters.requests]
@@ -174,14 +174,34 @@ async fn pay(pool: &Pool, order: &Order, at: i64) -> Order {
     }
 }
 
-/// Counts `amount` of `meter` for `user_id` in the hour starting at `hour`, by `instance`.
+/// Counts `amount` of `meter` of the metered product for `user_id` in the hour starting at
+/// `hour`, by `instance`.
 async fn count(pool: &Pool, instance: &str, hour: i64, user_id: i64, meter: Meter, amount: u64) {
+    count_of(pool, PRODUCT, instance, hour, user_id, meter, amount).await;
+}
+
+/// Counts `amount` of `meter` of `product` for `user_id` in the hour starting at `hour`.
+async fn count_of(
+    pool: &Pool,
+    product: &str,
+    instance: &str,
+    hour: i64,
+    user_id: i64,
+    meter: Meter,
+    amount: u64,
+) {
+    let service = match meter {
+        Meter::RelayBytes => Service::Relay,
+        _ => Service::S3,
+    };
     metering::flush(
         pool,
         instance,
         hour,
         &[Count {
             user_id,
+            service,
+            product: Arc::from(product),
             meter,
             amount,
         }],
@@ -201,11 +221,15 @@ fn after(hour: i64) -> i64 {
 }
 
 async fn balance(pool: &Pool, user_id: i64) -> i64 {
-    credits::get(pool, user_id).await.unwrap().unwrap().balance
+    credits::get(pool, user_id, PRODUCT)
+        .await
+        .unwrap()
+        .unwrap()
+        .balance
 }
 
 async fn limit(pool: &Pool, user_id: i64) -> Option<Limit> {
-    credits::get(pool, user_id)
+    credits::get(pool, user_id, PRODUCT)
         .await
         .unwrap()
         .and_then(|account| account.limit())
@@ -217,7 +241,8 @@ fn meters_are_checked_with_their_sale() {
         Ok(_) => String::new(),
         Err(problems) => problems,
     };
-    let base = "[products.m]\nname = \"M\"\n[products.m.plans.month]\nmonths = 1\n";
+    let base = "[products.m]\nname = \"M\"\nservices = [\"s3\", \"relay\"]\n\
+                [products.m.plans.month]\nmonths = 1\n";
     assert!(
         problems(&format!(
             "{base}[products.m.meters.relay_bytes]\nunit = \"1 GB\"\nprices.CNY = \"1\"\n"
@@ -255,26 +280,27 @@ fn meters_are_checked_with_their_sale() {
         ))
         .contains("the product has no meters")
     );
-    let config = &PRODUCTS.metered().unwrap().meters;
-    assert_eq!(config.len(), 4);
-    let relay = PRODUCTS
-        .metered()
-        .unwrap()
-        .meter(Meter::RelayBytes)
-        .unwrap();
+    // Storage is priced and included in GB-days.
+    assert!(
+        problems(&format!(
+            "{base}{sale}[products.m.meters.storage_gb_days]\nunit = \"1 GB\"\n\
+             prices.CNY = \"1\"\n"
+        ))
+        .contains("GB-days")
+    );
+    let product = PRODUCTS.metered().next().unwrap();
+    assert_eq!(product.meters.len(), 4);
+    let relay = product.meter(Meter::RelayBytes).unwrap();
     assert_eq!(relay.unit_amount(), Some(GB));
     assert_eq!(relay.included_amount(), 10 * GB);
     assert_eq!(relay.price("CNY"), Some(80));
-    let storage = PRODUCTS
-        .metered()
-        .unwrap()
-        .meter(Meter::StorageGbDays)
-        .unwrap();
+    let storage = product.meter(Meter::StorageGbDays).unwrap();
     assert_eq!(
         storage.unit_amount(),
         Some(24 * GB),
-        "a GB stored for a day"
+        "a GB stored for a day, in byte-hours"
     );
+    assert_eq!(storage.included_amount(), 24 * GB);
 }
 
 #[tokio::test]
@@ -309,7 +335,7 @@ async fn credits_are_bought_in_one_currency_and_spent_on_usage() {
     let order = buy(&pool, alice, "credits-50", "CNY", NOW).await;
     assert!(!order.offer);
     assert_eq!(balance(&pool, alice).await, 5000);
-    let account = credits::get(&pool, alice).await.unwrap().unwrap();
+    let account = credits::get(&pool, alice, PRODUCT).await.unwrap().unwrap();
     assert_eq!(account.currency, "CNY");
     assert!(!account.postpaid);
     // No time was granted.
@@ -344,7 +370,9 @@ async fn credits_are_bought_in_one_currency_and_spent_on_usage() {
     charge(&pool, after(hour) + HOUR).await;
     assert_eq!(balance(&pool, alice).await, 4760 - 40);
 
-    let entries = credits::entries(&pool, alice, None, 10).await.unwrap();
+    let entries = credits::entries(&pool, alice, PRODUCT, None, 10)
+        .await
+        .unwrap();
     assert_eq!(
         entries.iter().map(|entry| entry.kind).collect::<Vec<_>>(),
         [EntryKind::Usage, EntryKind::Usage, EntryKind::TopUp]
@@ -352,7 +380,7 @@ async fn credits_are_bought_in_one_currency_and_spent_on_usage() {
     assert_eq!(entries[1].amount, -240);
     assert_eq!(entries[1].hours, Some((hour, hour + HOUR)));
     assert_eq!(entries[0].balance, 4720);
-    let totals = metering::totals(&pool, alice, hour, hour + HOUR)
+    let totals = metering::totals(&pool, alice, PRODUCT, hour, hour + HOUR)
         .await
         .unwrap();
     assert_eq!(totals.len(), 1);
@@ -397,25 +425,54 @@ async fn subscriptions_include_usage_each_month_and_fractions_carry() {
     count(&pool, "a", hour + HOUR, bob, Meter::RelayBytes, GB).await;
     charge(&pool, after(hour + HOUR)).await;
     assert_eq!(balance(&pool, bob).await, 10_000 - 240);
-    let totals = metering::totals(&pool, bob, hour, hour + 2 * HOUR)
+    let totals = metering::totals(&pool, bob, PRODUCT, hour, hour + 2 * HOUR)
         .await
         .unwrap();
     assert_eq!(totals[0].included, 10 * GB as i64);
 
-    // Storage: 5 GB stored free while entitled, the rest by the GB-day: 7 GB for an hour is
-    // 2 GB-hours over, 2/24 of ¥0.24 = 2 fen.
+    // Storage: a GB-day a month is included while entitled, the rest is charged by the
+    // GB-day. 7 GB stored for four hours are 28 GB-hours: 24 included, 4 over, 4/24 of ¥0.24
+    // = 4 fen.
     sqlx::query("INSERT INTO storage_usage (user_id, file_bytes) VALUES (?, ?)")
         .bind(bob)
         .bind(7 * GB as i64)
         .execute(&pool)
         .await
         .unwrap();
-    let sample = hour + 2 * HOUR;
-    assert_eq!(metering::sample_storage(&pool, sample).await.unwrap(), 1);
-    // Sampled once per hour.
-    assert_eq!(metering::sample_storage(&pool, sample).await.unwrap(), 0);
+    for step in 0..4 {
+        let sample = hour + (2 + step) * HOUR;
+        assert_eq!(
+            metering::sample_storage(&pool, &PRODUCTS, sample)
+                .await
+                .unwrap(),
+            1
+        );
+        // Sampled once per hour.
+        assert_eq!(
+            metering::sample_storage(&pool, &PRODUCTS, sample)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    let sample = hour + 5 * HOUR;
     charge(&pool, after(sample)).await;
-    assert_eq!(balance(&pool, bob).await, 10_000 - 240 - 2);
+    assert_eq!(balance(&pool, bob).await, 10_000 - 240 - 4);
+    let totals = metering::totals(&pool, bob, PRODUCT, hour, hour + 6 * HOUR)
+        .await
+        .unwrap();
+    let storage = totals
+        .iter()
+        .find(|total| total.meter == Meter::StorageGbDays)
+        .unwrap();
+    assert_eq!(
+        (storage.used, storage.included, storage.amount),
+        (28 * GB as i64, 24 * GB as i64, 4)
+    );
+    assert_eq!(
+        metering::format_usage(Meter::StorageGbDays, storage.used),
+        "1.16 GB-days"
+    );
 
     // A request costs a millionth of ¥0.01... the fraction carries to the next charge.
     for step in 0..3 {
@@ -431,7 +488,7 @@ async fn subscriptions_include_usage_each_month_and_fractions_carry() {
         charge(&pool, after(sample + (step + 1) * HOUR)).await;
     }
     // 12,000 requests are 1.2 fen: 1 fen charged, 0.2 carried.
-    assert_eq!(balance(&pool, bob).await, 10_000 - 240 - 2 - 1);
+    assert_eq!(balance(&pool, bob).await, 10_000 - 240 - 4 - 1);
 }
 
 #[tokio::test]
@@ -465,7 +522,7 @@ async fn credits_grant_the_metered_services_until_they_are_spent() {
     charge(&pool, after(hour)).await;
     assert_eq!(balance(&pool, carol).await, 500);
     assert_eq!(limit(&pool, carol).await, None);
-    let account = credits::get(&pool, carol).await.unwrap().unwrap();
+    let account = credits::get(&pool, carol, PRODUCT).await.unwrap().unwrap();
     assert!(account.low());
     let queued = events::list(&pool, false, 10).await.unwrap();
     assert!(queued.iter().any(|queued| queued.event
@@ -476,7 +533,7 @@ async fn credits_grant_the_metered_services_until_they_are_spent() {
     let due = credits::due_notices(&pool, 10).await.unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].notice, credits::Notice::Low);
-    credits::noticed(&pool, carol, &due[0].notice, NOW)
+    credits::noticed(&pool, carol, PRODUCT, &due[0].notice, NOW)
         .await
         .unwrap();
     assert!(credits::due_notices(&pool, 10).await.unwrap().is_empty());
@@ -492,7 +549,7 @@ async fn credits_grant_the_metered_services_until_they_are_spent() {
     )
     .await;
     let charged = charge(&pool, after(hour + HOUR)).await;
-    assert_eq!(charged.limited, [carol]);
+    assert_eq!(charged.limited, [(carol, PRODUCT.to_owned())]);
     assert_eq!(balance(&pool, carol).await, -100);
     assert_eq!(limit(&pool, carol).await, Some(Limit::Credits));
     // The free tier: direct connections with the relay at the limited rate, no file service.
@@ -510,7 +567,7 @@ async fn credits_grant_the_metered_services_until_they_are_spent() {
         .await
         .unwrap();
     assert_eq!(
-        metering::sample_storage(&pool, hour + 2 * HOUR)
+        metering::sample_storage(&pool, &PRODUCTS, hour + 2 * HOUR)
             .await
             .unwrap(),
         0
@@ -587,6 +644,7 @@ async fn credits_grant_the_metered_services_until_they_are_spent() {
     let entry = credits::adjust(
         &pool,
         carol,
+        PRODUCT,
         -900,
         Some("goodwill"),
         Actor::Admin.into(),
@@ -597,7 +655,7 @@ async fn credits_grant_the_metered_services_until_they_are_spent() {
     .unwrap();
     assert_eq!(entry.balance, 4000);
     assert_eq!(
-        credits::adjust(&pool, carol, 0, None, Actor::Admin.into(), NOW)
+        credits::adjust(&pool, carol, PRODUCT, 0, None, Actor::Admin.into(), NOW)
             .await
             .unwrap(),
         Err(credits::Refused::Amount)
@@ -610,21 +668,37 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     let dave = user_with(&pool, "dave", Services::NONE).await;
     let products = &*PRODUCTS;
     assert_eq!(
-        credits::set_postpaid(&pool, dave, true, Some(1000), Actor::Admin.into(), NOW)
-            .await
-            .unwrap(),
+        credits::set_postpaid(
+            &pool,
+            dave,
+            PRODUCT,
+            true,
+            Some(1000),
+            Actor::Admin.into(),
+            NOW
+        )
+        .await
+        .unwrap(),
         Err(credits::Refused::NoAccount)
     );
-    credits::set_currency(&pool, dave, "CNY", Actor::Admin.into(), NOW)
+    credits::set_currency(&pool, dave, PRODUCT, "CNY", Actor::Admin.into(), NOW)
         .await
         .unwrap()
         .unwrap();
     // A billing account without credits has the free tier only.
     assert_eq!(services(&pool, dave).await, FREE_TIER);
-    credits::set_postpaid(&pool, dave, true, Some(1000), Actor::Admin.into(), NOW)
-        .await
-        .unwrap()
-        .unwrap();
+    credits::set_postpaid(
+        &pool,
+        dave,
+        PRODUCT,
+        true,
+        Some(1000),
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     // Paying afterwards grants the metered services.
     assert_eq!(services(&pool, dave).await, Services::ALL);
     let hour = metering::hour_of(NOW);
@@ -632,7 +706,11 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     count(&pool, "a", hour, dave, Meter::RelayBytes, 10 * GB).await;
     charge(&pool, after(hour)).await;
     assert_eq!(balance(&pool, dave).await, 0);
-    let bill = bills::of_user(&pool, dave, 10).await.unwrap().remove(0);
+    let bill = bills::of_user(&pool, dave, Some(PRODUCT), 10)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(bill.product, PRODUCT);
     assert_eq!(bill.state, State::Open);
     assert_eq!(bill.amount, 800);
     // The month runs in China's time: from 2027-01-01 00:00 +08:00.
@@ -642,7 +720,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     // ¥4 more: ¥2 is billed up to the cap, ¥2 forgiven, and the account is limited.
     count(&pool, "a", hour + HOUR, dave, Meter::RelayBytes, 5 * GB).await;
     let charged = charge(&pool, after(hour + HOUR)).await;
-    assert_eq!(charged.limited, [dave]);
+    assert_eq!(charged.limited, [(dave, PRODUCT.to_owned())]);
     let bill = bills::get(&pool, bill.id).await.unwrap().unwrap();
     assert_eq!((bill.amount, bill.forgiven), (1000, 200));
     assert_eq!(limit(&pool, dave).await, Some(Limit::Cap));
@@ -651,6 +729,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     credits::set_postpaid(
         &pool,
         dave,
+        PRODUCT,
         true,
         Some(5000),
         Actor::Admin.into(),
@@ -703,7 +782,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     // Late usage of the issued month goes on the next month's bill.
     count(&pool, "a", end - HOUR, dave, Meter::RelayBytes, GB).await;
     charge(&pool, issued_at + HOUR).await;
-    let next = bills::of_user(&pool, dave, 10).await.unwrap();
+    let next = bills::of_user(&pool, dave, None, 10).await.unwrap();
     assert_eq!(next[0].period_start, end);
     assert_eq!(next[0].amount, 80);
 
@@ -794,7 +873,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
     );
     // The currency stays while a bill is owed.
     assert_eq!(
-        credits::set_currency(&pool, dave, "USD", Actor::Admin.into(), overdue_at)
+        credits::set_currency(&pool, dave, PRODUCT, "USD", Actor::Admin.into(), overdue_at)
             .await
             .unwrap(),
         Err(credits::Refused::InUse)
@@ -820,11 +899,11 @@ async fn overdue_bills_leave_what_entitlements_grant() {
     .unwrap();
     let membership = Services::NONE.with(Service::Files, true);
     assert_eq!(services(&pool, frank).await, membership);
-    credits::set_currency(&pool, frank, "CNY", Actor::Admin.into(), NOW)
+    credits::set_currency(&pool, frank, PRODUCT, "CNY", Actor::Admin.into(), NOW)
         .await
         .unwrap()
         .unwrap();
-    credits::set_postpaid(&pool, frank, true, None, Actor::Admin.into(), NOW)
+    credits::set_postpaid(&pool, frank, PRODUCT, true, None, Actor::Admin.into(), NOW)
         .await
         .unwrap()
         .unwrap();
@@ -872,6 +951,348 @@ async fn overdue_bills_leave_what_entitlements_grant() {
     assert_eq!(reviewed.started, 0, "{reviewed:?}");
 }
 
+/// Two products with meters (D45): a drive, which meters the file services' usage and storage,
+/// and a relay pack, which meters the relay's traffic, each paid for on its own.
+const TWO_METERED: &str = r#"
+[products.drive]
+name = "Drive"
+class = "licence-only"
+services = ["files", "webdav", "s3"]
+
+[products.drive.plans.credits-50]
+credits = true
+
+[products.drive.sale.prices.CNY]
+credits-50 = "50"
+
+[products.drive.meters.download_bytes]
+unit = "1 GB"
+prices.CNY = "0.50"
+
+[products.drive.meters.storage_gb_days]
+unit = "1 GB-day"
+prices.CNY = "0.24"
+
+[products.relay-pack]
+name = "Relay pack"
+class = "licence-only"
+services = ["relay"]
+
+[products.relay-pack.plans.credits-10]
+credits = true
+
+[products.relay-pack.sale.prices.USD]
+credits-10 = "10"
+
+[products.relay-pack.meters.relay_bytes]
+unit = "1 GB"
+prices.USD = "1"
+"#;
+
+#[test]
+fn usage_is_metered_by_one_product() {
+    let products = Products::from_toml(TWO_METERED).unwrap();
+    let slug = |service| {
+        products
+            .metering(service)
+            .map(|product| product.slug.as_str())
+    };
+    assert_eq!(slug(Service::S3), Some("drive"));
+    assert_eq!(slug(Service::Webdav), Some("drive"));
+    assert_eq!(slug(Service::Relay), Some("relay-pack"));
+    assert_eq!(slug(Service::Direct), None);
+    assert_eq!(
+        products
+            .metering_storage()
+            .map(|product| product.slug.as_str()),
+        Some("drive")
+    );
+    let counters = Counters::new(&products);
+    assert!(counters.counts(Service::Files, Meter::DownloadBytes));
+    assert!(counters.counts(Service::Relay, Meter::RelayBytes));
+    // The drive does not meter requests; the relay pack meters no download.
+    assert!(!counters.counts(Service::S3, Meter::Requests));
+    assert!(!counters.counts(Service::Relay, Meter::DownloadBytes));
+
+    let problems = |toml: &str| match Products::from_toml(toml) {
+        Ok(_) => String::new(),
+        Err(problems) => problems,
+    };
+    // Two products with meters may not grant the same metered service, nor both meter storage.
+    let third = "[products.s3-pack]\nname = \"S\"\nservices = [\"s3\"]\n\
+                 [products.s3-pack.plans.month]\nmonths = 1\n\
+                 [products.s3-pack.sale.prices.CNY]\nmonth = \"1\"\n";
+    let overlap = problems(&format!(
+        "{TWO_METERED}{third}[products.s3-pack.meters.requests]\nunit = 100\n\
+         prices.CNY = \"1\"\n"
+    ));
+    assert!(overlap.contains("drive, s3-pack have meters and grant the service s3"));
+    let relay_too = problems(&TWO_METERED.replace(
+        "services = [\"files\", \"webdav\", \"s3\"]",
+        "services = [\"files\", \"relay\"]",
+    ));
+    assert!(relay_too.contains("grant the service relay"));
+    let storage = problems(&format!(
+        "{TWO_METERED}[products.relay-pack.meters.storage_gb_days]\nunit = \"1 GB-day\"\n\
+         prices.USD = \"1\"\n"
+    ));
+    assert!(
+        storage.contains("only one product may meter it"),
+        "{storage}"
+    );
+    // A meter counts the usage of services its product grants.
+    let elsewhere = problems(&format!(
+        "{TWO_METERED}[products.relay-pack.meters.download_bytes]\nunit = \"1 GB\"\n\
+         prices.USD = \"1\"\n"
+    ));
+    assert!(
+        elsewhere.contains("[products.relay-pack.meters.download_bytes]: a product meters"),
+        "{elsewhere}"
+    );
+    // Direct connections are not metered: two products may grant them.
+    assert!(
+        problems(&TWO_METERED.replace(
+            "services = [\"files\", \"webdav\", \"s3\"]",
+            "services = [\"files\", \"direct\"]",
+        ))
+        .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn several_products_charge_and_grant_on_their_own() {
+    static TWO: LazyLock<Products> = LazyLock::new(|| Products::from_toml(TWO_METERED).unwrap());
+    let products = &*TWO;
+    let (_dir, pool) = fixture().await;
+    metering::keep_services(&pool, products).await.unwrap();
+    let buy = |user_id, product: &'static str, plan: &'static str, currency: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let order = orders::create(
+                &pool,
+                products,
+                &NewOrder {
+                    user_id,
+                    product,
+                    kind: Kind::Plan,
+                    plan,
+                    quantity: 1,
+                    currency,
+                    coupon: None,
+                    channel: "example-pay",
+                },
+                NOW,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            orders::fulfil(
+                &pool,
+                products,
+                order.id,
+                &format!("T-{}", order.id),
+                None,
+                NOW,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    let account = |user_id, product: &'static str| {
+        let pool = pool.clone();
+        async move {
+            credits::get(&pool, user_id, product)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let carol = user_with(&pool, "carol", Services::NONE).await;
+    // Each product's credits grant its own services, in its own currency.
+    buy(carol, "drive", "credits-50", "CNY").await;
+    let drive = of(&[Service::Files, Service::Webdav, Service::S3]);
+    assert_eq!(services(&pool, carol).await, drive);
+    buy(carol, "relay-pack", "credits-10", "USD").await;
+    assert_eq!(services(&pool, carol).await, Services::ALL);
+    assert_eq!(account(carol, "drive").await.currency, "CNY");
+    assert_eq!(account(carol, "relay-pack").await.currency, "USD");
+
+    // Each product charges what it meters on its own credits.
+    let hour = metering::hour_of(NOW);
+    count_of(
+        &pool,
+        "drive",
+        "a",
+        hour,
+        carol,
+        Meter::DownloadBytes,
+        10 * GB,
+    )
+    .await;
+    count_of(
+        &pool,
+        "relay-pack",
+        "a",
+        hour,
+        carol,
+        Meter::RelayBytes,
+        2 * GB,
+    )
+    .await;
+    sqlx::query("INSERT INTO storage_usage (user_id, file_bytes) VALUES (?, ?)")
+        .bind(carol)
+        .bind(GB as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        metering::sample_storage(&pool, products, hour)
+            .await
+            .unwrap(),
+        1
+    );
+    let charged = metering::charge(&pool, products, after(hour), 100)
+        .await
+        .unwrap();
+    assert_eq!(charged.accounts, 1);
+    // ¥5 of downloads and a GB stored for an hour (1 fen); $2 of relaying.
+    assert_eq!(account(carol, "drive").await.balance, 5000 - 500 - 1);
+    assert_eq!(account(carol, "relay-pack").await.balance, 1000 - 200);
+    let totals = metering::totals(&pool, carol, "relay-pack", hour, hour + HOUR)
+        .await
+        .unwrap();
+    assert_eq!(
+        totals.iter().map(|total| total.meter).collect::<Vec<_>>(),
+        [Meter::RelayBytes]
+    );
+    let entries = credits::entries(&pool, carol, "drive", None, 10)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| entry.product == "drive"));
+
+    // Spent relay credits take the relay to its limited rate; the drive's services stay.
+    count_of(
+        &pool,
+        "relay-pack",
+        "a",
+        hour + HOUR,
+        carol,
+        Meter::RelayBytes,
+        9 * GB,
+    )
+    .await;
+    let charged = metering::charge(&pool, products, after(hour + HOUR), 100)
+        .await
+        .unwrap();
+    assert_eq!(charged.limited, [(carol, "relay-pack".to_owned())]);
+    assert_eq!(
+        account(carol, "relay-pack").await.limit(),
+        Some(Limit::Credits)
+    );
+    assert_eq!(account(carol, "drive").await.limit(), None);
+    assert_eq!(
+        services(&pool, carol).await,
+        drive.with(Service::Direct, true)
+    );
+    assert!(
+        credits::unfunded_among(&pool, &[carol])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Postpaid terms, caps and overdue bills are per product too.
+    let dave = user_with(&pool, "dave", Services::NONE).await;
+    for (product, currency) in [("drive", "CNY"), ("relay-pack", "USD")] {
+        credits::set_currency(&pool, dave, product, currency, Actor::Admin.into(), NOW)
+            .await
+            .unwrap()
+            .unwrap();
+        credits::set_postpaid(&pool, dave, product, true, None, Actor::Admin.into(), NOW)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(services(&pool, dave).await, Services::ALL);
+    count_of(
+        &pool,
+        "relay-pack",
+        "a",
+        hour,
+        dave,
+        Meter::RelayBytes,
+        3 * GB,
+    )
+    .await;
+    metering::charge(&pool, products, after(hour + HOUR), 100)
+        .await
+        .unwrap();
+    assert!(
+        bills::of_user(&pool, dave, Some("drive"), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let bill = bills::of_user(&pool, dave, Some("relay-pack"), 10)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (bill.product.as_str(), bill.amount, bill.currency.as_str()),
+        ("relay-pack", 300, "USD")
+    );
+    // The relay pack's month is in UTC: its sale has no offset.
+    let (_, end) = metering::month_of(NOW, 0);
+    let issued_at = end + bills::ISSUE_AFTER_SECS;
+    let issued = bills::issue_due(&pool, products, 7, issued_at, 10)
+        .await
+        .unwrap();
+    assert_eq!(issued.len(), 1);
+    let overdue_at = issued_at + 7 * 86_400;
+    bills::mark_overdue(&pool, products, overdue_at, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        account(dave, "relay-pack").await.limit(),
+        Some(Limit::Overdue)
+    );
+    assert_eq!(account(dave, "drive").await.limit(), None);
+    // The overdue relay bill takes the relay down; the drive's services stay.
+    assert_eq!(
+        services(&pool, dave).await,
+        drive.with(Service::Direct, true)
+    );
+    let review = deletion::review(&pool, products, dave, 10, overdue_at)
+        .await
+        .unwrap();
+    assert_eq!(review.blockers.len(), 1);
+    // Deleting carol forfeits the drive's credits only: the relay pack's are spent.
+    let review = deletion::review(&pool, products, carol, 10, NOW)
+        .await
+        .unwrap();
+    let credits: Vec<&Ending> = review
+        .endings
+        .iter()
+        .filter(|ending| matches!(ending, Ending::Credits { .. }))
+        .collect();
+    assert_eq!(
+        credits,
+        [&Ending::Credits {
+            product: "drive".to_owned(),
+            balance: 4499,
+            currency: "CNY".to_owned()
+        }]
+    );
+}
+
+/// Services of `list`.
+fn of(list: &[Service]) -> Services {
+    list.iter().fold(Services::NONE, |services, service| {
+        services.with(*service, true)
+    })
+}
+
 #[tokio::test]
 async fn deleting_an_account_forfeits_credits_and_keeps_its_books() {
     let (_dir, pool) = fixture().await;
@@ -885,15 +1306,16 @@ async fn deleting_an_account_forfeits_credits_and_keeps_its_books() {
         .unwrap();
     assert!(review.blockers.is_empty());
     assert!(review.endings.contains(&Ending::Credits {
+        product: PRODUCT.to_owned(),
         balance: 4920,
         currency: "CNY".to_owned()
     }));
     users::delete(&pool, &Username::new("erin").unwrap(), Actor::Admin, None)
         .await
         .unwrap();
-    assert!(credits::get(&pool, erin).await.unwrap().is_none());
+    assert!(credits::get(&pool, erin, PRODUCT).await.unwrap().is_none());
     assert!(
-        credits::entries(&pool, erin, None, 10)
+        credits::entries(&pool, erin, PRODUCT, None, 10)
             .await
             .unwrap()
             .is_empty()
@@ -922,16 +1344,30 @@ async fn deleting_an_account_forfeits_credits_and_keeps_its_books() {
 
 #[test]
 fn counters_hand_out_what_was_added() {
-    let counters = Counters::default();
-    counters.add(1, Meter::Requests, 3);
-    counters.slot(1, Meter::Requests).add(2);
+    let counters = Counters::new(&PRODUCTS);
+    counters.add(1, Service::Webdav, Meter::Requests, 3);
+    counters
+        .slot(1, Service::Webdav, Meter::Requests)
+        .unwrap()
+        .add(2);
+    // Storage is sampled, direct connections are not metered.
+    assert!(!counters.counts(Service::S3, Meter::StorageGbDays));
+    assert!(!counters.counts(Service::Direct, Meter::RelayBytes));
+    assert!(!counters.counts(Service::Webdav, Meter::RelayBytes));
     assert_eq!(
         counters.take(),
         [Count {
             user_id: 1,
+            service: Service::Webdav,
+            product: Arc::from(PRODUCT),
             meter: Meter::Requests,
             amount: 5
         }]
+    );
+    assert!(
+        Counters::default()
+            .slot(1, Service::S3, Meter::Requests)
+            .is_none()
     );
 }
 
@@ -945,7 +1381,7 @@ fn the_metered_usage_template_is_valid() {
     let (billing_part, rest) = text.split_once("\n[products.").unwrap();
     let products = format!("[products.{}", rest.split("\n[pages]").next().unwrap());
     let registry = Products::from_toml(&products).unwrap();
-    let product = registry.metered().unwrap();
+    let product = registry.metered().next().unwrap();
     assert_eq!(product.slug, "my-cloud");
     for meter in Meter::ALL {
         assert!(product.meter(meter).is_some(), "{meter:?}");

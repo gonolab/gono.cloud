@@ -1,8 +1,8 @@
 //! Mandates of postpaid bills (D42) and organizations' auto-renewal and trials (D43) against a
 //! real database (SQLite, or MySQL with `GONO_TEST_MYSQL_URL`): a bill issued after the
 //! mandate was signed is collected through it up to its cap, paid by the order the mandate
-//! charges, or left to its page when the charge fails or the mandate ends; two failures in a row are counted for
-//! the mandate's end; an organization's renewal renews its add-on seats at a price that
+//! charges, or left to its page when the charge fails or the mandate ends; two failures in a
+//! row are counted for the mandate's end; an organization's renewal renews its add-on seats at a price that
 //! includes them, and a refund of the renewal gives the seats their end back; handing an
 //! organization over ends its mandates; an organization tries a
 //! product sold to organizations once.
@@ -126,13 +126,18 @@ fn by() -> By<'static> {
     Actor::Cli.into()
 }
 
-/// Makes `user_id` postpaid in CNY, up to `cap` a month.
+/// Makes `user_id` postpaid in CNY for the `metered` product, up to `cap` a month.
 async fn postpaid(pool: &Pool, user_id: i64, cap: Option<i64>) {
-    credits::set_currency(pool, user_id, "CNY", Actor::Admin.into(), NOW)
+    postpaid_for(pool, user_id, "metered", cap).await;
+}
+
+/// Makes `user_id` postpaid in CNY for metered `product`, up to `cap` a month.
+async fn postpaid_for(pool: &Pool, user_id: i64, product: &str, cap: Option<i64>) {
+    credits::set_currency(pool, user_id, product, "CNY", Actor::Admin.into(), NOW)
         .await
         .unwrap()
         .unwrap();
-    credits::set_postpaid(pool, user_id, true, cap, Actor::Admin.into(), NOW)
+    credits::set_postpaid(pool, user_id, product, true, cap, Actor::Admin.into(), NOW)
         .await
         .unwrap()
         .unwrap();
@@ -175,19 +180,34 @@ async fn signed(
     }
 }
 
-/// An issued bill of `user_id` of `amount` for the month from `start`, issued at `issued_at`.
+/// An issued bill of `user_id` for the `metered` product of `amount` for the month from
+/// `start`, issued at `issued_at`.
 async fn bill(pool: &Pool, user_id: i64, amount: i64, start: i64, issued_at: i64) -> Bill {
+    bill_of(pool, user_id, "metered", amount, start, issued_at).await
+}
+
+/// An issued bill of `user_id` for metered `product` of `amount` for the month from `start`,
+/// issued at `issued_at`.
+async fn bill_of(
+    pool: &Pool,
+    user_id: i64,
+    product: &str,
+    amount: i64,
+    start: i64,
+    issued_at: i64,
+) -> Bill {
     let mut tx = db::begin_immediate(pool).await.unwrap();
     let id = db::next_id(&mut tx, "bills").await.unwrap();
     let number = format!("{}{id:06}", bills::NUMBER_PREFIX);
     sqlx::query(
-        "INSERT INTO bills (id, number, user_id, currency, period_start, period_end, amount, \
-         state, issued_at, due_at, created_at, updated_at) \
-         VALUES (?, ?, ?, 'CNY', ?, ?, ?, 'issued', ?, ?, ?, ?)",
+        "INSERT INTO bills (id, number, user_id, product, currency, period_start, period_end, \
+         amount, state, issued_at, due_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, 'CNY', ?, ?, ?, 'issued', ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(&number)
     .bind(user_id)
+    .bind(product)
     .bind(start)
     .bind(start + 30 * DAY)
     .bind(amount)
@@ -233,7 +253,7 @@ async fn bills_are_collected_through_a_mandate_of_bills_up_to_its_cap() {
     )
     .await;
     assert_eq!(mandate.pays, Pays::Bills);
-    // One mandate of bills per account, and it is not a plan's auto-renewal.
+    // One mandate of a product's bills per account, and it is not a plan's auto-renewal.
     let again = mandates::create(
         &pool,
         &NewMandate {
@@ -258,7 +278,7 @@ async fn bills_are_collected_through_a_mandate_of_bills_up_to_its_cap() {
     );
     assert_eq!(mandates::live(&pool, alice, "metered").await.unwrap(), None);
     assert_eq!(
-        mandates::of_bills(&pool, alice)
+        mandates::of_bills(&pool, alice, "metered")
             .await
             .unwrap()
             .map(|found| found.id),
@@ -374,6 +394,7 @@ async fn bills_are_collected_through_a_mandate_of_bills_up_to_its_cap() {
         .unwrap();
     assert!(
         review.endings.contains(&Ending::AutomaticBills {
+            product: "metered".to_owned(),
             channel: CHANNEL.to_owned()
         }),
         "{:?}",

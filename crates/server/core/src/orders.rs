@@ -685,6 +685,7 @@ pub async fn fulfil(
             let top_up = credits::top_up_in(
                 &mut tx,
                 order.user_id,
+                &order.product,
                 &order.currency,
                 order.list_amount,
                 order.id,

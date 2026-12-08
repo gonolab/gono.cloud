@@ -1,11 +1,12 @@
 //! What the mini program shows of metered usage (`docs/wechat-miniprogram.md`, "Billing"):
 //! the account's credits or postpaid terms, this month's usage by meter, its bills and its
-//! ledger, and paying a bill through a payment channel (`crate::payments`). Credits are
-//! bought as the plans of the metered product (`prices` and `orders` of [`super::commerce`]).
+//! ledger, and paying a bill through a payment channel (`crate::payments`), of one product with
+//! meters: each is paid for on its own (D45). Credits are bought as the plans of the product
+//! (`prices` and `orders` of [`super::commerce`]).
 //!
 //! | Request | What it does |
 //! |---|---|
-//! | `GET /gono/v1/wechat/billing?before=` | `{product, account, month, usage, bills, entries, more}`; `404 not_found` while the server meters nothing. |
+//! | `GET /gono/v1/wechat/billing?product=&before=` | `{product, products, account, month, usage, bills, entries, more}`; `404 not_found` while the server meters nothing, or for a `product` without meters. |
 //! | `GET /gono/v1/wechat/bills/<number>` | One bill with its `lines` and the `methods` to pay it with. |
 //! | `POST /gono/v1/wechat/bills/<number>/pay` `{pay}` | Places the order that pays it and starts paying it: `201 {order, payment}` as an order of a plan. |
 //!
@@ -71,6 +72,7 @@ pub fn blocker_json(blocker: &Blocker) -> Value {
 pub(super) fn bill_json(bill: &Bill) -> Value {
     json!({
         "number": bill.number,
+        "product": bill.product,
         "period_start": bill.period_start,
         "period_end": bill.period_end,
         "amount": bill.amount,
@@ -87,13 +89,17 @@ pub(super) fn bill_json(bill: &Bill) -> Value {
 /// The query of `page`.
 #[derive(Debug, Default, Deserialize)]
 pub struct BillingQuery {
+    /// The product with meters; the first by default.
+    #[serde(default)]
+    product: Option<String>,
     /// The ledger before this entry.
     #[serde(default)]
     before: Option<i64>,
 }
 
-/// `GET /gono/v1/wechat/billing?before=`: `product` (the metered product's slug, whose
-/// credits plans `prices` lists), `account` (`null` until a top-up or an admin opens one, else
+/// `GET /gono/v1/wechat/billing?product=&before=`: `product` (the slug of the product with
+/// meters asked for, the first by default, whose credits plans `prices` lists), `products`
+/// (`{slug, name}` of every product with meters, to switch between), `account` (`null` until a top-up or an admin opens one, else
 /// `{currency, balance, postpaid, cap, limited, low}`: `limited` is `credits`, `overdue` or
 /// `cap` while the metered services are at their free tier), `month` (`{start, end}` in the
 /// sale's time zone), `usage` (`{meter, used, included, amount, currency, unit, price}` of
@@ -116,17 +122,20 @@ pub async fn page(
         Ok(account) => account,
         Err(response) => return *response,
     };
-    let Some(product) = state.products.metered() else {
+    let Some(product) =
+        crate::files::account::billing::metered_product(&state.products, query.product.as_deref())
+    else {
         return error(StatusCode::NOT_FOUND, "not_found");
     };
+    let slug = product.slug.as_str();
     let user_id = account.user_id;
     let now = db::unix_now();
     let month = metering::month_of(now, metering::offset_of(product));
     let found = async {
-        let billing = credits::get(&state.db, user_id).await?;
-        let totals = metering::totals(&state.db, user_id, month.0, month.1).await?;
-        let bills = bills::of_user(&state.db, user_id, BILLS).await?;
-        let entries = credits::entries(&state.db, user_id, query.before, ENTRIES + 1).await?;
+        let billing = credits::get(&state.db, user_id, slug).await?;
+        let totals = metering::totals(&state.db, user_id, slug, month.0, month.1).await?;
+        let bills = bills::of_user(&state.db, user_id, Some(slug), BILLS).await?;
+        let entries = credits::entries(&state.db, user_id, slug, query.before, ENTRIES + 1).await?;
         Ok::<_, gono_server_core::Error>((billing, totals, bills, entries))
     }
     .await;
@@ -167,6 +176,11 @@ pub async fn page(
         StatusCode::OK,
         &json!({
             "product": product.slug,
+            "products": state
+                .products
+                .metered()
+                .map(|each| json!({ "slug": each.slug, "name": each.name(true) }))
+                .collect::<Vec<_>>(),
             "account": billing.map(|billing| json!({
                 "currency": billing.currency,
                 "balance": billing.balance,
@@ -251,7 +265,7 @@ pub async fn bill(
     };
     let sale = state
         .products
-        .metered()
+        .find(&bill.product)
         .and_then(|product| product.sale.as_ref());
     let collection = mandates::collection_of(&state.db, bill.id)
         .await
@@ -324,7 +338,7 @@ pub async fn pay(
     let Some(pay) = Pay::parse(&request.pay) else {
         return error(StatusCode::BAD_REQUEST, "bad_pay");
     };
-    let (Some(product), true) = (state.products.metered(), bill.state.unpaid()) else {
+    let (Some(product), true) = (state.products.find(&bill.product), bill.state.unpaid()) else {
         return error(StatusCode::CONFLICT, "not_unpaid");
     };
     // Not while automatic payment charges it, which would pay it twice.

@@ -3,8 +3,9 @@
 -- `../mysql/0085_bill_mandates.sql` is its MySQL twin.
 
 -- What a mandate pays: `plan` renews a plan each period at the consented `price` (the
--- mandates of 0040), `bills` pays the account's postpaid bills as they are issued, each at most
--- `price` (the cap the signer consented to); its `plan` is `bills` and means nothing.
+-- mandates of 0040), `bills` pays the account's postpaid bills of its metered `product` (0080)
+-- as they are issued, each at most `price` (the cap the signer consented to); its `plan` is
+-- `bills` and means nothing.
 ALTER TABLE payment_mandates ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan' COLLATE BINARY
     CHECK (kind IN ('plan', 'bills'));
 
