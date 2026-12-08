@@ -154,6 +154,9 @@ pub struct AppState {
     /// The directory of the product pages (`[pages] dir`, [`crate::files::pages`]); `None`:
     /// no product pages.
     pub pages: Option<Arc<std::path::PathBuf>>,
+    /// How many years the anonymized orders of deleted accounts are kept
+    /// (`[billing] retention_years`), which the deletion review tells.
+    pub billing_retention_years: u32,
 }
 
 impl AppState {
@@ -723,6 +726,7 @@ mod tests {
             code_attempts: Default::default(),
             products: Arc::new(gono_server_core::products::testing()),
             pages: None,
+            billing_retention_years: 10,
             licences: None,
         };
         Fixture {
@@ -2440,6 +2444,7 @@ mod tests {
             s3: None,
             layout: f.state.dav.fs().layout().clone(),
             deleted_retention_secs: 7 * 24 * 60 * 60,
+            billing_retention_years: 10,
             reminders: None,
         }
         .run_once()

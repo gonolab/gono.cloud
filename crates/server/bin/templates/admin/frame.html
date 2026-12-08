@@ -10,6 +10,9 @@
   {%- if frame.codes_tab || frame.on_codes %}
   <a class="tabs__item" href="{{ frame.prefix }}/codes"{% if frame.on_codes %} aria-current="page"{% endif %}>{{ chrome.t.a_codes }}</a>
   {%- endif %}
+  {%- if frame.sales_tab || frame.on_sales %}
+  <a class="tabs__item" href="{{ frame.prefix }}/orders"{% if frame.on_sales %} aria-current="page"{% endif %}>{{ chrome.t.a_sales }}</a>
+  {%- endif %}
 </nav>
 {% block content %}{% endblock %}
 </main>

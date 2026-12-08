@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::{body::Body, http::StatusCode};
 use gono_server_core::{
     Username, db,
-    orders::{self, Fulfilment, NewOrder},
+    orders::{self, Fulfilment, Kind, NewOrder},
     products::{self, Products},
     users,
 };
@@ -165,22 +165,26 @@ async fn an_account_keeps_the_offer_price_it_paid() {
         .unwrap()
         .id;
     // Alice bought a year at the offer price, which has ended since.
+    sell(&mut f, on_sale(now - 60 * DAY, now - DAY, "+00:00"));
     let order = orders::create(
         &f.state.db,
         &f.state.products,
         &NewOrder {
             user_id: alice,
             product: "example-app",
+            kind: Kind::Plan,
             plan: "year",
-            channel: "example-pay",
-            amount: 9880,
+            quantity: 1,
             currency: "CNY",
-            offer: true,
+            coupon: None,
+            channel: "example-pay",
         },
         now - 10 * DAY,
     )
     .await
+    .unwrap()
     .unwrap();
+    assert_eq!(order.amount, 9880);
     let paid = orders::fulfil(
         &f.state.db,
         &f.state.products,
@@ -192,7 +196,6 @@ async fn an_account_keeps_the_offer_price_it_paid() {
     .await
     .unwrap();
     assert!(matches!(paid, Fulfilment::Paid { locked: true, .. }));
-    sell(&mut f, on_sale(now - 60 * DAY, now - DAY, "+00:00"));
 
     let mut browser = Browser::new(&f.state);
     browser.sign_in().await;
@@ -341,14 +344,12 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
     let (entitlement, _) = entitlements::grant(
         &f.state.db,
         alice,
-        &NewGrant {
-            product: f.state.products.find("example-app").unwrap(),
-            plan: f.state.products.plan("example-app", "month").unwrap().1,
-            source: Source::Admin,
-            source_ref: "",
-            actor: Actor::Cli,
-            client_ip: None,
-        },
+        &NewGrant::of(
+            f.state.products.find("example-app").unwrap(),
+            f.state.products.plan("example-app", "month").unwrap().1,
+            Source::Admin,
+            Actor::Cli,
+        ),
         now - 27 * DAY,
     )
     .await
@@ -373,6 +374,7 @@ async fn accounts_are_told_once_that_their_subscription_ends_soon() {
         s3: None,
         layout: f.state.dav.fs().layout().clone(),
         deleted_retention_secs: 7 * DAY,
+        billing_retention_years: 10,
         reminders: Some(Reminders {
             mailer: mailer.clone(),
             base_url: super::ORIGIN.parse().unwrap(),

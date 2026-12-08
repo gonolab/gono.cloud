@@ -1,35 +1,43 @@
 //! Orders (`orders` table): what an account bought, through which payment channel, and for how
 //! much.
 //!
-//! - **An order** starts [`Status::Pending`] when the account asks to pay, and the payment
-//!   channel's answer settles it ([`settle`]): paid, or closed unpaid; a paid order may be
-//!   refunded later. The grant of a paid order names it (`source = order`, `source_ref` its
-//!   id, [`crate::entitlements`]).
+//! - **An order** starts [`Status::Pending`] when the account asks to pay, at the price of its
+//!   quote ([`create`], [`crate::quotes`]): a plan, an upgrade, add-on seats or codes to give
+//!   ([`Kind`]). The payment channel's answer settles it: paid ([`fulfil`]) or closed unpaid
+//!   ([`close`]); a paid order may be refunded later ([`crate::refunds`]). The grant of a paid
+//!   order names it (`source = order`, `order_id`, [`crate::entitlements`]).
 //! - **Fulfilment.** [`fulfil`] marks a pending order paid and gives what it bought in the same
-//!   write transaction: a grant of its plan and, for an order below the list price, the lock of
-//!   that price ([`crate::sales`]).
-//! - **Retention.** Transaction records must be kept for three years at least from the
-//!   transaction's completion, so an order does not go with its account: `user_id` has no
-//!   foreign key (ids are never reused), and [`purge`], which the janitor runs, deletes the
-//!   orders of deleted accounts [`RETENTION_SECS`] after their last change. The orders of a
-//!   live account stay.
+//!   write transaction: a grant of its plan; for an upgrade, the grant of the new tier and the
+//!   cut of the lower tier's time, its credit worked out again for the moment of payment; more
+//!   add-on seats; a batch of codes owned by the buyer. An order at an offer price keeps that
+//!   price for the account ([`crate::sales`]); its coupon's use is taken.
+//! - **Retention.** Transaction records are kept for the books, so an order does not go with
+//!   its account: deleting the account anonymizes its orders, refunds and coupon uses
+//!   ([`anonymize_in`]: a random negative number replaces the account), and [`purge`], which the
+//!   janitor runs, deletes them `[billing] retention_years` after their last change. The orders
+//!   of a live account stay.
 
 use std::net::IpAddr;
 
+use rand::RngExt as _;
 use sqlx::FromRow;
 
 use crate::{
     audit::Actor,
-    db::{self, Pool},
+    codes::{self, Gift},
+    coupons,
+    db::{self, Pool, Tx},
     entitlements::{self, Entitlement, NewGrant, Source},
     error::{Error, Result},
     products::Products,
+    quotes::{self, Ask, Quote, Refusal},
     sales,
 };
 
-/// How long the orders of a deleted account are kept after their last change, in seconds
-/// (1096 days: three years, a leap day included).
-pub const RETENTION_SECS: i64 = 1096 * 24 * 60 * 60;
+pub use crate::quotes::Kind;
+
+/// Seconds of a year of retention (365.25 days).
+pub const YEAR_SECS: i64 = 31_557_600;
 
 /// Where an order stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +46,7 @@ pub enum Status {
     Pending,
     /// Paid.
     Paid,
-    /// Paid, then refunded.
+    /// Paid, then refunded in full.
     Refunded,
     /// Closed without a payment (cancelled or expired).
     Closed,
@@ -62,16 +70,6 @@ impl Status {
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|status| status.as_str() == text)
     }
-
-    /// The status an order must have to move to this one: a pending order is paid or closed,
-    /// a paid one refunded. `None` for [`Status::Pending`], which no order moves to.
-    fn before(self) -> Option<Self> {
-        match self {
-            Self::Pending => None,
-            Self::Paid | Self::Closed => Some(Self::Pending),
-            Self::Refunded => Some(Self::Paid),
-        }
-    }
 }
 
 /// An order.
@@ -79,29 +77,57 @@ impl Status {
 pub struct Order {
     /// Row id.
     pub id: i64,
-    /// The account that placed it, which may be deleted.
+    /// The account that placed it; negative once the account was deleted ([`anonymize_in`]).
     pub user_id: i64,
     /// The product.
     pub product: String,
-    /// The plan bought, by its ID.
+    /// What it buys.
+    pub kind: Kind,
+    /// The plan bought, by its ID; for add-on seats, the plan that ran.
     pub plan: String,
+    /// Seats or codes; 1 otherwise.
+    pub quantity: i64,
     /// Where it is paid: the payment channel's ID, `wechat-pay`, ...
     pub channel: String,
     /// The channel's id of the transaction, once it has one.
     pub channel_ref: Option<String>,
-    /// The price in the currency's minor unit (fen, cents).
+    /// What is paid, in the currency's minor unit (fen, cents).
     pub amount: i64,
+    /// The list price of all it buys.
+    pub list_amount: i64,
+    /// The price of all it buys, before credit: the lowest allowed.
+    pub price: i64,
+    /// The credit of an upgrade: what the lower tier's time left was worth when it was paid.
+    pub credit: i64,
     /// ISO 4217 currency code, `CNY`.
     pub currency: String,
-    /// The amount is below the list price (a launch offer, or the account's locked price):
-    /// paying the order locks it for the account and the plan ([`crate::sales`]).
+    /// Its price is an offer price or one the account kept: paying keeps it for the account
+    /// and the plan ([`crate::sales`]).
     pub offer: bool,
+    /// The coupon it used, canonical.
+    pub coupon: Option<String>,
+    /// An upgrade: the tier it replaced. Add-on seats: the extra seats and their end before,
+    /// `<seats>@<until>`, for a refund.
+    pub replaces: Option<String>,
+    /// An upgrade: when the new tier's time ends; add-on seats: when they end.
+    pub ends_at: Option<i64>,
     /// Where it stands.
     pub status: Status,
     /// When it was placed, UNIX seconds.
     pub created_at: i64,
-    /// The last change of its status, UNIX seconds.
+    /// Its last change (payment, closing, refund), UNIX seconds.
     pub updated_at: i64,
+}
+
+impl Order {
+    /// The price of one: of the plan, of each code; the seats together.
+    pub fn unit_price(&self) -> i64 {
+        if self.kind == Kind::Codes && self.quantity > 0 {
+            self.price / self.quantity
+        } else {
+            self.price
+        }
+    }
 }
 
 /// Input of [`create`].
@@ -109,34 +135,45 @@ pub struct Order {
 pub struct NewOrder<'a> {
     /// The account that places it.
     pub user_id: i64,
-    /// A product of the configuration.
+    /// A product on sale.
     pub product: &'a str,
-    /// The plan bought: one of the product's.
+    /// What it buys.
+    pub kind: Kind,
+    /// The plan bought; ignored for add-on seats.
     pub plan: &'a str,
+    /// Seats or codes; 1 otherwise.
+    pub quantity: i64,
+    /// The currency, one of the sale's.
+    pub currency: &'a str,
+    /// The coupon the buyer typed, if any.
+    pub coupon: Option<&'a str>,
     /// Where it is paid: 1 to 32 lower-case letters, digits, `-` and `_`.
     pub channel: &'a str,
-    /// The price in the currency's minor unit, 0 or more.
-    pub amount: i64,
-    /// ISO 4217 currency code: three upper-case letters.
-    pub currency: &'a str,
-    /// The amount is below the list price ([`crate::sales::Quote::is_offer`]).
-    pub offer: bool,
 }
 
-const COLUMNS: &str = "id, user_id, product, plan, channel, channel_ref, amount, currency, offer, \
-                       status, created_at, updated_at";
+const COLUMNS: &str = "id, user_id, product, kind, plan, quantity, channel, channel_ref, amount, \
+     list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, created_at, \
+     updated_at";
 
 #[derive(FromRow)]
 struct OrderRow {
     id: i64,
     user_id: i64,
     product: db::Text,
+    kind: db::Text,
     plan: db::Text,
+    quantity: i64,
     channel: db::Text,
     channel_ref: Option<db::Text>,
     amount: i64,
+    list_amount: i64,
+    price: i64,
+    credit: i64,
     currency: db::Text,
     offer: i64,
+    coupon: Option<db::Text>,
+    replaces: Option<db::Text>,
+    ends_at: Option<i64>,
     status: db::Text,
     created_at: i64,
     updated_at: i64,
@@ -152,16 +189,25 @@ impl TryFrom<OrderRow> for Order {
             ))
         };
         let status = Status::parse(&row.status).ok_or_else(|| damaged("status"))?;
+        let kind = Kind::parse(&row.kind).ok_or_else(|| damaged("kind"))?;
         Ok(Self {
             id: row.id,
             user_id: row.user_id,
             product: row.product.0,
+            kind,
             plan: row.plan.0,
+            quantity: row.quantity,
             channel: row.channel.0,
             channel_ref: row.channel_ref.map(|text| text.0),
             amount: row.amount,
+            list_amount: row.list_amount,
+            price: row.price,
+            credit: row.credit,
             currency: row.currency.0,
             offer: row.offer != 0,
+            coupon: row.coupon.map(|text| text.0),
+            replaces: row.replaces.map(|text| text.0),
+            ends_at: row.ends_at,
             status,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -169,124 +215,162 @@ impl TryFrom<OrderRow> for Order {
     }
 }
 
-/// Places a pending order of a plan of `products`.
+/// Whether `channel` is a valid channel ID.
+fn is_channel(channel: &str) -> bool {
+    !channel.is_empty()
+        && channel.len() <= 32
+        && channel
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Places a pending order of `new` at its quote now ([`quotes`]), and holds the use of the
+/// coupon its price takes. A refusal of the quote is returned as it is.
 pub async fn create(
     pool: &Pool,
     products: &Products,
     new: &NewOrder<'_>,
     now: i64,
-) -> Result<Order> {
-    if products.plan(new.product, new.plan).is_none() {
-        return Err(Error::InvalidOrder(
-            "the plan is not one of a product of the configuration",
-        ));
-    }
-    if new.channel.is_empty()
-        || new.channel.len() > 32
-        || !new
-            .channel
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-    {
+) -> Result<std::result::Result<Order, Refusal>> {
+    if !is_channel(new.channel) {
         return Err(Error::InvalidOrder(
             "the channel must be 1 to 32 lower-case letters, digits, '-' and '_'",
         ));
     }
-    if new.amount < 0 {
-        return Err(Error::InvalidOrder("the amount must not be negative"));
-    }
-    if new.currency.len() != 3 || !new.currency.bytes().all(|b| b.is_ascii_uppercase()) {
-        return Err(Error::InvalidOrder(
-            "the currency must be an ISO 4217 code, three upper-case letters",
-        ));
-    }
+    let ask = Ask {
+        product: new.product,
+        kind: new.kind,
+        plan: new.plan,
+        quantity: new.quantity,
+        currency: new.currency,
+        coupon: new.coupon,
+    };
     let mut tx = db::begin_immediate(pool).await?;
-    let id = db::next_id(&mut tx, "orders").await?;
-    sqlx::query(
-        "INSERT INTO orders (id, user_id, product, plan, channel, channel_ref, amount, currency, \
-         offer, status, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 'pending', ?, ?)",
-    )
-    .bind(id)
-    .bind(new.user_id)
-    .bind(new.product)
-    .bind(new.plan)
-    .bind(new.channel)
-    .bind(new.amount)
-    .bind(new.currency)
-    .bind(i64::from(new.offer))
-    .bind(now)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
+    let quote = match quotes::quote_in(&mut tx, products, Some(new.user_id), &ask, now).await? {
+        Ok(quote) => quote,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let order = insert_in(&mut tx, new.user_id, &quote, new.channel, now).await?;
     tx.commit().await?;
-    Ok(Order {
+    Ok(Ok(order))
+}
+
+/// Inserts a pending order of `quote` for `user_id` inside `tx`, holding its coupon's use.
+async fn insert_in(
+    tx: &mut Tx,
+    user_id: i64,
+    quote: &Quote,
+    channel: &str,
+    now: i64,
+) -> Result<Order> {
+    let id = db::next_id(tx, "orders").await?;
+    let coupon = (quote.basis == quotes::Basis::Coupon)
+        .then(|| quote.coupon.clone())
+        .flatten();
+    let units = if quote.kind == Kind::Codes {
+        quote.quantity
+    } else {
+        1
+    };
+    let order = Order {
         id,
-        user_id: new.user_id,
-        product: new.product.to_owned(),
-        plan: new.plan.to_owned(),
-        channel: new.channel.to_owned(),
+        user_id,
+        product: quote.product.clone(),
+        kind: quote.kind,
+        plan: quote.plan.clone(),
+        quantity: quote.quantity,
+        channel: channel.to_owned(),
         channel_ref: None,
-        amount: new.amount,
-        currency: new.currency.to_owned(),
-        offer: new.offer,
+        amount: quote.amount,
+        list_amount: quote.list * units,
+        price: quote.subtotal,
+        credit: quote.credit,
+        currency: quote.currency.clone(),
+        offer: quote.keeps_price(),
+        coupon,
+        replaces: quote.replaces.clone(),
+        ends_at: quote.until,
         status: Status::Pending,
         created_at: now,
         updated_at: now,
-    })
+    };
+    sqlx::query(
+        "INSERT INTO orders (id, user_id, product, kind, plan, quantity, channel, channel_ref, \
+         amount, list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, \
+         created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+    )
+    .bind(order.id)
+    .bind(order.user_id)
+    .bind(&order.product)
+    .bind(order.kind.as_str())
+    .bind(&order.plan)
+    .bind(order.quantity)
+    .bind(&order.channel)
+    .bind(order.amount)
+    .bind(order.list_amount)
+    .bind(order.price)
+    .bind(order.credit)
+    .bind(&order.currency)
+    .bind(i64::from(order.offer))
+    .bind(order.coupon.as_deref())
+    .bind(order.replaces.as_deref())
+    .bind(order.ends_at)
+    .bind(now)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    if let Some(code) = &order.coupon {
+        coupons::hold_in(
+            tx,
+            &order.product,
+            code,
+            user_id,
+            order.id,
+            quote.discount(),
+            &order.currency,
+            now,
+        )
+        .await?;
+    }
+    Ok(order)
 }
 
-/// Moves order `id` to `status`, as its payment channel reported: a pending order is paid or
-/// closed, a paid one refunded. `channel_ref`, the channel's id of the transaction, is kept if
-/// given. Returns `false` if the order does not exist or cannot move to `status` (nothing
-/// changed); a channel that reports twice gets `false` the second time.
-pub async fn settle(
-    pool: &Pool,
-    id: i64,
-    status: Status,
-    channel_ref: Option<&str>,
-    now: i64,
-) -> Result<bool> {
-    let Some(before) = status.before() else {
-        return Ok(false);
-    };
-    if channel_ref.is_some_and(|text| text.is_empty() || text.len() > 128) {
-        return Err(Error::InvalidOrder(
-            "the channel's transaction id must be 1 to 128 bytes",
-        ));
-    }
+/// Closes pending order `id` unpaid (cancelled, or its payment expired) and releases its
+/// coupon. Returns `false` if it does not exist or is not pending.
+pub async fn close(pool: &Pool, id: i64, now: i64) -> Result<bool> {
     let mut tx = db::begin_immediate(pool).await?;
-    let settled = sqlx::query(
-        "UPDATE orders SET status = ?, channel_ref = COALESCE(?, channel_ref), updated_at = ? \
-         WHERE id = ? AND status = ?",
+    let closed = sqlx::query(
+        "UPDATE orders SET status = 'closed', updated_at = ? WHERE id = ? AND status = 'pending'",
     )
-    .bind(status.as_str())
-    .bind(channel_ref)
     .bind(now)
     .bind(id)
-    .bind(before.as_str())
     .execute(&mut *tx)
     .await?
     .rows_affected()
         == 1;
+    if closed {
+        coupons::release_in(&mut tx, id).await?;
+    }
     tx.commit().await?;
-    Ok(settled)
+    Ok(closed)
 }
 
 /// What [`fulfil`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fulfilment {
-    /// The order is paid now and its plan granted: the order and the entitlement afterwards.
+    /// The order is paid now and what it bought given.
     Paid {
         /// The order, paid.
         order: Order,
-        /// The account's entitlement, with the order's plan added.
-        entitlement: Entitlement,
-        /// Paying it locked its price for the account and the plan.
+        /// The account's entitlement afterwards; none for codes bought by an account without
+        /// one.
+        entitlement: Option<Box<Entitlement>>,
+        /// Paying it kept its price for the account and the plan.
         locked: bool,
     },
     /// The order is paid now, but its account was deleted while the payment was under way:
-    /// nothing was granted, and the payment is to be refunded.
+    /// nothing was given, and the payment is to be refunded.
     PaidWithoutAccount(Order),
     /// The order was not pending (a channel that reports twice, or an order closed before):
     /// nothing changed.
@@ -296,13 +380,11 @@ pub enum Fulfilment {
 }
 
 /// Marks pending order `id` paid, as its payment channel reported (`channel_ref`, the
-/// channel's id of the transaction), and gives what it bought in the same write transaction:
-/// a grant of its plan (`source = order`, `source_ref` the order id, written to the audit log
-/// with `client_ip`) and, for an order below the list price, the lock of its price
-/// ([`crate::sales`]) unless the account holds one for the plan and currency. The plan is
-/// looked up in `products`: an order whose plan the configuration no longer has is refused
-/// ([`Error::InvalidOrder`]) and stays pending. The caller checks first that the channel's
-/// report is genuine and that its amount is the order's.
+/// channel's id of the transaction), and gives what it bought in the same write transaction
+/// (see the module's documentation), written to the audit log with `client_ip`. An order
+/// whose product or plan the configuration no longer has is refused ([`Error::InvalidOrder`])
+/// and stays pending. The caller checks first that the channel's report is genuine and that
+/// its amount is the order's.
 pub async fn fulfil(
     pool: &Pool,
     products: &Products,
@@ -317,22 +399,23 @@ pub async fn fulfil(
         ));
     }
     let mut tx = db::begin_immediate(pool).await?;
-    let sql = format!("SELECT {COLUMNS} FROM orders WHERE id = ?");
-    let row: Option<OrderRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(mut order) = row.map(Order::try_from).transpose()? else {
+    let Some(mut order) = get_in(&mut tx, id).await? else {
         return Ok(Fulfilment::NotFound);
     };
     if order.status != Status::Pending {
         return Ok(Fulfilment::NotPending(order.status));
     }
-    let Some((product, plan)) = products.plan(&order.product, &order.plan) else {
+    let Some(product) = products.find(&order.product) else {
+        return Err(Error::InvalidOrder(
+            "the order's product is not in the configuration",
+        ));
+    };
+    let plan = product.plan(&order.plan);
+    if plan.is_none() && order.kind != Kind::Seats {
         return Err(Error::InvalidOrder(
             "the order's plan is not in the configuration",
         ));
-    };
+    }
     sqlx::query(
         "UPDATE orders SET status = 'paid', channel_ref = ?, updated_at = ? \
          WHERE id = ? AND status = 'pending'",
@@ -345,6 +428,7 @@ pub async fn fulfil(
     order.status = Status::Paid;
     order.channel_ref = Some(channel_ref.to_owned());
     order.updated_at = now;
+    coupons::take_in(&mut tx, id, now).await?;
     let account: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
         .bind(order.user_id)
         .fetch_optional(&mut *tx)
@@ -353,38 +437,174 @@ pub async fn fulfil(
         tx.commit().await?;
         return Ok(Fulfilment::PaidWithoutAccount(order));
     }
-    let source_ref = order.id.to_string();
-    let (entitlement, _) = entitlements::grant_in(
-        &mut tx,
-        order.user_id,
-        &NewGrant {
-            product,
-            plan,
-            source: Source::Order,
-            source_ref: &source_ref,
-            actor: Actor::Server,
-            client_ip,
-        },
-        now,
-    )
-    .await?;
+    let order_id = order.id;
+    let source_ref = order_id.to_string();
+    let grant = |plan, secs| NewGrant {
+        source_ref: &source_ref,
+        order_id: Some(order_id),
+        secs,
+        client_ip,
+        ..NewGrant::of(product, plan, Source::Order, Actor::Server)
+    };
+    let entitlement = match (order.kind, plan) {
+        (Kind::Plan, Some(plan)) => Some(
+            entitlements::grant_in(&mut tx, order.user_id, &grant(plan, None), now)
+                .await?
+                .0,
+        ),
+        (Kind::Upgrade, Some(plan)) => {
+            let Some(sale) = &product.sale else {
+                return Err(Error::InvalidOrder("the order's product is not on sale"));
+            };
+            let rank = product.tier(&plan.tier).map_or(0, |tier| tier.rank);
+            let upgrade = quotes::upgrade_in(
+                &mut tx,
+                product,
+                sale,
+                order.user_id,
+                rank,
+                &plan.tier,
+                &order.currency,
+                now,
+            )
+            .await?;
+            let list = sale
+                .price(&plan.id, &order.currency)
+                .unwrap_or(order.list_amount);
+            let plan_secs = plan.length().end(now) - now;
+            let secs =
+                quotes::upgrade_secs(plan_secs, list, order.price, order.amount, upgrade.credit)
+                    + upgrade.converted;
+            entitlements::cut_in(&mut tx, &upgrade.cut, order.id).await?;
+            let entitlement =
+                entitlements::grant_in(&mut tx, order.user_id, &grant(plan, Some(secs)), now)
+                    .await?
+                    .0;
+            order.credit = upgrade.credit;
+            order.ends_at = Some(upgrade.start.saturating_add(secs));
+            order.replaces = upgrade.replaces.or(order.replaces);
+            sqlx::query("UPDATE orders SET credit = ?, ends_at = ?, replaces = ? WHERE id = ?")
+                .bind(order.credit)
+                .bind(order.ends_at)
+                .bind(order.replaces.as_deref())
+                .bind(order.id)
+                .execute(&mut *tx)
+                .await?;
+            Some(entitlement)
+        }
+        (Kind::Seats, _) => Some(add_seats_in(&mut tx, products, &mut order, now).await?),
+        (Kind::Codes, Some(plan)) => {
+            let name = format!("order-{}", order.id);
+            let size = u32::try_from(order.quantity)
+                .map_err(|_| Error::InvalidOrder("the order buys too many codes"))?;
+            codes::create_in(
+                &mut tx,
+                products,
+                &codes::NewBatch {
+                    name: &name,
+                    product: &product.slug,
+                    plan: &plan.id,
+                    size,
+                    actor: Actor::Server,
+                },
+                Some(Gift {
+                    order_id: order.id,
+                    owner_id: order.user_id,
+                }),
+                now,
+            )
+            .await?;
+            entitlements::get_in(&mut tx, Some(product), order.user_id, &product.slug, now).await?
+        }
+        (_, None) => {
+            return Err(Error::InvalidOrder(
+                "the order's plan is not in the configuration",
+            ));
+        }
+    };
     let locked = order.offer && sales::lock_in(&mut tx, &order, now).await?;
     tx.commit().await?;
     Ok(Fulfilment::Paid {
         order,
-        entitlement,
+        entitlement: entitlement.map(Box::new),
         locked,
     })
 }
 
-/// Order `id`, if it exists.
-pub async fn get(pool: &Pool, id: i64) -> Result<Option<Order>> {
+/// Adds the seats of paid order `order` to its account's entitlement inside `tx`: as many
+/// more extra seats, until the later of the order's end and theirs. Records the seats before
+/// in the order, for a refund.
+async fn add_seats_in(
+    tx: &mut Tx,
+    products: &Products,
+    order: &mut Order,
+    now: i64,
+) -> Result<Entitlement> {
+    let product = products.find(&order.product);
+    let Some(before) =
+        entitlements::get_in(tx, product, order.user_id, &order.product, now).await?
+    else {
+        return Err(Error::InvalidOrder(
+            "the account has no entitlement to add seats to",
+        ));
+    };
+    let until_before = before.extra_seats_until.filter(|until| *until > now);
+    let held = if until_before.is_some() {
+        before.extra_seats
+    } else {
+        0
+    };
+    let seats = (held + order.quantity).min(entitlements::MAX_SEATS - 1);
+    let until = order.ends_at.unwrap_or(now).max(until_before.unwrap_or(0));
+    sqlx::query(
+        "UPDATE entitlements SET extra_seats = ?, extra_seats_until = ?, updated_at = ? \
+         WHERE user_id = ? AND product = ?",
+    )
+    .bind(seats)
+    .bind(until)
+    .bind(now)
+    .bind(order.user_id)
+    .bind(&order.product)
+    .execute(&mut **tx)
+    .await?;
+    order.replaces = Some(format!("{held}@{}", until_before.unwrap_or(0)));
+    sqlx::query("UPDATE orders SET replaces = ? WHERE id = ?")
+        .bind(order.replaces.as_deref())
+        .bind(order.id)
+        .execute(&mut **tx)
+        .await?;
+    crate::audit::record_in(
+        tx,
+        &crate::audit::Record::new(order.user_id, "entitlement.seats_added", Actor::Server)
+            .details(serde_json::json!({
+                "product": order.product,
+                "order": order.id,
+                "seats": order.quantity,
+                "extra_seats": seats,
+                "until": until,
+            })),
+        now,
+    )
+    .await?;
+    entitlements::get_in(tx, product, order.user_id, &order.product, now)
+        .await?
+        .ok_or(Error::InvalidOrder("the entitlement went away"))
+}
+
+/// Order `id` inside a transaction or on a connection.
+pub(crate) async fn get_in(conn: &mut sqlx::AnyConnection, id: i64) -> Result<Option<Order>> {
     let sql = format!("SELECT {COLUMNS} FROM orders WHERE id = ?");
     let row: Option<OrderRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
     row.map(Order::try_from).transpose()
+}
+
+/// Order `id`, if it exists.
+pub async fn get(pool: &Pool, id: i64) -> Result<Option<Order>> {
+    let mut conn = pool.acquire().await?;
+    get_in(&mut conn, id).await
 }
 
 /// The orders of account `user_id`, newest first.
@@ -397,15 +617,66 @@ pub async fn of_user(pool: &Pool, user_id: i64) -> Result<Vec<Order>> {
     rows.into_iter().map(Order::try_from).collect()
 }
 
-/// Deletes the orders of deleted accounts whose last change is [`RETENTION_SECS`] before `now`
-/// or earlier. Returns how many there were.
-pub async fn purge(pool: &Pool, now: i64) -> Result<u64> {
+/// The latest orders of every account, newest first: at most `limit`, those of `status` if
+/// given, before order `before` if given (for paging).
+pub async fn latest(
+    pool: &Pool,
+    status: Option<Status>,
+    before: Option<i64>,
+    limit: i64,
+) -> Result<Vec<Order>> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM orders WHERE (? IS NULL OR status = ?) AND (? IS NULL OR id < ?) \
+         ORDER BY id DESC LIMIT ?"
+    );
+    let status = status.map(Status::as_str);
+    let rows: Vec<OrderRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(status)
+        .bind(status)
+        .bind(before)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(Order::try_from).collect()
+}
+
+/// Anonymizes the orders, refunds and coupon uses of account `user_id`, which is deleted in
+/// `tx`: one random negative number, the same in each, replaces the account. Amounts, times
+/// and the channels' transaction ids stay.
+pub(crate) async fn anonymize_in(tx: &mut Tx, user_id: i64) -> Result<()> {
+    let anonymous = -rand::rng().random_range(1..i64::MAX);
+    for table in ["orders", "refunds", "coupon_uses"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET user_id = ? WHERE user_id = ?"
+        )))
+        .bind(anonymous)
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Deletes the orders of deleted accounts, with their refunds and coupon uses, whose last
+/// change is `retention_years` before `now` or earlier. Returns how many orders there were.
+pub async fn purge(pool: &Pool, retention_years: u32, now: i64) -> Result<u64> {
+    let cutoff = now.saturating_sub(i64::from(retention_years).saturating_mul(YEAR_SECS));
+    let gone = "updated_at <= ? AND (user_id < 0 \
+                OR NOT EXISTS (SELECT 1 FROM users WHERE users.id = orders.user_id))";
     let mut tx = db::begin_immediate(pool).await?;
-    let purged = sqlx::query(
-        "DELETE FROM orders WHERE updated_at <= ? \
-         AND NOT EXISTS (SELECT 1 FROM users WHERE users.id = orders.user_id)",
-    )
-    .bind(now.saturating_sub(RETENTION_SECS))
+    for table in ["refunds", "coupon_uses"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE order_id IN (SELECT id FROM orders WHERE {gone})"
+        )))
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let purged = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM orders WHERE {gone}"
+    )))
+    .bind(cutoff)
     .execute(&mut *tx)
     .await?
     .rows_affected();

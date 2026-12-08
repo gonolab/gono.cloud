@@ -6,8 +6,9 @@ use gono_server_core::{
     audit::Actor,
     db::{self, Pool},
     entitlements::{self, add_months},
-    orders::{self, Fulfilment, NewOrder, Status},
+    orders::{self, Fulfilment, Kind, NewOrder, Status},
     products::{self, Product, Products},
+    quotes::{self, Basis, Refusal},
     sales,
     users::{self, NewUser},
 };
@@ -59,29 +60,26 @@ fn app(registry: &Products) -> &Product {
     registry.find("example-app").unwrap()
 }
 
+/// An order of `plan` in `currency` for `user_id`.
+fn new_order<'a>(user_id: i64, plan: &'a str, currency: &'a str) -> NewOrder<'a> {
+    NewOrder {
+        user_id,
+        product: "example-app",
+        kind: Kind::Plan,
+        plan,
+        quantity: 1,
+        currency,
+        coupon: None,
+        channel: "example-pay",
+    }
+}
+
 /// Places an order of `plan` in `currency` for `user_id` at its quote at `at`.
 async fn place_in(pool: &Pool, user_id: i64, plan: &str, currency: &str, at: i64) -> orders::Order {
-    let registry = registry();
-    let quotes = sales::quotes(pool, app(&registry), currency, user_id, at)
+    orders::create(pool, &registry(), &new_order(user_id, plan, currency), at)
         .await
-        .unwrap();
-    let quote = quotes.iter().find(|quote| quote.plan == plan).unwrap();
-    orders::create(
-        pool,
-        &registry,
-        &NewOrder {
-            user_id,
-            product: "example-app",
-            plan,
-            channel: "example-pay",
-            amount: quote.amount,
-            currency: &quote.currency,
-            offer: quote.is_offer(),
-        },
-        at,
-    )
-    .await
-    .unwrap()
+        .unwrap()
+        .unwrap()
 }
 
 /// Places an order of `plan` in CNY.
@@ -121,23 +119,43 @@ async fn a_paid_order_grants_its_plan_and_locks_its_offer_price() {
     assert!(locked);
     assert_eq!(paid.status, Status::Paid);
     assert_eq!(paid.channel_ref.as_deref(), Some("4200001"));
+    let entitlement = entitlement.unwrap();
     assert_eq!(entitlement.plan, "year");
     assert_eq!(entitlement.tier, products::DEFAULT_TIER);
     assert_eq!(entitlement.paid_until, add_months(NOW + DAY + 60, 12));
+    assert_eq!(paid.kind, Kind::Plan);
+    assert_eq!((paid.list_amount, paid.price), (19_880, 9880));
     let grants = entitlements::grants(&pool, alice, "example-app")
         .await
         .unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].source_ref, order.id.to_string());
+    assert_eq!(grants[0].order_id, Some(order.id));
     assert_eq!(orders::get(&pool, order.id).await.unwrap(), Some(paid));
 
     // The price stays the account's after the offer, for the year only.
     let after = NOW + 400 * DAY;
-    let quotes = sales::quotes(&pool, app(&registry()), "CNY", alice, after)
-        .await
-        .unwrap();
-    let amounts: Vec<(i64, bool)> = quotes.iter().map(|q| (q.amount, q.locked)).collect();
-    assert_eq!(amounts, [(2880, false), (6880, false), (9880, true)]);
+    let (quotes, refused) = quotes::plans(
+        &pool,
+        &registry(),
+        "example-app",
+        "CNY",
+        Some(alice),
+        None,
+        after,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused, None);
+    let amounts: Vec<(i64, Basis)> = quotes.iter().map(|q| (q.amount, q.basis)).collect();
+    assert_eq!(
+        amounts,
+        [
+            (2880, Basis::List),
+            (6880, Basis::List),
+            (9880, Basis::Kept)
+        ]
+    );
 
     // A second year at the locked price keeps the lock as it was.
     let again = place(&pool, alice, "year", after).await;
@@ -203,26 +221,55 @@ async fn orders_are_of_plans_of_the_configuration() {
     let alice = user(&pool, "alice").await;
     let registry = registry();
     let new = |product, plan, channel| NewOrder {
-        user_id: alice,
         product,
-        plan,
         channel,
-        amount: 100,
-        currency: "CNY",
-        offer: false,
+        ..new_order(alice, plan, "CNY")
     };
-    for (product, plan, channel) in [
-        ("example-app", "week", "pay"),
-        ("unknown", "month", "pay"),
-        ("example-app", "month", "Pay"),
-        ("example-app", "month", ""),
+    for (product, plan, refusal) in [
+        ("example-app", "week", Refusal::NotSold),
+        ("unknown", "month", Refusal::NotOnSale),
+        ("example-remote", "month", Refusal::NotOnSale),
     ] {
+        assert_eq!(
+            orders::create(&pool, &registry, &new(product, plan, "pay"), NOW)
+                .await
+                .unwrap(),
+            Err(refusal),
+            "{product} {plan}"
+        );
+    }
+    // Not sold in that currency, or not in a currency of the sale at all.
+    for (plan, currency) in [("month", "USD"), ("month", "EUR"), ("month", "cny")] {
+        assert_eq!(
+            orders::create(&pool, &registry, &new_order(alice, plan, currency), NOW)
+                .await
+                .unwrap(),
+            Err(Refusal::NotSold),
+            "{plan} {currency}"
+        );
+    }
+    // Plans are bought one at a time.
+    assert_eq!(
+        orders::create(
+            &pool,
+            &registry,
+            &NewOrder {
+                quantity: 2,
+                ..new_order(alice, "month", "CNY")
+            },
+            NOW
+        )
+        .await
+        .unwrap(),
+        Err(Refusal::Quantity)
+    );
+    for channel in ["Pay", "", "WeChat Pay"] {
         assert!(
             matches!(
-                orders::create(&pool, &registry, &new(product, plan, channel), NOW).await,
+                orders::create(&pool, &registry, &new("example-app", "month", channel), NOW).await,
                 Err(Error::InvalidOrder(_))
             ),
-            "{product} {plan} {channel}"
+            "{channel:?}"
         );
     }
     let order = orders::create(
@@ -232,6 +279,7 @@ async fn orders_are_of_plans_of_the_configuration() {
         NOW,
     )
     .await
+    .unwrap()
     .unwrap();
     // The plan left the configuration before the payment came: the order is not fulfilled and
     // stays pending, to be fulfilled once the plan is back.
@@ -278,10 +326,11 @@ async fn only_a_pending_order_is_fulfilled_once() {
     );
 
     let closed = place(&pool, alice, "quarter", NOW + 3).await;
+    assert!(orders::close(&pool, closed.id, NOW + 4).await.unwrap());
+    assert!(!orders::close(&pool, closed.id, NOW + 4).await.unwrap());
     assert!(
-        orders::settle(&pool, closed.id, Status::Closed, None, NOW + 4)
-            .await
-            .unwrap()
+        !orders::close(&pool, order.id, NOW + 4).await.unwrap(),
+        "paid"
     );
     assert_eq!(
         fulfil(&pool, closed.id, "T-2", None, NOW + 5)
@@ -321,10 +370,13 @@ async fn an_order_outlives_its_account_and_its_lock_does_not() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(
-        orders::get(&pool, paid.id).await.unwrap().unwrap().status,
-        Status::Paid
-    );
+    // The order stays for the books, anonymized: a random number in place of the account.
+    let kept = orders::get(&pool, paid.id).await.unwrap().unwrap();
+    assert_eq!(kept.status, Status::Paid);
+    assert!(kept.user_id < 0);
+    assert_eq!(kept.channel_ref.as_deref(), Some("T-1"));
+    assert_eq!(kept.amount, paid.amount);
+    assert!(orders::of_user(&pool, alice).await.unwrap().is_empty());
 
     // Bob's payment lands after his account went: the order is paid, and nothing granted.
     let Fulfilment::PaidWithoutAccount(order) = fulfil(&pool, pending.id, "T-2", None, NOW + 60)
@@ -334,8 +386,9 @@ async fn an_order_outlives_its_account_and_its_lock_does_not() {
         panic!("the order of a deleted account was not told apart");
     };
     assert_eq!(order.status, Status::Paid);
+    assert!(order.user_id < 0);
     assert!(
-        entitlements::get(&pool, bob, "example-app")
+        entitlements::get(&pool, &registry(), bob, "example-app", NOW)
             .await
             .unwrap()
             .is_none()
@@ -355,13 +408,13 @@ async fn each_end_of_a_subscription_is_reminded_of_once() {
     let alice = user(&pool, "alice").await;
     let bob = user(&pool, "bob").await;
     let registry = registry();
-    let grant = |plan| NewGrant {
-        product: app(&registry),
-        plan: app(&registry).plan(plan).unwrap(),
-        source: Source::Admin,
-        source_ref: "",
-        actor: Actor::Cli,
-        client_ip: None,
+    let grant = |plan| {
+        NewGrant::of(
+            app(&registry),
+            app(&registry).plan(plan).unwrap(),
+            Source::Admin,
+            Actor::Cli,
+        )
     };
     // 2026-11-09 plus a month ends 4 days after NOW; 2026-11-15 plus a month 10 days after.
     entitlements::grant(&pool, alice, &grant("month"), NOW - 26 * DAY)
@@ -385,6 +438,7 @@ async fn each_end_of_a_subscription_is_reminded_of_once() {
         (alice, "alice", NOW + 4 * DAY)
     );
     assert_eq!(due[0].email, None);
+    assert!(!due[0].trial);
     assert!(sales::ends_soon(due[0].paid_until, NOW));
     assert!(!sales::ends_soon(due[0].paid_until, NOW + 4 * DAY));
 

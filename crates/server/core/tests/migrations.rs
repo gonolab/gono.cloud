@@ -65,6 +65,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         15,
         "7383da7525fc77b558faad576d9f0f2027ae086b91c0a2f96b9f181d3ec2960daae11615c8e277174084ab022a038817",
     ),
+    (
+        20,
+        "31fa9decbd87b29ba23b5e749d6db35bc169e44264ff7fdcf9f84c5e75e922c73f651037d6477bcd8e67facc9032a18f",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -110,6 +114,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         15,
         "220b9fa77b42d8459d3b850e35a3ba02a3e2f7b060e1f88bb6abdd40602eb51aca8155e34a8ea187f6ec860faf7a2669",
     ),
+    (
+        20,
+        "1faf912f4a97028d6cced5ced328f0b5db1dffcbdf2b1ced2155e0f2cde0de7ab982ff3aeef944785b1509d516fae526",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -120,6 +128,8 @@ const TABLES: &[&str] = &[
     "change_log",
     "code_batches",
     "codes",
+    "coupon_uses",
+    "coupons",
     "dead_props",
     "device_approvals",
     "device_events",
@@ -127,6 +137,7 @@ const TABLES: &[&str] = &[
     "direct_downloads",
     "email_codes",
     "entitlement_grants",
+    "entitlement_periods",
     "entitlements",
     "external_identities",
     "files",
@@ -144,6 +155,7 @@ const TABLES: &[&str] = &[
     "plugin_store",
     "price_locks",
     "recovery_codes",
+    "refunds",
     "retired_usernames",
     "revocations_applied",
     "revoked_keys",
@@ -153,6 +165,7 @@ const TABLES: &[&str] = &[
     "s3_uploads",
     "settings",
     "sign_in_codes",
+    "trials_used",
     "two_factor",
     "upload_sessions",
     "users",
@@ -972,7 +985,10 @@ fn migration_versions_are_increasing_and_alike() {
     // Branches developed side by side take migration numbers from ranges of their own, so the
     // numbers may have gaps.
     let sqlite: Vec<i64> = SQLITE_MIGRATOR.iter().map(|m| m.version).collect();
-    assert_eq!(sqlite.first(), Some(&1));
+    // The released migrations are contiguous; later ones take the ranges of the work streams
+    // that add them (0010 to 0014, 0015 to 0019, 0020 to 0024, ...), with gaps between.
+    let released: Vec<i64> = (1..=9).collect();
+    assert_eq!(sqlite[..released.len()], released[..]);
     assert!(
         sqlite.windows(2).all(|pair| pair[0] < pair[1]),
         "{sqlite:?}"

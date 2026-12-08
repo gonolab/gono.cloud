@@ -76,16 +76,27 @@ pub struct AccountInfo {
 /// An account's entitlement to a product.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entitlement {
-    /// The plan of the latest grant, as the server's configuration names it (`year`).
+    /// The plan that runs now, as the server's configuration names it (`year`); after a
+    /// lapse, the last one that ran.
     pub plan: String,
     /// The tier of that plan: what the entitlement unlocks (`default` for a product without
     /// tiers).
     pub tier: String,
-    /// Paid up until then, UNIX seconds.
+    /// Paid up until then, UNIX seconds: the end of the last time of any tier.
     pub paid_until: i64,
     /// Whether it entitles the account now, by the server's clock: `paid_until` (and the
     /// server's grace period after it) has not passed.
     pub active: bool,
+    /// Until when `tier` runs, UNIX seconds: `paid_until`, or earlier when a lower tier's time
+    /// follows. Servers before 3.4 leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_until: Option<i64>,
+    /// The tier that runs after `tier_until`, if another does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_tier: Option<String>,
+    /// What runs now is a free trial.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial: bool,
 }
 
 /// How many devices may hold a licence at once, and how many do.
@@ -93,8 +104,18 @@ pub struct Entitlement {
 pub struct Seats {
     /// Devices holding a licence that has not expired.
     pub taken: u32,
-    /// The most that may.
+    /// The most that may, add-on seats included.
     pub limit: u32,
+    /// Of `limit`, the add-on seats bought, which end at `extra_until`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub extra: u32,
+    /// When the add-on seats end, UNIX seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_until: Option<i64>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A device of the account and product, as the account API lists it.

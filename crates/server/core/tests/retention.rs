@@ -1,13 +1,14 @@
 //! What outlives an account against a real database (SQLite, or MySQL with
-//! `GONO_TEST_MYSQL_URL`): its audit records for 180 days, its orders for three years; and who
-//! may ask for their own deletion.
+//! `GONO_TEST_MYSQL_URL`): its audit records for 180 days, its orders anonymized for
+//! `[billing] retention_years`; and who may ask for their own deletion.
 
 use gono_server_core::{
     Error, Username,
     audit::{self, Actor, Record},
     db::{self, Pool},
-    orders::{self, NewOrder, Status},
-    products,
+    orders::{self, Fulfilment, Kind, NewOrder, Status},
+    products::{self, Products},
+    refunds::{self, Effect, NewRefund},
     users::{self, NewUser},
 };
 
@@ -42,17 +43,28 @@ fn order(user_id: i64) -> NewOrder<'static> {
     NewOrder {
         user_id,
         product: "example-app",
+        kind: Kind::Plan,
         plan: "year",
-        channel: "wechat_pay",
-        amount: 9_900,
+        quantity: 1,
         currency: "CNY",
-        offer: false,
+        coupon: None,
+        channel: "wechat_pay",
     }
 }
 
+/// The test products with `example-app` on sale.
+fn registry() -> Products {
+    Products::from_toml(&format!(
+        "{}\n[products.example-app.sale.prices.CNY]\nyear = \"99\"\n",
+        products::TESTING
+    ))
+    .unwrap()
+}
+
 #[tokio::test]
-async fn deleted_accounts_keep_their_audit_records_and_orders() {
+async fn deleted_accounts_keep_their_audit_records_and_anonymized_orders() {
     let (_dir, pool) = fixture().await;
+    let registry = registry();
     let alice = user(&pool, "alice").await;
     let bob = user(&pool, "bob").await;
     audit::record(
@@ -62,16 +74,36 @@ async fn deleted_accounts_keep_their_audit_records_and_orders() {
     )
     .await
     .unwrap();
-    let paid = orders::create(&pool, &products::testing(), &order(alice), NOW - 5)
+    let paid = orders::create(&pool, &registry, &order(alice), NOW - 5)
         .await
+        .unwrap()
         .unwrap();
-    assert!(
-        orders::settle(&pool, paid.id, Status::Paid, Some("4200001"), NOW)
+    assert!(matches!(
+        orders::fulfil(&pool, &registry, paid.id, "4200001", None, NOW)
             .await
-            .unwrap()
-    );
-    let kept = orders::create(&pool, &products::testing(), &order(bob), NOW - 5)
+            .unwrap(),
+        Fulfilment::Paid { .. }
+    ));
+    let refund = refunds::refund(
+        &pool,
+        &registry,
+        &NewRefund {
+            order_id: paid.id,
+            amount: 100,
+            effect: Effect::Keep,
+            reason: "goodwill",
+            actor: Actor::Admin,
+            channel_ref: None,
+            client_ip: None,
+        },
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let kept = orders::create(&pool, &registry, &order(bob), NOW - 5)
         .await
+        .unwrap()
         .unwrap();
 
     let deleted = users::delete(
@@ -87,7 +119,15 @@ async fn deleted_accounts_keep_their_audit_records_and_orders() {
     // The records stay, with the account's id; the last one names it.
     let records = audit::list(&pool, Some(alice), None, 10).await.unwrap();
     let kinds: Vec<&str> = records.iter().map(|entry| entry.kind.as_str()).collect();
-    assert_eq!(kinds, ["account.deleted", "password.set"]);
+    assert_eq!(
+        kinds,
+        [
+            "account.deleted",
+            "order.refunded",
+            "entitlement.granted",
+            "password.set"
+        ]
+    );
     let details: serde_json::Value = serde_json::from_str(&records[0].details).unwrap();
     assert_eq!(
         details,
@@ -103,95 +143,95 @@ async fn deleted_accounts_keep_their_audit_records_and_orders() {
         0
     );
 
-    // The orders stay three years after their last change, then go; a live account's stay.
-    let left = orders::of_user(&pool, alice).await.unwrap();
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].status, Status::Paid);
-    assert_eq!(left[0].channel_ref.as_deref(), Some("4200001"));
-    assert_eq!(
-        orders::purge(&pool, NOW + orders::RETENTION_SECS - 1)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        orders::purge(&pool, NOW + orders::RETENTION_SECS)
-            .await
-            .unwrap(),
-        1
-    );
+    // The order and its refund stay, anonymized alike: amounts, times and the channel's id
+    // kept, the account replaced by a random negative number.
     assert!(orders::of_user(&pool, alice).await.unwrap().is_empty());
-    assert_eq!(
-        orders::purge(&pool, NOW + 10 * orders::RETENTION_SECS)
-            .await
-            .unwrap(),
-        0
-    );
+    let order = orders::get(&pool, paid.id).await.unwrap().unwrap();
+    assert!(order.user_id < 0);
+    assert_eq!(order.status, Status::Paid);
+    assert_eq!(order.channel_ref.as_deref(), Some("4200001"));
+    assert_eq!((order.amount, order.updated_at), (9900, NOW));
+    let refunds = refunds::of_order(&pool, paid.id).await.unwrap();
+    assert_eq!(refunds.len(), 1);
+    assert_eq!(refunds[0].user_id, order.user_id);
+    assert_eq!((refunds[0].id, refunds[0].amount), (refund.id, 100));
+
+    // They go `retention_years` after their last change; a live account's stay.
+    let years = 10;
+    let end = NOW + i64::from(years) * orders::YEAR_SECS;
+    assert_eq!(orders::purge(&pool, years, end - 1).await.unwrap(), 0);
+    assert_eq!(orders::purge(&pool, years, end).await.unwrap(), 1);
+    assert_eq!(orders::get(&pool, paid.id).await.unwrap(), None);
+    assert!(refunds::of_order(&pool, paid.id).await.unwrap().is_empty());
+    assert_eq!(orders::purge(&pool, years, end * 2).await.unwrap(), 0);
     assert_eq!(orders::get(&pool, kept.id).await.unwrap(), Some(kept));
 }
 
 #[tokio::test]
 async fn orders_move_from_pending_to_paid_closed_or_refunded() {
     let (_dir, pool) = fixture().await;
+    let registry = registry();
     let alice = user(&pool, "alice").await;
-    let placed = orders::create(&pool, &products::testing(), &order(alice), NOW)
+    let placed = orders::create(&pool, &registry, &order(alice), NOW)
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(placed.status, Status::Pending);
     assert_eq!(
         orders::get(&pool, placed.id).await.unwrap().as_ref(),
         Some(&placed)
     );
+    let refund = |order_id, effect| NewRefund {
+        order_id,
+        amount: 9900,
+        effect,
+        reason: "",
+        actor: Actor::Admin,
+        channel_ref: None,
+        client_ip: None,
+    };
 
     // Pending moves to paid or closed only; paid to refunded only; a report twice is no-op.
-    assert!(
-        !orders::settle(&pool, placed.id, Status::Refunded, None, NOW + 1)
+    assert_eq!(
+        refunds::refund(&pool, &registry, &refund(placed.id, Effect::Full), NOW + 1)
             .await
-            .unwrap()
+            .unwrap(),
+        Err(refunds::Refusal::NotPaid)
     );
-    assert!(
-        !orders::settle(&pool, placed.id, Status::Pending, None, NOW + 1)
+    assert!(matches!(
+        orders::fulfil(&pool, &registry, placed.id, "T-1", None, NOW + 2)
             .await
-            .unwrap()
-    );
-    assert!(
-        orders::settle(&pool, placed.id, Status::Paid, Some("T-1"), NOW + 2)
+            .unwrap(),
+        Fulfilment::Paid { .. }
+    ));
+    assert_eq!(
+        orders::fulfil(&pool, &registry, placed.id, "T-1", None, NOW + 3)
             .await
-            .unwrap()
+            .unwrap(),
+        Fulfilment::NotPending(Status::Paid)
     );
-    assert!(
-        !orders::settle(&pool, placed.id, Status::Paid, Some("T-1"), NOW + 3)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !orders::settle(&pool, placed.id, Status::Closed, None, NOW + 3)
-            .await
-            .unwrap()
-    );
-    assert!(
-        orders::settle(&pool, placed.id, Status::Refunded, None, NOW + 4)
-            .await
-            .unwrap()
-    );
+    assert!(!orders::close(&pool, placed.id, NOW + 3).await.unwrap());
+    refunds::refund(&pool, &registry, &refund(placed.id, Effect::Full), NOW + 4)
+        .await
+        .unwrap()
+        .unwrap();
     let refunded = orders::get(&pool, placed.id).await.unwrap().unwrap();
     assert_eq!(refunded.status, Status::Refunded);
     assert_eq!(refunded.channel_ref.as_deref(), Some("T-1"), "kept");
     assert_eq!((refunded.created_at, refunded.updated_at), (NOW, NOW + 4));
+    assert_eq!(
+        refunds::refund(&pool, &registry, &refund(placed.id, Effect::Full), NOW + 5)
+            .await
+            .unwrap(),
+        Err(refunds::Refusal::NotPaid)
+    );
 
-    let unpaid = orders::create(&pool, &products::testing(), &order(alice), NOW + 5)
+    let unpaid = orders::create(&pool, &registry, &order(alice), NOW + 5)
         .await
+        .unwrap()
         .unwrap();
-    assert!(
-        orders::settle(&pool, unpaid.id, Status::Closed, None, NOW + 6)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !orders::settle(&pool, 999, Status::Paid, None, NOW)
-            .await
-            .unwrap()
-    );
+    assert!(orders::close(&pool, unpaid.id, NOW + 6).await.unwrap());
+    assert!(!orders::close(&pool, 999, NOW).await.unwrap());
     let ids: Vec<i64> = orders::of_user(&pool, alice)
         .await
         .unwrap()
@@ -201,65 +241,14 @@ async fn orders_move_from_pending_to_paid_closed_or_refunded() {
     assert_eq!(ids, [unpaid.id, placed.id], "newest first");
 
     // A channel's transaction id belongs to one order.
-    let other = orders::create(&pool, &products::testing(), &order(alice), NOW + 7)
+    let other = orders::create(&pool, &registry, &order(alice), NOW + 7)
         .await
+        .unwrap()
         .unwrap();
     assert!(matches!(
-        orders::settle(&pool, other.id, Status::Paid, Some("T-1"), NOW + 8).await,
+        orders::fulfil(&pool, &registry, other.id, "T-1", None, NOW + 8).await,
         Err(Error::Database(_))
     ));
-}
-
-#[tokio::test]
-async fn malformed_orders_are_refused() {
-    let (_dir, pool) = fixture().await;
-    let alice = user(&pool, "alice").await;
-    for new in [
-        NewOrder {
-            product: "no-such-product",
-            ..order(alice)
-        },
-        NewOrder {
-            channel: "",
-            ..order(alice)
-        },
-        NewOrder {
-            channel: "WeChat Pay",
-            ..order(alice)
-        },
-        NewOrder {
-            amount: -1,
-            ..order(alice)
-        },
-        NewOrder {
-            currency: "cny",
-            ..order(alice)
-        },
-        NewOrder {
-            currency: "CNYX",
-            ..order(alice)
-        },
-    ] {
-        assert!(
-            matches!(
-                orders::create(&pool, &products::testing(), &new, NOW).await,
-                Err(Error::InvalidOrder(_))
-            ),
-            "{new:?}"
-        );
-    }
-    let placed = orders::create(&pool, &products::testing(), &order(alice), NOW)
-        .await
-        .unwrap();
-    assert!(matches!(
-        orders::settle(&pool, placed.id, Status::Paid, Some(""), NOW).await,
-        Err(Error::InvalidOrder(_))
-    ));
-    assert!(matches!(
-        orders::settle(&pool, placed.id, Status::Paid, Some(&"x".repeat(129)), NOW).await,
-        Err(Error::InvalidOrder(_))
-    ));
-    assert!(orders::of_user(&pool, alice).await.unwrap().len() == 1);
 }
 
 #[tokio::test]

@@ -216,12 +216,8 @@ pub(super) async fn grant(
     };
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
     let new = NewGrant {
-        product,
-        plan,
-        source: Source::Admin,
-        source_ref: "",
-        actor: Actor::Admin,
         client_ip: Some(client),
+        ..NewGrant::of(product, plan, Source::Admin, Actor::Admin)
     };
     match entitlements::grant(&state.db, user.id, &new, db::unix_now()).await {
         Ok((entitlement, _)) => {
@@ -282,6 +278,7 @@ pub(super) async fn set_seats(
     };
     match entitlements::set_seats(
         &state.db,
+        &state.products,
         user.id,
         &product.slug,
         seats,

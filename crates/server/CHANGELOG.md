@@ -78,9 +78,54 @@ compatible within a major version: released clients keep working with newer serv
 - The Cargo feature `plugins`, on by default, carries the WebAssembly runtime; building the
   server needs `rustup target add wasm32-wasip2` for the plugins it embeds.
 - Migration 15: the table `plugin_store` (the plugins' key-value store).
+- **Tiers on a time line** (`docs/account-api.md`, 3): an account's grants are laid out from
+  now, the highest tier first and lower tiers resuming after it, so that buying a higher tier
+  starts it at once and a lower one starts when the higher time ends. The entitlement of the
+  account API names the plan and tier that run now, `tier_until` and `next_tier`; licence tokens
+  end when the tier does.
+- **Upgrades** to a plan of a higher tier, prorated by what was paid: the time left of a lower
+  tier, paid in the same currency, is worth what it cost per day and is taken off the price;
+  time that cost nothing moves to the new tier, shortened by the ratio of the tiers' prices.
+- **Free trials**: a plan with `trial = true` is free once per account and product, started on
+  the purchase page or in the mini program; reminders name a trial's end as such. A trial that
+  needs automatic renewal (`trial_mandate`) is not offered yet, and `config check` says so.
+- **Add-on seats** (`[products.<slug>.sale.seat_prices.<currency>]`, per tier, per seat and
+  month): bought until the current tier ends, prorated to the day; licences count them.
+- **Coupons**, named in the configuration (`[products.<slug>.coupons.<id>]`) or made in
+  batches (`gono-cloud coupons create|list|show|disable|enable`, the admin UI's Coupons page):
+  a percentage or an amount off the list price, limited by plans, currencies, dates and uses in
+  all and per account. The buyer pays the lowest of the coupon, offer and kept prices, never
+  two at once; a use is held while the order waits for payment.
+- **Codes to give**: an order may buy up to 100 activation codes of a plan, which its page
+  shows once it is paid.
+- **One price quote for every purchase** (`gono_server_core::quotes`): the purchase page, the
+  mini program and orders agree on what is paid, and an order records its list price, price,
+  credit and coupon.
+- **Refunds**: the admin UI's Sales tab lists every order and records a refund on an order's
+  page, as `gono-cloud orders list|show|refund` does: in full (what the order gave is taken
+  back; refunding an upgrade gives the lower tier's time back), keeping the time, or shortening
+  it in proportion. Recording a refund moves no money.
+- The purchase page takes a coupon (`?coupon=`), offers the upgrades and the free trial, and
+  says what an add-on seat costs. The products tab lists the account's orders, and
+  `/account/orders/<id>` shows one with its refunds and the codes it bought to give.
+- **What deleting an account ends**: the account page, the admin UI's deletion page and the
+  mini program (`GET /gono/v1/wechat/account/deletion`) list the time paid and not used, the
+  kept offer prices, the codes bought to give that nobody redeemed, and the orders kept for the
+  books; later releases add what refuses a deletion.
+- The mini program's buying API (`docs/wechat-miniprogram.md`, "Buying"): `prices`, `quote`,
+  `trial`, `orders` and `orders/<id>`.
+- `[billing] retention_years` (10 by default, 1 to 30): how long the orders of deleted
+  accounts, with their refunds and coupon uses, are kept after their last change.
+- Migration 20: `entitlement_periods`, `trials_used`, `coupons`, `coupon_uses` and `refunds`;
+  orders gain their kind, quantity, prices, credit, coupon and end; grants their length and
+  what revoked or shortened them; entitlements their add-on seats; codes bought to give their
+  order and buyer.
 
 ### Changed
 
+- Deleting an account no longer keeps its orders under its ID: they, their refunds and coupon
+  uses lose the account at once (a random negative ID) and stay for `[billing]
+  retention_years` instead of three years.
 - The server knows no products of its own: their names, classes, seats and plans come from
   `[products.<slug>]`.
 

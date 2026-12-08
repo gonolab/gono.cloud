@@ -2,16 +2,24 @@
 //! (`docs/account-api.md`, "Pages the products link to"), and the short link `/account/redeem`.
 //!
 //! - **The purchase page** lists the plans `[products.<product>.sale]` sells with what the
-//!   account pays for each now ([`sales::quotes`]), in the first currency of the sale's price
-//!   lists: the list price, the launch offer's price while it runs, or the offer price the
-//!   account keeps for the plan. A lower price shows the list price struck through beside it.
-//!   Each plan says until when the subscription is paid if bought now. A product the server
-//!   does not sell (no sale, a product that is not licence-only, or a server without
-//!   licences) answers `404`.
+//!   account pays for each now ([`quotes::plans`]), in the first currency of the sale's price
+//!   lists: the lowest of the list price, the launch offer's price while it runs, the offer
+//!   price the account keeps for the plan, and the price with the coupon typed in the page's
+//!   coupon field (`?coupon=`). A lower price shows the list price struck through beside it.
+//!   Each plan says until when it runs if bought now: a higher tier runs at once, a lower one
+//!   after the higher time ends. A product the server does not sell (no sale, a product that
+//!   is not licence-only, or a server without licences) answers `404`.
+//! - **Upgrades.** An account with time of a lower tier sees what moving to each plan of a
+//!   higher tier costs now, the credit of that time taken off ([`quotes::Kind::Upgrade`]).
+//! - **A free trial** of the product, once per account, starts with a button
+//!   (`POST /account/purchase/<product>/trial`, [`start_trial`]).
+//! - **Add-on seats and codes to give.** The page says what an add-on seat costs per month
+//!   until the current tier ends, and that codes to give cost what their plan costs.
 //! - **The product's site.** The masthead shows the product's `site_name`, if it has one, and
 //!   the tab title is the page's title alone, "Buy Example App".
-//! - **Signed out**, the page is public: it shows the list and offer prices, without the
-//!   account's subscription or kept prices, and a button that signs in and comes back.
+//! - **Signed out**, the page is public: it shows the list, offer and coupon prices, without
+//!   the account's subscription, kept prices, upgrades or trial, and a button that signs in and
+//!   comes back.
 //! - **The product's own part.** The operator's `_purchase.md` of the product's pages
 //!   ([`crate::files::pages`]) is shown under the plans: the terms, the refund rules, links.
 //! - **Paying.** Payment channels come with their own changes; until one is configured the
@@ -22,20 +30,29 @@
 //!   signs the visitor in first if need be.
 
 use askama::Template;
+use std::net::SocketAddr;
+
 use axum::{
-    extract::{Path, State},
+    Form,
+    extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use gono_server_core::{
-    db, entitlements,
+    audit::Actor,
+    coupons, db,
+    entitlements::{self, Entitlement},
     products::{Length, Product},
-    sales::{self, Quote, Sale},
+    quotes::{self, Ask, Basis, Kind, Quote},
+    sales::{self, Sale},
+    trials,
 };
+use serde::Deserialize;
 
 use super::{AccountFrame, Tab, products};
 use crate::{
     app::AppState,
+    client_ip::client_ip,
     files::{
         internal, pages,
         view::{encode_query, when, zoned},
@@ -59,12 +76,38 @@ pub struct PlanRow {
     pub price: String,
     /// The list price, struck through, when the price is below it.
     pub list: Option<String>,
-    /// "Launch offer" or "Your price", for a price below the list price.
+    /// "Launch offer", "Your price" or "Coupon", for a price below the list price.
     pub badge: Option<&'static str>,
+    /// An upgrade's credit: "¥6.45 credit".
+    pub credit: Option<String>,
     /// Until when the subscription is paid if the plan is bought now, and as an ISO 8601
     /// UTC time, which the page's script shows in the browser's time zone.
     pub until: String,
     pub until_iso: String,
+}
+
+/// The free trial the page offers.
+#[derive(Debug, Clone)]
+pub struct TrialOffer {
+    /// The plan's ID, posted.
+    pub plan: String,
+    /// Where the form posts.
+    pub action: String,
+    /// "Try Pro free for 7 days, once per account."
+    pub note: String,
+    /// Why the last try failed.
+    pub failed: Option<&'static str>,
+}
+
+/// The query of the purchase page.
+#[derive(Debug, Default, Deserialize)]
+pub struct PurchaseQuery {
+    /// The coupon typed.
+    #[serde(default)]
+    coupon: String,
+    /// What failed: `trial-used`.
+    #[serde(default)]
+    failed: String,
 }
 
 /// The launch offer's note, around its end: the end is a `<time>` that the page's script shows
@@ -92,6 +135,16 @@ struct PurchaseBody {
     /// Otherwise the note on the prices the account keeps, if any.
     note: Option<String>,
     plans: Vec<PlanRow>,
+    /// The coupon field's value.
+    coupon: String,
+    /// What became of the coupon typed: applied, or why not.
+    coupon_note: Option<String>,
+    /// Upgrades to the plans of higher tiers, signed in with time of a lower tier.
+    upgrades: Vec<PlanRow>,
+    /// The free trial on offer, if the account had none.
+    trial: Option<TrialOffer>,
+    /// The note on add-on seats, if the current tier sells them.
+    seats: Option<String>,
     /// The page is open in WeChat's own browser.
     in_wechat: bool,
     terms_url: Option<String>,
@@ -124,7 +177,7 @@ page!(PurchasePage, PublicPurchasePage);
 
 /// A product the server sells, with its sale and the currency the page shows.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct OnSale<'a> {
+pub(crate) struct OnSale<'a> {
     pub product: &'a Product,
     pub sale: &'a Sale,
     /// The first currency of its price lists.
@@ -133,7 +186,7 @@ pub(super) struct OnSale<'a> {
 
 /// The sale of `product`, if the server sells it: `[products.<product>.sale]` of a
 /// licence-only product, on a server that issues licences.
-pub(super) fn on_sale<'a>(state: &'a AppState, product: &str) -> Option<OnSale<'a>> {
+pub(crate) fn on_sale<'a>(state: &'a AppState, product: &str) -> Option<OnSale<'a>> {
     if !products::offered(state) {
         return None;
     }
@@ -171,66 +224,149 @@ pub async fn page(
     headers: HeaderMap,
     uri: Uri,
     Path(product): Path<String>,
+    Query(query): Query<PurchaseQuery>,
 ) -> Response {
     let Some(on_sale) = on_sale(&state, &product) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let now = db::unix_now();
+    let coupon = query.coupon.trim();
+    let coupon = (!coupon.is_empty()).then_some(coupon);
     let Some(visitor) = visitor(&state, &headers, &uri).await else {
-        return public_page(&state, &headers, &uri, on_sale, now).await;
+        return public_page(&state, &headers, &uri, on_sale, coupon, now).await;
     };
     let user_id = visitor.user.user_id;
-    let (entitlement, quotes) = match async {
-        let entitlement = entitlements::get(&state.db, user_id, &product).await?;
-        let quotes =
-            sales::quotes(&state.db, on_sale.product, on_sale.currency, user_id, now).await?;
-        Ok::<_, gono_server_core::Error>((entitlement, quotes))
+    let found = async {
+        let entitlement =
+            entitlements::get(&state.db, &state.products, user_id, &product, now).await?;
+        let (quotes, refused) = quotes::plans(
+            &state.db,
+            &state.products,
+            &product,
+            on_sale.currency,
+            Some(user_id),
+            coupon,
+            now,
+        )
+        .await?;
+        let mut rows = Vec::with_capacity(quotes.len());
+        for quote in &quotes {
+            let Some(plan) = on_sale.product.plan(&quote.plan) else {
+                continue;
+            };
+            let starts =
+                entitlements::start_for(&state.db, user_id, on_sale.product, plan, now).await?;
+            rows.push((quote.clone(), starts));
+        }
+        let mut upgrades = Vec::new();
+        for plan in &on_sale.product.plans {
+            let ask = Ask {
+                product: &product,
+                kind: Kind::Upgrade,
+                plan: &plan.id,
+                quantity: 1,
+                currency: on_sale.currency,
+                coupon,
+            };
+            let mut quote =
+                quotes::quote(&state.db, &state.products, Some(user_id), &ask, now).await?;
+            if matches!(quote, Err(quotes::Refusal::Coupon(_))) {
+                let ask = Ask {
+                    coupon: None,
+                    ..ask
+                };
+                quote = quotes::quote(&state.db, &state.products, Some(user_id), &ask, now).await?;
+            }
+            if let Ok(quote) = quote {
+                upgrades.push(quote);
+            }
+        }
+        let trial = trials::used(&state.db, user_id, &product).await?;
+        let seats = match &entitlement {
+            Some(entitlement) => {
+                let ask = Ask {
+                    product: &product,
+                    kind: Kind::Seats,
+                    plan: "",
+                    quantity: 1,
+                    currency: on_sale.currency,
+                    coupon: None,
+                };
+                quotes::quote(&state.db, &state.products, Some(user_id), &ask, now)
+                    .await?
+                    .ok()
+                    .map(|quote| (quote, entitlement.tier.clone()))
+            }
+            None => None,
+        };
+        Ok::<_, gono_server_core::Error>((entitlement, rows, refused, upgrades, trial, seats))
     }
-    .await
-    {
+    .await;
+    let (entitlement, rows, refused, upgrades, trial_used, seats) = match found {
         Ok(found) => found,
         Err(err) => return internal(&visitor, "purchase page", &err),
     };
     let t = visitor.t();
     let lang = visitor.lang();
     let grace = crate::account_api::grace(&state);
-    let current = match &entitlement {
-        Some(entitlement) if entitlement.is_active(now, grace) => fill(
-            t.product_paid_until,
-            &[
-                &products::plan_name_of(&state, t, lang, &product, &entitlement.plan),
-                &when(lang, now, entitlement.paid_until).0,
-            ],
-        ),
-        Some(entitlement) => fill(
-            t.product_lapsed,
-            &[&when(lang, now, entitlement.paid_until).0],
-        ),
-        None => t.product_none.to_owned(),
-    };
-    // A plan bought now starts at the later of now and the paid-up date.
-    let starts = entitlement
-        .as_ref()
-        .map_or(now, |entitlement| entitlement.paid_until.max(now));
+    let current = current(&state, t, lang, &product, entitlement.as_ref(), grace, now);
     let ending = entitlement
         .as_ref()
         .and_then(|entitlement| products::ending(t, entitlement.paid_until, now));
     let offer = offer_note(t, lang, on_sale, now);
     let note = offer
         .is_none()
-        .then(|| quotes.iter().any(|quote| quote.locked))
-        .filter(|locked| *locked)
+        .then(|| rows.iter().any(|(quote, _)| quote.basis == Basis::Kept))
+        .filter(|kept| *kept)
         .map(|_| fill(t.buy_locked_note, &[t.buy_locked_badge]));
+    let coupon_note = coupon_note(t, coupon, refused, rows.iter().map(|(quote, _)| quote));
+    let trial = trial_used
+        .is_none()
+        .then(|| trials::offered(on_sale.product).next())
+        .flatten()
+        .map(|plan| TrialOffer {
+            plan: plan.id.clone(),
+            action: format!("/account/purchase/{product}/trial"),
+            note: fill(
+                t.buy_trial_note,
+                &[
+                    &products::plan_name(t, lang, plan),
+                    &products::plan_length(t, plan.length()),
+                ],
+            ),
+            failed: (query.failed == "trial-used").then_some(t.err_trial_used),
+        });
+    let seats = seats.map(|(quote, _tier)| {
+        let month = on_sale
+            .sale
+            .seat_price(&quote.tier, on_sale.currency)
+            .unwrap_or(quote.amount);
+        fill(
+            t.buy_seats,
+            &[
+                &money(month, on_sale.currency),
+                &when(lang, now, quote.until.unwrap_or(now)).0,
+            ],
+        )
+    });
     let body = PurchaseBody {
         title: fill(t.buy_title, &[on_sale.product.name(lang == Lang::Zh)]),
         current: Some(current),
         ending,
         offer,
         note,
-        plans: quotes
+        plans: rows
             .iter()
-            .filter_map(|quote| plan_row(t, lang, on_sale.product, quote, starts, now))
+            .filter_map(|(quote, starts)| plan_row(t, lang, on_sale.product, quote, *starts, now))
             .collect(),
+        coupon: coupon.unwrap_or_default().to_owned(),
+        coupon_note,
+        upgrades: upgrades
+            .iter()
+            .filter_map(|quote| upgrade_row(t, lang, on_sale.product, quote, now))
+            .collect(),
+        trial,
+        seats,
         in_wechat: in_wechat(&headers),
         terms_url: on_sale.sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: None,
@@ -249,12 +385,69 @@ pub async fn page(
     )
 }
 
+/// The subscription as it is, in words.
+fn current(
+    state: &AppState,
+    t: &Text,
+    lang: Lang,
+    product: &str,
+    entitlement: Option<&Entitlement>,
+    grace: i64,
+    now: i64,
+) -> String {
+    match entitlement {
+        Some(entitlement) if entitlement.is_active(now, grace) => fill(
+            t.product_paid_until,
+            &[
+                &products::plan_name_of(state, t, lang, product, &entitlement.plan),
+                &when(lang, now, entitlement.paid_until).0,
+            ],
+        ),
+        Some(entitlement) => fill(
+            t.product_lapsed,
+            &[&when(lang, now, entitlement.paid_until).0],
+        ),
+        None => t.product_none.to_owned(),
+    }
+}
+
+/// What became of the coupon typed: applied to some plans, or why it applies to none.
+fn coupon_note<'a>(
+    t: &Text,
+    coupon: Option<&str>,
+    refused: Option<coupons::Refusal>,
+    quotes: impl Iterator<Item = &'a Quote>,
+) -> Option<String> {
+    let typed = coupon?;
+    let mut applied = false;
+    for quote in quotes {
+        applied |= quote.basis == Basis::Coupon;
+    }
+    if applied {
+        return Some(fill(t.buy_coupon_applied, &[typed]));
+    }
+    Some(
+        match refused {
+            Some(coupons::Refusal::Unknown) => t.buy_coupon_unknown,
+            Some(
+                coupons::Refusal::Disabled | coupons::Refusal::NotYet | coupons::Refusal::Ended,
+            ) => t.buy_coupon_unavailable,
+            Some(coupons::Refusal::UsedUp | coupons::Refusal::UsedByAccount) => t.buy_coupon_used,
+            Some(_) => t.buy_coupon_not_for,
+            // It applies but gives no lower price than another.
+            None => t.buy_coupon_no_better,
+        }
+        .to_owned(),
+    )
+}
+
 /// The purchase page signed out: the prices anyone pays now.
 async fn public_page(
     state: &AppState,
     headers: &HeaderMap,
     uri: &Uri,
     on_sale: OnSale<'_>,
+    coupon: Option<&str>,
     now: i64,
 ) -> Response {
     let mut chrome = Chrome::for_request(headers).of_product(on_sale.product);
@@ -264,16 +457,38 @@ async fn public_page(
     let lang = chrome.lang;
     let here = uri.path_and_query().map_or(uri.path(), |pq| pq.as_str());
     let product = on_sale.product.slug.as_str();
+    let (quotes, refused) = match quotes::plans(
+        &state.db,
+        &state.products,
+        product,
+        on_sale.currency,
+        None,
+        coupon,
+        now,
+    )
+    .await
+    {
+        Ok(found) => found,
+        Err(err) => {
+            tracing::error!(error = %err, "cannot show the purchase page");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
     let body = PurchaseBody {
         title: fill(t.buy_title, &[on_sale.product.name(lang == Lang::Zh)]),
         current: None,
         ending: None,
         offer: offer_note(t, lang, on_sale, now),
         note: None,
-        plans: sales::list_quotes(on_sale.product, on_sale.sale, &[], on_sale.currency, now)
+        plans: quotes
             .iter()
             .filter_map(|quote| plan_row(t, lang, on_sale.product, quote, now, now))
             .collect(),
+        coupon: coupon.unwrap_or_default().to_owned(),
+        coupon_note: coupon_note(t, coupon, refused, quotes.iter()),
+        upgrades: Vec::new(),
+        trial: None,
+        seats: None,
         in_wechat: in_wechat(headers),
         terms_url: on_sale.sale.terms_url.as_ref().map(ToString::to_string),
         sign_in: Some(format!("/login?next={}", encode_query(here))),
@@ -281,6 +496,89 @@ async fn public_page(
         footer: pages::part(state, product, pages::FOOTER_PART, lang).await,
     };
     web::render(StatusCode::OK, &PublicPurchasePage { chrome, body })
+}
+
+/// The form of [`start_trial`].
+#[derive(Debug, Deserialize)]
+pub struct TrialForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    plan: String,
+}
+
+/// `POST /account/purchase/<product>/trial`: starts the product's free trial for the visitor's
+/// account. Back to the products tab with `?done=trial-started`, or to the purchase page with
+/// `?failed=trial-used`.
+pub async fn start_trial(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(product): Path<String>,
+    Form(form): Form<TrialForm>,
+) -> Response {
+    let visitor = match super::form_visitor(&state, &headers, &uri, &form.csrf).await {
+        Ok(visitor) => visitor,
+        Err(response) => return *response,
+    };
+    if on_sale(&state, &product).is_none() {
+        return crate::files::not_found(&visitor);
+    }
+    let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    match trials::start(
+        &state.db,
+        &state.products,
+        visitor.user.user_id,
+        &product,
+        &form.plan,
+        Actor::User,
+        Some(client),
+        db::unix_now(),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Tab::Products.done("trial-started"),
+        Ok(Err(trials::Refusal::Used)) => web::see_other(
+            &format!("/account/purchase/{product}?failed=trial-used"),
+            &[],
+        ),
+        Ok(Err(trials::Refusal::NoTrial)) => crate::files::not_found(&visitor),
+        Err(err) => internal(&visitor, "start a trial", &err),
+    }
+}
+
+/// A row of an upgrade: its price, what it is without the credit, and until when.
+fn upgrade_row(
+    t: &Text,
+    lang: Lang,
+    product: &Product,
+    quote: &Quote,
+    now: i64,
+) -> Option<PlanRow> {
+    let plan = product.plan(&quote.plan)?;
+    let (until, until_iso) = when(lang, now, quote.until.unwrap_or(now));
+    Some(PlanRow {
+        name: fill(t.buy_upgrade_to, &[&products::plan_name(t, lang, plan)]),
+        months: products::plan_length(t, plan.length()),
+        price: money(quote.amount, &quote.currency),
+        list: (quote.amount < quote.subtotal).then(|| money(quote.subtotal, &quote.currency)),
+        badge: badge(t, quote.basis),
+        credit: (quote.credit > 0)
+            .then(|| fill(t.buy_credit, &[&money(quote.credit, &quote.currency)])),
+        until,
+        until_iso,
+    })
+}
+
+/// The badge of a price below the list price.
+fn badge(t: &Text, basis: Basis) -> Option<&'static str> {
+    match basis {
+        Basis::List => None,
+        Basis::Offer => Some(t.buy_offer_badge),
+        Basis::Kept => Some(t.buy_locked_badge),
+        Basis::Coupon => Some(t.buy_coupon_badge),
+    }
 }
 
 fn plan_row(
@@ -292,18 +590,15 @@ fn plan_row(
     now: i64,
 ) -> Option<PlanRow> {
     let plan = product.plan(&quote.plan)?;
-    let offer = quote.is_offer();
+    let lower = quote.price < quote.list;
     let (until, until_iso) = when(lang, now, plan.length().end(starts));
     Some(PlanRow {
         name: products::plan_name(t, lang, plan),
         months: products::plan_length(t, plan.length()),
         price: money(quote.amount, &quote.currency),
-        list: offer.then(|| money(quote.list, &quote.currency)),
-        badge: match (offer, quote.locked) {
-            (true, true) => Some(t.buy_locked_badge),
-            (true, false) => Some(t.buy_offer_badge),
-            (false, _) => None,
-        },
+        list: lower.then(|| money(quote.list, &quote.currency)),
+        badge: badge(t, quote.basis),
+        credit: None,
         until,
         until_iso,
     })

@@ -62,8 +62,11 @@ The account as the device's product sees it: what the app shows on its account s
   "username": "alice",
   "display_name": "Alice",
   "product": "example-app",
-  "entitlement": { "plan": "pro-year", "tier": "pro", "paid_until": 1830297600, "active": true },
-  "seats": { "taken": 2, "limit": 10 },
+  "entitlement": {
+    "plan": "pro-year", "tier": "pro", "paid_until": 1835481600, "active": true,
+    "tier_until": 1830297600, "next_tier": "basic"
+  },
+  "seats": { "taken": 2, "limit": 12, "extra": 2, "extra_until": 1830297600 },
   "devices": [
     {
       "endpoint_id": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
@@ -88,8 +91,8 @@ The account as the device's product sees it: what the app shows on its account s
 | Field | Meaning |
 |---|---|
 | `product` | The device's product; everything else is about it |
-| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan of the latest grant and `tier` its tier, as the server's configuration names them. `active` is the server's view: `paid_until` plus the grace period has not passed |
-| `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats (the product's without an entitlement) |
+| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan that runs now (after a lapse, the last that ran) and `tier` its tier, as the server's configuration names them; `paid_until` is the end of all its time, of any tier (3). `tier_until` is when `tier` ends, and `next_tier` the tier that runs after it, if another does; `trial` is `true` while a free trial runs. `active` is the server's view: `paid_until` plus the grace period has not passed |
+| `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats, add-on seats included (the product's without an entitlement). `extra` and `extra_until`: the add-on seats bought and when they end, while there are any |
 | `devices` | The account's registered devices of the product (not signed out, not revoked), this one included. `licensed_until` is set while the device holds a seat |
 | `licence` | This device's latest token while it has not expired, else `null`. An app that lost its stored token gets it back here without taking a seat |
 | `licences_offered` | Whether the server issues licences (`[licence]`) |
@@ -186,18 +189,25 @@ An entitlement belongs to an account and a product. It has:
 
 | Field | Meaning |
 |---|---|
-| `plan` | The plan of the latest grant |
+| `plan` | The plan that runs now |
 | `tier` | That plan's tier: the seats and features the entitlement has |
-| `paid_until` | UNIX seconds |
-| `seats` | 1 to 50: the tier's when the entitlement is made or its tier changes, else what an admin set |
+| `paid_until` | UNIX seconds: the end of its last time, of any tier |
+| `seats` | 1 to 50: the tier's when the entitlement is made or its tier changes, else what an admin set; add-on seats come on top (8) |
 | account ID | A random `a_` and 16 characters, made with the entitlement. Tokens carry it as `account`, so that devices can tell that two tokens belong to the same account without learning its name, email address or phone number |
 
-**Grants.** A grant adds its plan's calendar months or days to the later of now and
-`paid_until`, and the entitlement takes the plan's tier at once. Months are calendar months in
-UTC; a day that the target month does not have becomes its last day (January 31 plus one month
-is February 28 or 29). Days are 86,400 seconds each.
-Grants are kept, append-only, with their plan and tier, their source (`admin`, `code`, `order`),
-what they came from and who made them; each writes `entitlement.granted`.
+**Grants and the time line.** A grant is an amount of time of its plan's tier: its calendar
+months or days (months are calendar months in UTC; a day that the target month does not have
+becomes its last day, so January 31 plus one month is February 28 or 29; days are 86,400
+seconds each). The account's grants are laid out on a time line from now: the highest tier
+runs first, grants of one tier one after the other in the order they were made, and a lower
+tier's time resumes after the higher one ends. A grant of a higher tier therefore starts at
+once and moves what is left of a lower tier after it; a grant of a lower tier starts when the
+higher time ends. The entitlement's `plan` and `tier` are those of the time that runs now,
+`tier_until` (2.1) is when it ends, and tokens never outlive it: when the tier changes, devices
+take a token of the next one. An upgrade (8) replaces the lower tier's time instead.
+Grants are kept, append-only, with their plan and tier, their source (`admin`, `code`, `order`,
+`trial`), what they came from and who made them; each writes `entitlement.granted`. A refund
+(8) revokes or shortens the grant of its order.
 
 **Seats.** A device holds a seat while its latest token has not expired. Signing a device out
 (itself, from another device, on the account page, in the mini program), revoking it, or
@@ -416,16 +426,23 @@ is refused, and so is the token with any byte of either part changed.
 | Table | Content |
 |---|---|
 | `entitlements` | One row per account and product: account ID, plan, tier, `paid_until`, seats, and the end the account was last reminded of (8) |
-| `code_batches` | Batches of activation codes: name, product, plan, size, who made it and when, when it was disabled |
-| `codes` | Each code's SHA-256, its batch, and once redeemed the account and the time. The account becomes empty when it is deleted; the code stays used |
+| `code_batches` | Batches of activation codes: name, product, plan, size, who made it and when, when it was disabled; for codes bought to give (8), the order and the account that bought them |
+| `codes` | Each code's SHA-256, its batch, and once redeemed the account and the time. The account becomes empty when it is deleted; the code stays used. A code bought to give is kept in clear too, for the order's page |
 | `entitlement_grants` | The grants, append-only |
 | `licences` | Each device's latest token: when it took its seat, when the token was issued and expires. Deleted when the device is signed out, revoked or moves to another product |
-| `orders` | What the account bought: product, plan, payment channel and the channel's transaction id, amount and currency, whether the amount is below the list price, status (`pending`, `paid`, `refunded`, `closed`). Payment channels place them (8); a paid order's grant names it (`source` `order`) |
+| `entitlement_periods` | The time line of each entitlement (3): which grant runs from when to when, with its tier and plan. Laid out again whenever a grant is added, revoked or shortened |
+| `orders` | What the account bought (8): its kind (`plan`, `upgrade`, `seats`, `codes`), product, plan, quantity, payment channel and the channel's transaction id, the list price, the price, the credit of an upgrade, the amount paid and its currency, the coupon, whether the price is below the list price, what an upgrade or add-on seats replaced and when they end, status (`pending`, `paid`, `refunded`, `closed`). Payment channels place them; a paid order's grant names it (`source` `order`) |
+| `refunds` | The refunds of an order: amount, what became of what the order gave (`full`, `keep`, `shrink`), the seconds taken back, the reason, who recorded it, the channel's id |
+| `coupons` | Coupons made in bulk: product, code, batch, terms, who made them and when, when the batch was disabled |
+| `coupon_uses` | Each order that used a coupon: `held` while it waits for payment, `used` once paid, with the discount |
+| `trials_used` | The free trial each account had of each product. Goes with the account |
 | `price_locks` | The offer price an account keeps for a plan of a product in a currency (8): amount, the paid order that set it. Goes with the account |
 
-Deleting an account deletes its entitlements, grants, licences and price locks. Its orders stay three years
-after their last change, as transaction records must, and its audit records 180 days
-(`docs/deployment.md`, "Deleted accounts").
+Deleting an account deletes its entitlements, grants, licences, price locks and trials. Its
+orders, their refunds and coupon uses stay without the account (their account becomes a random
+negative ID) for `[billing] retention_years` (10 by default) after their last change, as
+transaction records must, and its audit records 180 days (`docs/deployment.md`, "Deleted
+accounts"). Codes it bought to give stay valid.
 
 ---
 
@@ -437,7 +454,36 @@ optionally a launch offer, lower prices per currency for plans bought between tw
 purchase page shows the first currency of the configuration.
 
 - **What an account pays** for a plan is the lowest of its list price, its offer price while the
-  offer runs, and the price the account keeps for the plan.
+  offer runs, the price the account keeps for the plan, and the price with a coupon typed at
+  checkout; never two of them at once. One function of the server prices every purchase, so
+  the purchase page, the mini program and the order agree.
+- **What can be bought.** A plan (its time goes on the time line, 3); an **upgrade** to a plan
+  of a higher tier, which starts at once and replaces the lower tier's time: what is left of
+  that time, as far as it was paid for in the same currency, is worth what it cost per day and
+  is taken off the price (`credit`), recomputed when the payment lands; time that cost nothing
+  (codes, admin grants, trials) or was paid in another currency moves to the new tier,
+  shortened by the ratio of the tiers' prices. **Add-on seats** (`seat_prices` per tier and
+  currency, per seat and month) run until the current tier ends, prorated to the day (a day
+  begun counts); buying more moves their end to the tier's. **Codes to give**: up to 100
+  activation codes of a plan, at the plan's price each, which the order's page shows once it
+  is paid and anyone redeems as any code (4).
+- **Coupons** take an amount or a percentage off the list price of plans, upgrades and codes to
+  give, never add-on seats, within their plans, currencies, dates and uses (in all and per
+  account). A coupon applies only where it gives the lowest price. An order holds its use while
+  it waits for its payment (so that waiting orders cannot overrun the limits), takes it when
+  paid and gives it back when closed unpaid. Case, spaces, hyphens and full-width characters
+  do not matter.
+- **Free trials.** A plan with `trial = true` is free, once per account and product: the
+  purchase page and the mini program start it (`source` `trial`), and reminders name its end
+  as a trial's. Trials that need automatic renewal come with payment channels.
+- **Refunds.** An admin records a refund of a paid order, in the admin UI or with the command
+  line; payment channels will call the same function. `full` takes back what the order gave:
+  its grant (the time line is laid out without it), the price it kept, its add-on seats (their
+  end goes back if none were bought since), its unredeemed codes; refunding an upgrade gives
+  the lower tier's time back, and an order whose time a later upgrade replaced is refunded
+  after that upgrade. `keep` gives money back and leaves the time. `shrink` keeps the part of a
+  plan's or an upgrade's time that what is left paid for, in proportion. Refunds add up to at
+  most what was paid; they move no money themselves.
 - **Keeping a price.** An order paid below the list price locks its price for the account, the
   plan and the currency, for good, after a lapse too: later orders of the plan pay it, whether
   the offer still runs or not. A lock is never changed afterwards, and goes with the account.
@@ -459,7 +505,8 @@ comes back to the page, except the purchase page, which shows its prices to anyo
 
 | Page | What it is |
 |---|---|
-| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer or the account's own price) and until when the subscription is paid if the plan is bought now. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. |
+| `/account/purchase/<product>` | The purchase page of a product the server sells: the account's subscription, a coupon field (`?coupon=`, which says whether it applies and why not), and each plan with what the account pays now (a price below the list price shows the list price struck through, and says whether it is the launch offer, the account's own price or the coupon's) and until when the subscription is paid if the plan is bought now; the upgrades to plans of a higher tier with their credit; the free trial, once (`POST /account/purchase/<product>/trial`); the price of an add-on seat. `404` for a product the server does not sell, one that is not licence-only, and on a server without licences. Signed out, it shows what everyone pays now and a button that signs in and comes back to it. The end of the launch offer is given in the sale's time zone. The operator's `_purchase.md` part (`docs/deployment.md`, "Product pages") follows the plans. Inside WeChat's own browser it asks the user to open it in their browser, where they can pay. |
 | `/account/redeem` | The redeem form (4), the first panel of `/account/products`. |
+| `/account/orders/<id>` | One order of the account: what it bought, the prices, its refunds, and the codes it bought to give with whether each was redeemed. The products tab lists the account's orders. `404` for an order of another account. |
 | `continue` on the consent page | `/login/v2/flow/<login token>?continue=<path>`, the page a device's sign-in opens (`docs/connect-protocol.md` 4.2): once the user grants the device, the browser goes on to `<path>` instead of the page that says access was granted, so that 升级到 Pro on a device that is not signed in signs it in and opens the purchase page in one trip. Only a local path is taken: one leading `/`, not `//`, no `\`, no control characters, at most 1024 bytes, checked after decoding; anything else is ignored. The sign-in form, third-party sign-in, two-step verification and its enrolment come back to the page with it; `deny` and refusals show the usual pages. The device polls for its token as usual. |
 

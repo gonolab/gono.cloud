@@ -26,7 +26,8 @@
 //!   ([`DataLayout::purge_deleted`]), whoever deleted their account;
 //! - audit records older than 180 days ([`audit::RETENTION_SECS`]), the device event log
 //!   older than 45 days ([`devices::EVENT_RETENTION_SECS`]), and the orders of deleted
-//!   accounts three years after their last change ([`orders::RETENTION_SECS`]).
+//!   accounts, with their refunds and coupon uses, `[billing] retention_years` after their last
+//!   change ([`orders::purge`]).
 //!
 //! It also reminds accounts by mail that their subscription to a product on sale ends within
 //! [`sales::REMIND_SECS`] ([`sales::due_reminders`]), when mail and licences are on
@@ -73,6 +74,9 @@ pub struct Janitor {
     /// How long the files of deleted accounts stay in `deleted/`, in seconds
     /// (`storage.deleted_retention_days`).
     pub deleted_retention_secs: i64,
+    /// How many years the anonymized orders of deleted accounts are kept
+    /// (`billing.retention_years`).
+    pub billing_retention_years: u32,
     /// Renewal reminders, when mail and licences are on and something is on sale.
     pub reminders: Option<Reminders>,
 }
@@ -218,7 +222,7 @@ impl Janitor {
             Ok(removed) => tracing::debug!(removed, "removed old device events"),
             Err(err) => tracing::warn!(error = %err, "cannot clean up the device event log"),
         }
-        match orders::purge(&self.db, now).await {
+        match orders::purge(&self.db, self.billing_retention_years, now).await {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "removed the orders of deleted accounts"),
             Err(err) => tracing::warn!(error = %err, "cannot clean up orders"),
@@ -251,6 +255,7 @@ impl Janitor {
                     product,
                     due.paid_until,
                     utc_offset,
+                    due.trial,
                 );
                 if let Err(err) = reminders
                     .mailer

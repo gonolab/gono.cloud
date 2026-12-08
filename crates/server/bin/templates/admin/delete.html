@@ -8,6 +8,9 @@
   <ul class="small bullets">
     <li>{{ effect }}</li>
     <li>{{ chrome.t.a_delete_files }}</li>
+    {%- for ending in endings %}
+    <li>{{ ending }}</li>
+    {%- endfor %}
   </ul>
   {%- if let Some(error) = error %}
   <div class="flash warn" role="alert">{{ error }}</div>

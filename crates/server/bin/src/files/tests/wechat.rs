@@ -2614,14 +2614,12 @@ async fn the_mini_program_shows_a_licence_only_product_and_removes_its_devices_w
     entitlements::grant(
         &f.state.db,
         alice_id,
-        &NewGrant {
-            product: f.state.products.find("example-app").unwrap(),
-            plan: f.state.products.plan("example-app", "year").unwrap().1,
-            source: Source::Admin,
-            source_ref: "",
-            actor: audit::Actor::Cli,
-            client_ip: None,
-        },
+        &NewGrant::of(
+            f.state.products.find("example-app").unwrap(),
+            f.state.products.plan("example-app", "year").unwrap().1,
+            Source::Admin,
+            audit::Actor::Cli,
+        ),
         now,
     )
     .await
@@ -3443,4 +3441,164 @@ async fn the_mini_program_redeems_a_code_with_the_session_alone() {
     assert!((1..=300).contains(&wait), "{wait}");
     // The session itself still works.
     assert_eq!(mini.account(&session).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_mini_program_quotes_starts_the_trial_and_shows_orders() {
+    use gono_server_core::{orders::Kind, products::Products};
+
+    const PRICES: &str = "/gono/v1/wechat/products/example-app/prices";
+    const QUOTE: &str = "/gono/v1/wechat/products/example-app/quote";
+    const TRIAL: &str = "/gono/v1/wechat/products/example-app/trial";
+    let (mut f, api, _) = with_wechat(None).await;
+    super::offer_products(&mut f).await;
+    f.state.products = Arc::new(Products::from_toml(super::commerce::REGISTRY).unwrap());
+    let mini = Mini::new(&f);
+    let session = alice_session(&f, &mini, &api).await;
+
+    // The session is needed; a product that is not on sale is not found.
+    assert_eq!(
+        mini.send("GET", PRICES, &[], Body::empty()).await.error(),
+        (StatusCode::UNAUTHORIZED, "not_signed_in".to_owned())
+    );
+    assert_eq!(
+        mini.with_bearer(
+            "GET",
+            "/gono/v1/wechat/products/example-remote/prices",
+            &session
+        )
+        .await
+        .error(),
+        (StatusCode::NOT_FOUND, "not_found".to_owned())
+    );
+
+    // Prices with a coupon: each plan, the trial on offer, no upgrade or seat without time.
+    let prices = mini
+        .with_bearer("GET", &format!("{PRICES}?coupon=spring"), &session)
+        .await;
+    assert_eq!(prices.status, StatusCode::OK, "{}", prices.json());
+    let body = prices.json();
+    assert_eq!(body["currency"], "CNY");
+    let month = body["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|quote| quote["plan"] == "month")
+        .unwrap();
+    assert_eq!(month["list"], 1000);
+    assert_eq!(month["price"], 800);
+    assert_eq!(month["basis"], "coupon");
+    assert_eq!(month["coupon"], "SPRING");
+    assert_eq!(body["trial"], json!({ "plan": "trial", "days": 7 }));
+    assert_eq!(body["upgrades"], json!([]));
+    assert_eq!(body["seat"], Value::Null);
+    assert_eq!(body["coupon_refused"], Value::Null);
+    let unknown = mini
+        .with_bearer("GET", &format!("{PRICES}?coupon=nope"), &session)
+        .await
+        .json();
+    assert_eq!(unknown["coupon_refused"], "coupon_unknown");
+
+    // One quote, or why not.
+    let year = mini
+        .with_bearer("GET", &format!("{QUOTE}?kind=plan&plan=year"), &session)
+        .await;
+    assert_eq!(year.status, StatusCode::OK);
+    assert_eq!(year.json()["amount"], 10_000);
+    let codes = mini
+        .with_bearer(
+            "GET",
+            &format!("{QUOTE}?kind=codes&plan=month&quantity=3&coupon=spring"),
+            &session,
+        )
+        .await;
+    assert_eq!(codes.json()["amount"], 2400);
+    for (query, refusal) in [
+        ("kind=upgrade&plan=pro-month", "nothing_to_upgrade"),
+        ("kind=seats&quantity=1", "no_seats"),
+        ("kind=plan&plan=trial", "not_sold"),
+    ] {
+        let refused = mini
+            .with_bearer("GET", &format!("{QUOTE}?{query}"), &session)
+            .await;
+        assert_eq!(refused.error(), (StatusCode::CONFLICT, refusal.to_owned()));
+    }
+    assert_eq!(
+        mini.with_bearer("GET", &format!("{QUOTE}?kind=gift"), &session)
+            .await
+            .error(),
+        (StatusCode::BAD_REQUEST, "bad_kind".to_owned())
+    );
+
+    // The trial starts once; then the pro tier sells add-on seats.
+    let plan = |plan: &str| json!({ "plan": plan });
+    assert_eq!(
+        mini.act("POST", TRIAL, &session, &plan("month"))
+            .await
+            .error(),
+        (StatusCode::NOT_FOUND, "no_trial".to_owned())
+    );
+    let started = mini.act("POST", TRIAL, &session, &plan("trial")).await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.json());
+    assert_eq!(started.json()["entitlement"]["plan"], "trial");
+    assert_eq!(started.json()["entitlement"]["trial"], true);
+    assert_eq!(
+        mini.act("POST", TRIAL, &session, &plan("trial"))
+            .await
+            .error(),
+        (StatusCode::CONFLICT, "trial_used".to_owned())
+    );
+    let body = mini.with_bearer("GET", PRICES, &session).await.json();
+    assert_eq!(body["trial"], Value::Null);
+    assert_eq!(body["seat_month"], 600);
+    assert_eq!(body["seat"]["kind"], "seats");
+
+    // Orders, and one of them with the codes it bought.
+    let gift = super::commerce::paid(&f, Kind::Codes, "month", 2).await;
+    let orders = mini
+        .with_bearer("GET", "/gono/v1/wechat/orders", &session)
+        .await
+        .json();
+    assert_eq!(orders["orders"][0]["id"], gift.id);
+    assert_eq!(orders["orders"][0]["kind"], "codes");
+    assert_eq!(orders["orders"][0]["status"], "paid");
+    let order = mini
+        .with_bearer(
+            "GET",
+            &format!("/gono/v1/wechat/orders/{}", gift.id),
+            &session,
+        )
+        .await;
+    assert_eq!(order.status, StatusCode::OK);
+    let order = order.json();
+    assert_eq!(order["codes"].as_array().unwrap().len(), 2);
+    assert_eq!(order["codes"][0]["redeemed_at"], Value::Null);
+    assert_eq!(order["codes_disabled"], false);
+    assert_eq!(order["refunds"], json!([]));
+    assert_eq!(
+        mini.with_bearer("GET", "/gono/v1/wechat/orders/999999", &session)
+            .await
+            .error(),
+        (StatusCode::NOT_FOUND, "not_found".to_owned())
+    );
+
+    // What deleting the account would end.
+    let review = mini
+        .with_bearer("GET", "/gono/v1/wechat/account/deletion", &session)
+        .await;
+    assert_eq!(review.status, StatusCode::OK);
+    let review = review.json();
+    assert_eq!(review["blockers"], json!([]));
+    let kinds: Vec<&str> = review["endings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ending| ending["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["subscription", "unredeemed_codes", "records"]);
+    assert_eq!(review["endings"][1]["count"], 2);
+    assert_eq!(
+        review["endings"][2],
+        json!({ "kind": "records", "orders": 1, "years": 10 })
+    );
 }

@@ -39,5 +39,18 @@
     {%- endif %}
   </section>
   {%- endfor %}
+  {%- if !orders.is_empty() %}
+  <section class="panel" id="orders" aria-labelledby="orders-title">
+    <div class="panel-head"><div><h2 id="orders-title">{{ chrome.t.orders_title }}</h2><p class="muted small">{{ chrome.t.orders_note }}</p></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.order_number }}</th><th>{{ chrome.t.order_what }}</th><th>{{ chrome.t.order_amount }}</th><th>{{ chrome.t.order_status }}</th></tr></thead>
+      <tbody>
+      {%- for order in orders %}
+        <tr><td><a href="{{ order.href }}">{{ order.number }}</a><div class="muted small"><time datetime="{{ order.when_iso }}">{{ order.when }}</time></div></td><td>{{ order.what }}</td><td>{{ order.amount }}</td><td>{% if order.paid %}<span class="badge ok">{{ order.status }}</span>{% else %}<span class="badge off">{{ order.status }}</span>{% endif %}</td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  {%- endif %}
 </div>
 {%- endblock %}

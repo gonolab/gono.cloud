@@ -1,0 +1,33 @@
+{%- extends "admin/frame.html" -%}
+{%- block title %}{{ chrome.t.a_orders_title }}{% endblock -%}
+{%- block content %}
+<div class="page-head">
+  <div><h1>{{ chrome.t.a_orders_title }}</h1><p class="sub">{{ chrome.t.a_orders_lead }}</p></div>
+  <a class="btn" href="{{ frame.prefix }}/coupons">{{ chrome.t.a_coupons_title }}</a>
+</div>
+{%- if !offered %}
+<div class="flash warn" role="status">{{ chrome.t.a_sales_not_offered }}</div>
+{%- endif %}
+<div class="panel">
+  <div class="panel-head"><div class="chips">{% for link in statuses %}<a class="btn sm{% if link.current %} primary{% else %} ghost{% endif %}" href="{{ link.href }}"{% if link.current %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endfor %}</div></div>
+  {%- if orders.is_empty() %}
+  <div class="empty">{{ chrome.t.a_orders_none }}</div>
+  {%- else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{ chrome.t.order_number }}</th><th>{{ chrome.t.a_user }}</th><th>{{ chrome.t.order_what }}</th><th class="num">{{ chrome.t.order_amount }}</th><th>{{ chrome.t.a_status }}</th></tr></thead>
+    <tbody>
+    {%- for order in orders %}
+      <tr><td><a class="mono" href="{{ frame.prefix }}/orders/{{ order.id }}">#{{ order.id }}</a><div class="muted small nowrap">{{ order.when }}</div></td>
+        <td>{% if let Some(account) = order.account %}<a class="mono" href="{{ account.1 }}">{{ account.0 }}</a>{% else %}<span class="muted">{{ chrome.t.a_order_account_deleted }}</span>{% endif %}</td>
+        <td>{{ order.what }}</td>
+        <td class="num">{{ order.amount }}</td>
+        <td>{% if order.paid %}<span class="badge ok dot">{{ order.status }}</span>{% else %}<span class="badge off dot">{{ order.status }}</span>{% endif %}</td></tr>
+    {%- endfor %}
+    </tbody>
+  </table></div>
+  {%- endif %}
+  {%- if let Some(older) = older %}
+  <div class="panel-body"><a class="btn sm" href="{{ older }}">{{ chrome.t.a_orders_older }}</a></div>
+  {%- endif %}
+</div>
+{%- endblock %}

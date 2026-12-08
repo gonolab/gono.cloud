@@ -317,14 +317,7 @@ async fn entitlement(
         let (entitlement, grant) = entitlements::grant(
             pool,
             user.id,
-            &NewGrant {
-                product: known,
-                plan,
-                source: Source::Admin,
-                source_ref: "",
-                actor: Actor::Cli,
-                client_ip: None,
-            },
+            &NewGrant::of(known, plan, Source::Admin, Actor::Cli),
             now,
         )
         .await?;
@@ -337,9 +330,17 @@ async fn entitlement(
         );
     }
     if let Some(seats) = seats {
-        if entitlements::set_seats(pool, user.id, product, seats, Actor::Cli, now)
-            .await?
-            .is_none()
+        if entitlements::set_seats(
+            pool,
+            &config.products,
+            user.id,
+            product,
+            seats,
+            Actor::Cli,
+            now,
+        )
+        .await?
+        .is_none()
         {
             bail!("{username} has no entitlement to {product}: grant one first");
         }

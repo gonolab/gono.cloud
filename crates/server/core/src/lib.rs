@@ -19,7 +19,10 @@
 //!   licences their devices hold.
 //! - [`licence`]: the server's licence key and the tokens it signs.
 //! - [`codes`]: activation codes, in batches, each granting a plan of a product once.
-//! - [`orders`]: what accounts bought, kept three years after the account is deleted.
+//! - [`orders`]: what accounts bought, kept anonymized `[billing] retention_years` after the
+//!   account is deleted; [`quotes`] prices a purchase, [`timeline`] lays out its time,
+//!   [`coupons`], [`trials`] and [`refunds`] are the rest of selling, and [`deletion`] says
+//!   what deleting an account ends.
 //! - [`payments`]: the payment channels (`[payments.<id>]`), each a plugin.
 //! - [`plugin_config`]: what the configuration says about a plugin: its component, hash, hosts,
 //!   keys and settings.
@@ -48,7 +51,9 @@ pub mod app_passwords;
 pub mod audit;
 pub mod codes;
 pub mod config;
+pub mod coupons;
 pub mod db;
+pub mod deletion;
 pub mod devices;
 pub mod direct_downloads;
 pub mod email;
@@ -66,6 +71,8 @@ pub mod payments;
 pub mod plugin_config;
 pub mod plugin_store;
 pub mod products;
+pub mod quotes;
+pub mod refunds;
 pub mod rescan;
 pub mod s3;
 pub mod sales;
@@ -76,6 +83,8 @@ pub mod settings;
 pub mod sign_in_codes;
 pub mod stats;
 pub mod storage;
+pub mod timeline;
+pub mod trials;
 pub mod two_factor;
 pub mod types;
 pub mod uploads;

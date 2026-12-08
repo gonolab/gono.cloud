@@ -277,7 +277,8 @@ pub fn identity_bound(
 }
 
 /// The reminder that the subscription of `username` to `product` ends at `paid_until`
-/// ([`gono_server_core::sales::REMIND_SECS`] before it), with the link to its purchase page.
+/// ([`gono_server_core::sales::REMIND_SECS`] before it), with the link to its purchase page;
+/// a free trial's end (`trial`) is told as such.
 /// The server keeps no language per account, so the message is in Chinese and in English; the
 /// end is given in `utc_offset` (seconds east of UTC, `[sales.<product>] utc_offset`).
 pub fn subscription_ending(
@@ -286,6 +287,7 @@ pub fn subscription_ending(
     product: &gono_server_core::products::Product,
     paid_until: i64,
     utc_offset: i64,
+    trial: bool,
 ) -> Composed {
     let origin = origin(base_url);
     let link = format!(
@@ -297,9 +299,14 @@ pub fn subscription_ending(
         let t = lang.t();
         let name = product.name(lang == Lang::Zh);
         let end = crate::files::view::zoned(lang, paid_until, utc_offset);
+        let (subject, text) = if trial {
+            (t.mail_trial_ending_subject, t.mail_trial_ending_text)
+        } else {
+            (t.mail_ending_subject, t.mail_ending_text)
+        };
         (
-            fill(t.mail_ending_subject, &[name]),
-            fill(t.mail_ending_text, &[name, username, &origin, &end, &link]),
+            fill(subject, &[name]),
+            fill(text, &[name, username, &origin, &end, &link]),
         )
     };
     let (zh_subject, zh_text) = part(Lang::Zh);
@@ -609,7 +616,7 @@ mod tests {
         let ends = 1_803_832_200;
         let products = gono_server_core::products::testing();
         let app = products.find("example-app").unwrap();
-        let mail = subscription_ending(&base_url, "alice", app, ends, 8 * 3600);
+        let mail = subscription_ending(&base_url, "alice", app, ends, 8 * 3600, false);
         assert_eq!(
             mail.subject,
             "Gono Cloud：示例应用订阅即将到期 / Example App subscription ends soon"
@@ -625,13 +632,23 @@ mod tests {
         ] {
             assert!(mail.text.contains(part), "{part} in {}", mail.text);
         }
-        let utc = subscription_ending(&base_url, "alice", app, ends, 0);
+        let utc = subscription_ending(&base_url, "alice", app, ends, 0, false);
         assert!(
             utc.text.contains("Feb 28, 2027, 16:30 (UTC)"),
             "{}",
             utc.text
         );
-        let west = subscription_ending(&base_url, "alice", app, ends, -(5 * 3600 + 1800));
+        let west = subscription_ending(&base_url, "alice", app, ends, -(5 * 3600 + 1800), false);
         assert!(west.text.contains("11:00 (UTC-05:30)"), "{}", west.text);
+        let trial = subscription_ending(&base_url, "alice", app, ends, 8 * 3600, true);
+        assert_eq!(
+            trial.subject,
+            "Gono Cloud：示例应用免费试用即将结束 / Example App free trial ends soon"
+        );
+        assert!(
+            trial.text.contains("Your free trial of Example App"),
+            "{}",
+            trial.text
+        );
     }
 }

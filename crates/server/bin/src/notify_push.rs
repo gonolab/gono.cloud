@@ -513,6 +513,7 @@ mod tests {
             code_attempts: Default::default(),
             products: Arc::new(gono_server_core::products::testing()),
             pages: None,
+            billing_retention_years: 10,
             licences: None,
         };
         let app = crate::app::router(state.clone());

@@ -72,6 +72,7 @@
 
 pub(crate) mod email;
 pub(crate) mod methods;
+pub(crate) mod orders;
 pub(crate) mod products;
 pub(crate) mod purchase;
 pub(crate) mod relay;
@@ -94,7 +95,7 @@ use axum::{
 use gono_server_core::{
     app_passwords::{self, Scope},
     audit::{self, Actor},
-    db,
+    db, deletion,
     devices::{self, Device, EndpointId, RevokedBy},
     password,
     services::Service,
@@ -428,6 +429,12 @@ struct OverviewPage {
     rename: bool,
     /// The account may ask for its deletion ([`users::may_delete_itself`]).
     deletable: bool,
+    /// What the deletion keeps, and for how long.
+    delete_note: String,
+    /// What deleting it ends ([`deletion::review`]).
+    endings: Vec<String>,
+    /// What refuses its deletion for now: the form is not shown while there is any.
+    blockers: Vec<String>,
 }
 
 /// `account/webdav.html`.
@@ -482,6 +489,8 @@ struct ProductsPage {
     chrome: Chrome,
     frame: AccountFrame,
     products: Vec<products::ProductBlock>,
+    /// The account's orders, newest first ([`orders::rows`]).
+    orders: Vec<orders::OrderRow>,
 }
 
 /// `account/off.html`: a tab the visitor cannot use, with the notice that says why.
@@ -732,9 +741,25 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
                 Ok(deletable) => deletable,
                 Err(err) => return internal(visitor, "account deletion", &err),
             };
+            let review = if deletable {
+                match deletion_review(state, visitor.user.user_id, now).await {
+                    Ok(review) => review,
+                    Err(err) => return internal(visitor, "account deletion", &err),
+                }
+            } else {
+                deletion::Review::default()
+            };
+            let t = visitor.t();
             let page = OverviewPage {
                 rename,
                 deletable,
+                delete_note: fill(t.delete_note, &[&state.billing_retention_years.to_string()]),
+                endings: review
+                    .endings
+                    .iter()
+                    .map(|ending| orders::ending_line(state, t, visitor.lang(), ending))
+                    .collect(),
+                blockers: review.blockers.iter().map(orders::blocker_line).collect(),
                 chrome,
                 frame,
                 services: service_lines(state, visitor),
@@ -796,14 +821,18 @@ async fn render(state: &AppState, visitor: &Visitor, options: PageOptions) -> Re
             Err(err) => internal(visitor, "relay", &err),
         },
         Tab::Products => match products::view(state, visitor, now).await {
-            Ok(Some(products)) => web::render(
-                status,
-                &ProductsPage {
-                    chrome,
-                    frame,
-                    products,
-                },
-            ),
+            Ok(Some(products)) => match orders::rows(state, visitor, now).await {
+                Ok(orders) => web::render(
+                    status,
+                    &ProductsPage {
+                        chrome,
+                        frame,
+                        products,
+                        orders,
+                    },
+                ),
+                Err(err) => internal(visitor, "orders", &err),
+            },
             Ok(None) => off_page(visitor, frame, not_offered, StatusCode::OK),
             Err(err) => internal(visitor, "products", &err),
         },
@@ -1593,6 +1622,7 @@ fn notice(state: &AppState, t: &'static Text, tab: Tab, done: &str) -> Option<St
         (Tab::Direct, "pairing") => t.notice_pairing_open,
         (Tab::Products, "device-removed") => t.notice_device_removed,
         (Tab::Products, "code-redeemed") => t.notice_code_redeemed,
+        (Tab::Products, "trial-started") => t.notice_trial_started,
         _ => return None,
     };
     Some(text.to_owned())
@@ -1856,6 +1886,22 @@ pub async fn set_username(
     show_error(&state, &visitor, Tab::Overview, error.to_owned()).await
 }
 
+/// What deleting account `user_id` would end, and what stops it ([`deletion::review`]).
+async fn deletion_review(
+    state: &AppState,
+    user_id: i64,
+    now: i64,
+) -> gono_server_core::Result<deletion::Review> {
+    deletion::review(
+        &state.db,
+        &state.products,
+        user_id,
+        state.billing_retention_years,
+        now,
+    )
+    .await
+}
+
 #[derive(Deserialize)]
 pub struct DeleteForm {
     #[serde(default)]
@@ -1887,6 +1933,11 @@ pub async fn delete_account(
     match users::may_delete_itself(&state.db, visitor.user.user_id).await {
         Ok(true) => {}
         Ok(false) => return Tab::Overview.back(),
+        Err(err) => return internal(&visitor, "account deletion", &err),
+    }
+    match deletion_review(&state, visitor.user.user_id, db::unix_now()).await {
+        Ok(review) if review.blockers.is_empty() => {}
+        Ok(_) => return Tab::Overview.back(),
         Err(err) => return internal(&visitor, "account deletion", &err),
     }
     let client = client_ip(peer.ip(), &headers, &state.trusted_proxies);

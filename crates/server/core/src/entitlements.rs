@@ -3,15 +3,27 @@
 //! - **An entitlement** says that an account may use a product's paid features of a tier
 //!   until `paid_until`. It is generic: any product of the configuration ([`crate::products`])
 //!   can have one.
-//! - **A grant** adds a plan of the product ([`crate::products::Plan`]): calendar months
-//!   ([`add_months`]) or days, from the later of now and `paid_until`. It sets the
-//!   entitlement's plan and tier to the plan's; a new entitlement, or one whose tier changes,
-//!   gets the seats of the tier. Grants are kept, append-only, with where they came from
-//!   ([`Source`]) and who made them; each writes the audit record `entitlement.granted`.
+//! - **A grant** adds a plan of the product ([`crate::products::Plan`]): a bucket of time of
+//!   the plan's tier, calendar months ([`add_months`]) or days long. Grants are kept,
+//!   append-only, with where they came from ([`Source`]) and who made them; each writes the
+//!   audit record `entitlement.granted`.
+//! - **The time line** ([`crate::timeline`]) is laid out from the grants: the highest tier with
+//!   time left runs first, and grants of one tier run in the order they were made. A grant of
+//!   the tier that runs extends it; a grant of a lower tier starts when the higher tier's time
+//!   ends (a downgrade at the end of the period); a grant of a higher tier starts at once, and
+//!   the time it interrupts resumes after it. An upgrade order instead consumes the lower tiers'
+//!   time as its credit ([`cut_in`], [`crate::quotes`]). The layout is kept in
+//!   `entitlement_periods` and rewritten whenever a grant is made, cut or revoked
+//!   ([`relayout_in`]); the entitlement's tier and plan at a moment are those of the period
+//!   around it, and `paid_until` is the end of the last period.
+//! - **Seats.** An entitlement has the base seats of the tier that runs (an admin may set them;
+//!   they count while that tier runs, [`set_seats`]) and the add-on seats bought for the rest
+//!   of a period ([`crate::quotes`], until `extra_seats_until`). At most [`MAX_SEATS`] in all.
 //! - **A licence** is a token signed with the server's licence key ([`crate::licence`]) that a
 //!   device of the account checks offline. [`issue`] gives one to a device of an active
 //!   entitlement: it renews the token of a device that holds a seat, and seats a device
-//!   without one while fewer than `seats` devices hold an unexpired token. Seating writes
+//!   without one while fewer than its seats hold an unexpired token. A token expires no later
+//!   than the end of its tier's run, so that devices learn of a downgrade. Seating writes
 //!   `licence.issued`; a renewal writes nothing. Counting and seating happen in one write
 //!   transaction ([`db::begin_immediate`]), so two devices never take the last seat together.
 //! - **Releasing.** Signing a device out, revoking it, or moving it to another product deletes
@@ -23,7 +35,7 @@ use std::{collections::HashMap, net::IpAddr};
 
 use gono_protocol::connect::DeviceId;
 use serde_json::json;
-use sqlx::FromRow;
+use sqlx::{AnyConnection, FromRow};
 
 use crate::{
     audit::{self, Actor, Record},
@@ -33,13 +45,15 @@ use crate::{
     error::{Error, Result},
     licence::{self, Licence, LicenceKey},
     products::{Plan, Product, Products},
+    timeline::{self, Bucket, Period},
 };
 
 /// Seats of a new entitlement when neither its tier nor its product sets them: devices that may
 /// hold a licence at once.
 pub const DEFAULT_SEATS: i64 = 5;
 
-/// The most seats an entitlement may have (the cap of a licence-only product's devices).
+/// The most seats an entitlement may have, add-on seats included (the cap of a licence-only
+/// product's devices).
 pub const MAX_SEATS: i64 = 50;
 
 /// Where a grant came from.
@@ -47,10 +61,12 @@ pub const MAX_SEATS: i64 = 50;
 pub enum Source {
     /// An admin, in the admin UI or with the command line.
     Admin,
-    /// A redeemed activation code (phase 4).
+    /// A redeemed activation code.
     Code,
-    /// A paid order (phase 7).
+    /// A paid order.
     Order,
+    /// A free trial ([`crate::trials`]).
+    Trial,
 }
 
 impl Source {
@@ -60,11 +76,12 @@ impl Source {
             Self::Admin => "admin",
             Self::Code => "code",
             Self::Order => "order",
+            Self::Trial => "trial",
         }
     }
 }
 
-/// An account's entitlement to a product.
+/// An account's entitlement to a product, as it stands at a moment (the `now` it was read at).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entitlement {
     /// The account.
@@ -73,14 +90,26 @@ pub struct Entitlement {
     pub product: String,
     /// The opaque ID licence tokens name the account by (`a_` and 16 characters).
     pub account_ref: String,
-    /// The plan of the latest grant, by its ID.
+    /// The plan of the period that runs; of the last one that ran once lapsed.
     pub plan: String,
-    /// The tier of the latest grant, by its ID.
+    /// That period's tier.
     pub tier: String,
-    /// Paid up until then, UNIX seconds.
+    /// Paid up until then, UNIX seconds: the end of the last period.
     pub paid_until: i64,
-    /// Devices that may hold a licence at once.
+    /// When the run of `tier` ends: `paid_until`, unless another tier follows (`next_tier`).
+    pub tier_until: i64,
+    /// The tier that follows `tier` at `tier_until`, if another one does.
+    pub next_tier: Option<String>,
+    /// The period that runs is a free trial's.
+    pub trial: bool,
+    /// Devices that may hold a licence at once: `base_seats` and `extra_seats`.
     pub seats: i64,
+    /// The seats of the tier (or what an admin set for it).
+    pub base_seats: i64,
+    /// Add-on seats that run (bought for the rest of a period); 0 once they ended.
+    pub extra_seats: i64,
+    /// Until when the add-on seats run, if any were bought.
+    pub extra_seats_until: Option<i64>,
     /// When the first grant made it.
     pub created_at: i64,
     /// When it last changed.
@@ -94,7 +123,7 @@ impl Entitlement {
     }
 }
 
-#[derive(FromRow)]
+#[derive(Debug, Clone, FromRow)]
 struct EntitlementRow {
     user_id: i64,
     product: String,
@@ -103,28 +132,186 @@ struct EntitlementRow {
     tier: String,
     paid_until: i64,
     seats: i64,
+    seats_tier: String,
+    extra_seats: i64,
+    extra_seats_until: Option<i64>,
     created_at: i64,
     updated_at: i64,
 }
 
-impl From<EntitlementRow> for Entitlement {
-    fn from(row: EntitlementRow) -> Self {
-        Self {
-            user_id: row.user_id,
-            product: row.product,
-            account_ref: row.account_ref,
-            plan: row.plan,
-            tier: row.tier,
-            paid_until: row.paid_until,
-            seats: row.seats,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
+const ENTITLEMENT_COLUMNS: &str = "user_id, product, account_ref, plan, tier, paid_until, seats, \
+     seats_tier, extra_seats, extra_seats_until, created_at, updated_at";
+
+impl EntitlementRow {
+    /// The entitlement at `now`, laid out as `periods`; `product` gives the seats of tiers.
+    fn resolve(self, periods: &[Period], product: Option<&Product>, now: i64) -> Entitlement {
+        let paid_until = timeline::end(periods).unwrap_or(self.paid_until);
+        let current = timeline::period_at(periods, now);
+        let shown = current.or_else(|| {
+            periods
+                .iter()
+                .rev()
+                .find(|period| period.starts_at <= now)
+                .or(periods.first())
+        });
+        let (plan, tier) = shown.map_or((self.plan.clone(), self.tier.clone()), |period| {
+            (period.plan.clone(), period.tier.clone())
+        });
+        let base_seats = if tier == self.seats_tier {
+            self.seats
+        } else {
+            product.map_or(self.seats, |product| product.seats_of(&tier))
+        };
+        let extra_seats = match self.extra_seats_until {
+            Some(until) if until > now => self.extra_seats,
+            _ => 0,
+        };
+        Entitlement {
+            user_id: self.user_id,
+            product: self.product,
+            account_ref: self.account_ref,
+            plan,
+            tier_until: timeline::tier_until(periods, now).unwrap_or(paid_until),
+            next_tier: timeline::next_tier(periods, now).map(str::to_owned),
+            trial: current.is_some_and(|period| period.source == Source::Trial.as_str()),
+            tier,
+            paid_until,
+            seats: (base_seats + extra_seats).min(MAX_SEATS),
+            base_seats,
+            extra_seats,
+            extra_seats_until: self.extra_seats_until,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
         }
     }
 }
 
-const ENTITLEMENT_COLUMNS: &str =
-    "user_id, product, account_ref, plan, tier, paid_until, seats, created_at, updated_at";
+#[derive(FromRow)]
+struct PeriodRow {
+    grant_id: i64,
+    tier: String,
+    plan: String,
+    source: String,
+    starts_at: i64,
+    ends_at: i64,
+}
+
+impl From<PeriodRow> for Period {
+    fn from(row: PeriodRow) -> Self {
+        Self {
+            grant_id: row.grant_id,
+            tier: row.tier,
+            plan: row.plan,
+            source: row.source,
+            starts_at: row.starts_at,
+            ends_at: row.ends_at,
+        }
+    }
+}
+
+/// The time line of the entitlement of `user_id` to `product`, oldest period first.
+pub(crate) async fn periods_in(
+    conn: &mut AnyConnection,
+    user_id: i64,
+    product: &str,
+) -> Result<Vec<Period>> {
+    let rows: Vec<PeriodRow> = sqlx::query_as(
+        "SELECT grant_id, tier, plan, source, starts_at, ends_at FROM entitlement_periods \
+         WHERE user_id = ? AND product = ? ORDER BY starts_at",
+    )
+    .bind(user_id)
+    .bind(product)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().map(Period::from).collect())
+}
+
+/// The entitlement of `user_id` to the product `slug` at `now` inside a transaction or on a
+/// connection; `product` is its configuration, if it has one (for the seats of its tiers).
+pub(crate) async fn get_in(
+    conn: &mut AnyConnection,
+    product: Option<&Product>,
+    user_id: i64,
+    slug: &str,
+    now: i64,
+) -> Result<Option<Entitlement>> {
+    let row: Option<EntitlementRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
+    )))
+    .bind(user_id)
+    .bind(slug)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let periods = periods_in(conn, user_id, slug).await?;
+    Ok(Some(row.resolve(&periods, product, now)))
+}
+
+/// The entitlement of `user_id` to `product` as it stands at `now`, lapsed or not.
+pub async fn get(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+    now: i64,
+) -> Result<Option<Entitlement>> {
+    let mut conn = pool.acquire().await?;
+    get_in(&mut conn, products.find(product), user_id, product, now).await
+}
+
+/// The time line of the entitlement of `user_id` to `product`: which grant, tier and plan runs
+/// when, oldest first. Empty without an entitlement.
+pub async fn periods(pool: &Pool, user_id: i64, product: &str) -> Result<Vec<Period>> {
+    let mut conn = pool.acquire().await?;
+    periods_in(&mut conn, user_id, product).await
+}
+
+/// The entitlements of `user_id` as they stand at `now`, by product.
+pub async fn list(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    now: i64,
+) -> Result<Vec<Entitlement>> {
+    let rows: Vec<EntitlementRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? ORDER BY product"
+    )))
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    let periods: Vec<(String, PeriodRow)> = {
+        #[derive(FromRow)]
+        struct Row {
+            product: String,
+            #[sqlx(flatten)]
+            period: PeriodRow,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT product, grant_id, tier, plan, source, starts_at, ends_at \
+             FROM entitlement_periods WHERE user_id = ? ORDER BY product, starts_at",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| (row.product, row.period))
+            .collect()
+    };
+    let mut by_product: HashMap<String, Vec<Period>> = HashMap::new();
+    for (product, period) in periods {
+        by_product.entry(product).or_default().push(period.into());
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let periods = by_product.remove(&row.product).unwrap_or_default();
+            let product = products.find(&row.product);
+            row.resolve(&periods, product, now)
+        })
+        .collect())
+}
 
 /// A grant, as kept.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
@@ -135,10 +322,26 @@ pub struct Grant {
     pub plan: String,
     /// The plan's tier when it was granted.
     pub tier: String,
-    /// When it started counting.
+    /// That tier's rank then: the layout's order.
+    pub tier_rank: i64,
+    /// Where its time starts on the time line, or started when it was laid out last.
     pub starts_at: i64,
-    /// When it ends: the entitlement's `paid_until` right after it.
+    /// Where its time ends.
     pub ends_at: i64,
+    /// Its length in seconds.
+    pub secs: i64,
+    /// The seconds partial refunds took off it.
+    pub shrunk_secs: i64,
+    /// What an upgrade left of it (the part used before), if one cut it.
+    pub cut_secs: Option<i64>,
+    /// The upgrade order that cut it.
+    pub cut_by: Option<i64>,
+    /// When a full refund took it back, if one did.
+    pub revoked_at: Option<i64>,
+    /// That refund.
+    pub revoked_by: Option<i64>,
+    /// The order it came from, for a grant of an order.
+    pub order_id: Option<i64>,
     /// Where it came from ([`Source::as_str`]).
     pub source: String,
     /// What it came from: a code batch, an order; empty for an admin's grant.
@@ -149,39 +352,56 @@ pub struct Grant {
     pub granted_at: i64,
 }
 
-/// The entitlement of `user_id` to `product`, lapsed or not.
-pub async fn get(pool: &Pool, user_id: i64, product: &str) -> Result<Option<Entitlement>> {
-    let row: Option<EntitlementRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
+impl Grant {
+    /// The seconds it holds on the time line: none once revoked; its length less what refunds
+    /// took off; no more than an upgrade left of it.
+    pub fn effective_secs(&self) -> i64 {
+        if self.revoked_at.is_some() {
+            return 0;
+        }
+        let secs = (self.secs - self.shrunk_secs).max(0);
+        self.cut_secs.map_or(secs, |cut| secs.min(cut))
+    }
+
+    /// The grant as the layout sees it.
+    pub fn bucket(&self) -> Bucket {
+        Bucket {
+            grant_id: self.id,
+            granted_at: self.granted_at,
+            rank: self.tier_rank,
+            secs: self.effective_secs(),
+            tier: self.tier.clone(),
+            plan: self.plan.clone(),
+            source: self.source.clone(),
+        }
+    }
+}
+
+const GRANT_COLUMNS: &str = "id, plan, tier, tier_rank, starts_at, ends_at, secs, shrunk_secs, \
+     cut_secs, cut_by, revoked_at, revoked_by, order_id, source, source_ref, actor, granted_at";
+
+/// The grants of `user_id` for `product` inside a transaction, oldest first.
+pub(crate) async fn grants_in(
+    conn: &mut AnyConnection,
+    user_id: i64,
+    product: &str,
+) -> Result<Vec<Grant>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {GRANT_COLUMNS} FROM entitlement_grants WHERE user_id = ? AND product = ? \
+         ORDER BY id"
     )))
     .bind(user_id)
     .bind(product)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(Entitlement::from))
-}
-
-/// The entitlements of `user_id`, by product.
-pub async fn list(pool: &Pool, user_id: i64) -> Result<Vec<Entitlement>> {
-    let rows: Vec<EntitlementRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? ORDER BY product"
-    )))
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(Entitlement::from).collect())
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// The grants of `user_id` for `product`, latest first.
 pub async fn grants(pool: &Pool, user_id: i64, product: &str) -> Result<Vec<Grant>> {
-    Ok(sqlx::query_as(
-        "SELECT id, plan, tier, starts_at, ends_at, source, source_ref, actor, granted_at \
-         FROM entitlement_grants WHERE user_id = ? AND product = ? ORDER BY id DESC",
-    )
-    .bind(user_id)
-    .bind(product)
-    .fetch_all(pool)
-    .await?)
+    let mut conn = pool.acquire().await?;
+    let mut grants = grants_in(&mut conn, user_id, product).await?;
+    grants.reverse();
+    Ok(grants)
 }
 
 /// A grant to make.
@@ -195,10 +415,31 @@ pub struct NewGrant<'a> {
     pub source: Source,
     /// What it comes from (at most 255 bytes); empty for an admin's grant.
     pub source_ref: &'a str,
+    /// The order it comes from, for a grant of an order.
+    pub order_id: Option<i64>,
+    /// Its length in seconds; `None` for the plan's length from where it starts on the time
+    /// line (calendar months count from there).
+    pub secs: Option<i64>,
     /// Who makes it.
     pub actor: Actor,
     /// Where the request came from, for the audit record.
     pub client_ip: Option<IpAddr>,
+}
+
+impl<'a> NewGrant<'a> {
+    /// A grant of `plan` of `product` of its plan's length.
+    pub fn of(product: &'a Product, plan: &'a Plan, source: Source, actor: Actor) -> Self {
+        Self {
+            product,
+            plan,
+            source,
+            source_ref: "",
+            order_id: None,
+            secs: None,
+            actor,
+            client_ip: None,
+        }
+    }
 }
 
 /// Grants `new` to `user_id` in a write transaction of its own: the entitlement afterwards and
@@ -215,141 +456,264 @@ pub async fn grant(
     Ok(granted)
 }
 
-/// Grants `new` to `user_id` inside `tx`: the grant starts at the later of `now` and the
-/// entitlement's `paid_until` and adds the plan's length ([`crate::products::Length`]); the
-/// entitlement takes the plan's ID and tier. The entitlement is made with the seats of the
-/// tier ([`Product::seats_of`]) if the account had none, and gets them when its tier changes.
-/// Writes `entitlement.granted`.
+/// Where a new bucket of rank `rank` starts on the time line of `grants` at `now`: after the
+/// time left at `now` in the buckets of that rank or higher, which run before it.
+pub(crate) fn start_of(grants: &[Grant], rank: i64, now: i64) -> i64 {
+    let buckets: Vec<Bucket> = grants.iter().map(Grant::bucket).collect();
+    let (_, left) = timeline::left_at(&buckets, now);
+    let ahead: i64 = buckets
+        .iter()
+        .filter(|bucket| bucket.rank >= rank)
+        .map(|bucket| left.of(bucket.grant_id))
+        .sum();
+    now.saturating_add(ahead)
+}
+
+/// When a grant of `plan` of `product` given to `user_id` at `now` would start: after the time
+/// its tier and the tiers above it have left ([`start_of`]).
+pub async fn start_for(
+    pool: &Pool,
+    user_id: i64,
+    product: &Product,
+    plan: &Plan,
+    now: i64,
+) -> Result<i64> {
+    let rank = product.tier(&plan.tier).map_or(0, |tier| tier.rank);
+    let mut conn = pool.acquire().await?;
+    let grants = grants_in(&mut conn, user_id, &product.slug).await?;
+    Ok(start_of(&grants, rank, now))
+}
+
+/// Grants `new` to `user_id` inside `tx`: a bucket of the plan's tier, as long as the plan from
+/// where it starts on the time line ([`start_of`]) unless `new.secs` says otherwise, laid out
+/// with the others ([`relayout_in`]). The entitlement is made with the seats of the tier
+/// ([`Product::seats_of`]) if the account had none. Writes `entitlement.granted`.
 pub async fn grant_in(
     tx: &mut Tx,
     user_id: i64,
     new: &NewGrant<'_>,
     now: i64,
 ) -> Result<(Entitlement, Grant)> {
-    if new.product.plan(&new.plan.id).is_none() {
+    let Some(tier) = new
+        .product
+        .plan(&new.plan.id)
+        .and_then(|plan| new.product.tier(&plan.tier))
+    else {
         return Err(Error::InvalidEntitlement(
             "the plan is not one of the product's",
         ));
-    }
+    };
     if new.source_ref.len() > 255 {
         return Err(Error::InvalidEntitlement(
             "the source reference is too long",
         ));
     }
-    let existing: Option<EntitlementRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
-    )))
-    .bind(user_id)
-    .bind(&new.product.slug)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let starts_at = existing
-        .as_ref()
-        .map_or(now, |existing| existing.paid_until.max(now));
-    let ends_at = new.plan.length().end(starts_at);
-    let tier = new.plan.tier.as_str();
-    let seats = new.product.seats_of(tier);
-    match &existing {
-        Some(existing) => {
-            // The seats an admin set stay while the tier does.
-            let seats = if existing.tier == tier {
-                existing.seats
-            } else {
-                seats
-            };
-            sqlx::query(
-                "UPDATE entitlements SET plan = ?, tier = ?, paid_until = ?, seats = ?, \
-                 updated_at = ? WHERE user_id = ? AND product = ?",
-            )
-            .bind(&new.plan.id)
-            .bind(tier)
-            .bind(ends_at)
-            .bind(seats)
-            .bind(now)
+    let slug = new.product.slug.as_str();
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM entitlements WHERE user_id = ? AND product = ?")
             .bind(user_id)
-            .bind(&new.product.slug)
-            .execute(&mut **tx)
+            .bind(slug)
+            .fetch_optional(&mut **tx)
             .await?;
-        }
-        None => {
-            sqlx::query(
-                "INSERT INTO entitlements (user_id, product, account_ref, plan, tier, \
-                 paid_until, seats, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(user_id)
-            .bind(&new.product.slug)
-            .bind(licence::random_id("a_"))
-            .bind(&new.plan.id)
-            .bind(tier)
-            .bind(ends_at)
-            .bind(seats)
-            .bind(now)
-            .bind(now)
-            .execute(&mut **tx)
-            .await?;
-        }
+    if exists.is_none() {
+        sqlx::query(
+            "INSERT INTO entitlements (user_id, product, account_ref, plan, tier, paid_until, \
+             seats, seats_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(user_id)
+        .bind(slug)
+        .bind(licence::random_id("a_"))
+        .bind(&new.plan.id)
+        .bind(&tier.id)
+        .bind(now)
+        .bind(new.product.seats_of(&tier.id))
+        .bind(&tier.id)
+        .bind(now)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let existing = grants_in(tx, user_id, slug).await?;
+    let starts_at = start_of(&existing, tier.rank, now);
+    let secs = new
+        .secs
+        .unwrap_or_else(|| new.plan.length().end(starts_at) - starts_at)
+        .max(0);
+    if secs == 0 {
+        return Err(Error::InvalidEntitlement("a grant must add some time"));
     }
     let id = db::next_id(tx, "entitlement_grants").await?;
     sqlx::query(
-        "INSERT INTO entitlement_grants (id, user_id, product, plan, tier, starts_at, ends_at, \
-         source, source_ref, actor, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO entitlement_grants (id, user_id, product, plan, tier, tier_rank, starts_at, \
+         ends_at, secs, order_id, source, source_ref, actor, granted_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(user_id)
-    .bind(&new.product.slug)
+    .bind(slug)
     .bind(&new.plan.id)
-    .bind(tier)
+    .bind(&tier.id)
+    .bind(tier.rank)
     .bind(starts_at)
-    .bind(ends_at)
+    .bind(starts_at.saturating_add(secs))
+    .bind(secs)
+    .bind(new.order_id)
     .bind(new.source.as_str())
     .bind(new.source_ref)
     .bind(new.actor.as_str())
     .bind(now)
     .execute(&mut **tx)
     .await?;
+    relayout_in(tx, Some(new.product), user_id, slug, now).await?;
+    let grant: Grant = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {GRANT_COLUMNS} FROM entitlement_grants WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     audit::record_in(
         tx,
         &Record::new(user_id, "entitlement.granted", new.actor)
             .client_ip(new.client_ip)
             .details(json!({
-                "product": new.product.slug,
+                "product": slug,
                 "plan": new.plan.id,
-                "tier": tier,
-                "starts_at": starts_at,
-                "ends_at": ends_at,
+                "tier": tier.id,
+                "starts_at": grant.starts_at,
+                "ends_at": grant.ends_at,
+                "secs": secs,
                 "source": new.source.as_str(),
                 "source_ref": new.source_ref,
             })),
         now,
     )
     .await?;
-    let entitlement: EntitlementRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let entitlement = get_in(tx, Some(new.product), user_id, slug, now)
+        .await?
+        .ok_or(Error::InvalidEntitlement(
+            "the entitlement cannot be read back",
+        ))?;
+    Ok((entitlement, grant))
+}
+
+/// Lays out the time line of the entitlement of `user_id` to `product` again from its grants
+/// ([`crate::timeline::layout`]) inside `tx`: rewrites its periods, where each grant's time
+/// starts and ends, `paid_until`, and the plan and tier at `now`. When the tier at `now` is
+/// another than the one its base seats were set for, the entitlement takes that tier's seats
+/// (`product`, if the configuration still has it).
+pub(crate) async fn relayout_in(
+    tx: &mut Tx,
+    product: Option<&Product>,
+    user_id: i64,
+    slug: &str,
+    now: i64,
+) -> Result<()> {
+    let grants = grants_in(tx, user_id, slug).await?;
+    let buckets: Vec<Bucket> = grants.iter().map(Grant::bucket).collect();
+    let periods = timeline::layout(&buckets);
+    sqlx::query("DELETE FROM entitlement_periods WHERE user_id = ? AND product = ?")
+        .bind(user_id)
+        .bind(slug)
+        .execute(&mut **tx)
+        .await?;
+    for chunk in periods.chunks(100) {
+        let values = vec!["(?, ?, ?, ?, ?, ?, ?, ?)"; chunk.len()].join(", ");
+        let sql = format!(
+            "INSERT INTO entitlement_periods (user_id, product, starts_at, ends_at, grant_id, \
+             tier, plan, source) VALUES {values}"
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for period in chunk {
+            query = query
+                .bind(user_id)
+                .bind(slug)
+                .bind(period.starts_at)
+                .bind(period.ends_at)
+                .bind(period.grant_id)
+                .bind(period.tier.as_str())
+                .bind(period.plan.as_str())
+                .bind(period.source.as_str());
+        }
+        query.execute(&mut **tx).await?;
+    }
+    // Where each grant's time lies now.
+    let mut spans: HashMap<i64, (i64, i64)> = HashMap::new();
+    for period in &periods {
+        let span = spans
+            .entry(period.grant_id)
+            .or_insert((period.starts_at, period.ends_at));
+        span.1 = period.ends_at;
+    }
+    for grant in &grants {
+        if let Some(&(starts_at, ends_at)) = spans.get(&grant.id)
+            && (starts_at, ends_at) != (grant.starts_at, grant.ends_at)
+        {
+            sqlx::query("UPDATE entitlement_grants SET starts_at = ?, ends_at = ? WHERE id = ?")
+                .bind(starts_at)
+                .bind(ends_at)
+                .bind(grant.id)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    let row: EntitlementRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
     )))
     .bind(user_id)
-    .bind(&new.product.slug)
+    .bind(slug)
     .fetch_one(&mut **tx)
     .await?;
-    let grant = Grant {
-        id,
-        plan: new.plan.id.clone(),
-        tier: tier.to_owned(),
-        starts_at,
-        ends_at,
-        source: new.source.as_str().to_owned(),
-        source_ref: new.source_ref.to_owned(),
-        actor: new.actor.as_str().to_owned(),
-        granted_at: now,
+    // Without any time left, the entitlement ends now at the latest.
+    let paid_until = timeline::end(&periods).unwrap_or(row.paid_until.min(now));
+    let shown = timeline::period_at(&periods, now).or(periods.last());
+    let (plan, tier) = shown.map_or((row.plan.clone(), row.tier.clone()), |period| {
+        (period.plan.clone(), period.tier.clone())
+    });
+    let (seats, seats_tier) = match product {
+        Some(product) if tier != row.seats_tier => (product.seats_of(&tier), tier.clone()),
+        _ => (row.seats, row.seats_tier.clone()),
     };
-    Ok((entitlement.into(), grant))
+    sqlx::query(
+        "UPDATE entitlements SET plan = ?, tier = ?, paid_until = ?, seats = ?, seats_tier = ?, \
+         updated_at = ? WHERE user_id = ? AND product = ?",
+    )
+    .bind(&plan)
+    .bind(&tier)
+    .bind(paid_until)
+    .bind(seats)
+    .bind(&seats_tier)
+    .bind(now)
+    .bind(user_id)
+    .bind(slug)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
-/// Sets the seats of the entitlement of `user_id` to `product` (1 to [`MAX_SEATS`]) and writes
-/// `entitlement.seats_changed`. Fewer seats take no seat away: devices that hold one keep it
-/// while they renew ([`issue`]), and new devices get one once fewer than `seats` hold one.
-/// `None` if the account has no such entitlement.
+/// Cuts the grants of `left` (from [`crate::quotes::upgrade_in`]) for the upgrade order
+/// `order_id` inside `tx`: each keeps only the time it used before `now`. Lay the time line
+/// out again afterwards ([`relayout_in`], which granting the upgrade does).
+pub(crate) async fn cut_in(tx: &mut Tx, left: &[(Grant, i64)], order_id: i64) -> Result<()> {
+    for (grant, secs) in left {
+        let kept = (grant.effective_secs() - secs).max(0);
+        sqlx::query("UPDATE entitlement_grants SET cut_secs = ?, cut_by = ? WHERE id = ?")
+            .bind(kept)
+            .bind(order_id)
+            .bind(grant.id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Sets the base seats of the entitlement of `user_id` to `product` (1 to [`MAX_SEATS`]) for
+/// the tier that runs at `now`, and writes `entitlement.seats_changed`. They count while that
+/// tier runs; a run of another tier has that tier's seats. Fewer seats take no seat away:
+/// devices that hold one keep it while they renew ([`issue`]), and new devices get one once
+/// fewer than the seats hold one. `None` if the account has no such entitlement.
 pub async fn set_seats(
     pool: &Pool,
+    products: &Products,
     user_id: i64,
     product: &str,
     seats: i64,
@@ -360,19 +724,16 @@ pub async fn set_seats(
         return Err(Error::InvalidEntitlement("seats must be 1 to 50"));
     }
     let mut tx = db::begin_immediate(pool).await?;
-    let before: Option<i64> =
-        sqlx::query_scalar("SELECT seats FROM entitlements WHERE user_id = ? AND product = ?")
-            .bind(user_id)
-            .bind(product)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(before) = before else {
+    let config = products.find(product);
+    let Some(before) = get_in(&mut tx, config, user_id, product, now).await? else {
         return Ok(None);
     };
     sqlx::query(
-        "UPDATE entitlements SET seats = ?, updated_at = ? WHERE user_id = ? AND product = ?",
+        "UPDATE entitlements SET seats = ?, seats_tier = ?, updated_at = ? \
+         WHERE user_id = ? AND product = ?",
     )
     .bind(seats)
+    .bind(&before.tier)
     .bind(now)
     .bind(user_id)
     .bind(product)
@@ -382,21 +743,16 @@ pub async fn set_seats(
         &mut tx,
         &Record::new(user_id, "entitlement.seats_changed", actor).details(json!({
             "product": product,
+            "tier": before.tier,
             "seats": seats,
-            "before": before,
+            "before": before.base_seats,
         })),
         now,
     )
     .await?;
-    let row: EntitlementRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
-    )))
-    .bind(user_id)
-    .bind(product)
-    .fetch_one(&mut *tx)
-    .await?;
+    let after = get_in(&mut tx, config, user_id, product, now).await?;
     tx.commit().await?;
-    Ok(Some(row.into()))
+    Ok(after)
 }
 
 /// `at` (UNIX seconds) plus `months` calendar months in UTC, the time of day kept and the day
@@ -554,7 +910,7 @@ pub async fn product_view(
     product: &str,
     now: i64,
 ) -> Result<ProductView> {
-    let entitlement = get(pool, user_id, product).await?;
+    let entitlement = get(pool, products, user_id, product, now).await?;
     let live: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT device_id, expires_at FROM licences \
          WHERE user_id = ? AND product = ? AND expires_at > ?",
@@ -604,8 +960,9 @@ pub enum Issued {
 }
 
 /// Issues a licence token to `device` (registered, of a product its account is entitled to)
-/// at `now`: see the module documentation. The token carries the entitlement's tier and the
-/// tier's features in `products`. `client_ip` goes into `licence.issued`.
+/// at `now`: see the module documentation. The token carries the tier that runs at `now` and
+/// that tier's features in `products`, and expires at the end of the tier's run at the latest
+/// when another tier follows. `client_ip` goes into `licence.issued`.
 pub async fn issue(
     pool: &Pool,
     products: &Products,
@@ -621,16 +978,16 @@ pub async fn issue(
             reason: "not an Ed25519 public key",
         })?;
     let mut tx = db::begin_immediate(pool).await?;
-    let entitlement: Option<EntitlementRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ENTITLEMENT_COLUMNS} FROM entitlements WHERE user_id = ? AND product = ?"
-    )))
-    .bind(device.user_id)
-    .bind(&device.product)
-    .fetch_optional(&mut *tx)
+    let entitlement = get_in(
+        &mut tx,
+        products.find(&device.product),
+        device.user_id,
+        &device.product,
+        now,
+    )
     .await?;
-    let Some(entitlement) = entitlement
-        .map(Entitlement::from)
-        .filter(|entitlement| entitlement.is_active(now, settings.grace))
+    let Some(entitlement) =
+        entitlement.filter(|entitlement| entitlement.is_active(now, settings.grace))
     else {
         return Ok(Issued::NotEntitled);
     };
@@ -669,9 +1026,13 @@ pub async fn issue(
             return Ok(Issued::TooManyDevices(view));
         }
     }
-    let expires_at = now
+    let mut expires_at = now
         .saturating_add(settings.lifetime)
         .min(entitlement.paid_until.saturating_add(settings.grace));
+    // Another tier follows: the device renews when it starts, and learns of it.
+    if entitlement.next_tier.is_some() && entitlement.tier_until > now {
+        expires_at = expires_at.min(entitlement.tier_until);
+    }
     let payload = Licence {
         v: gono_protocol::account::licence::VERSION,
         kid: key.kid().to_owned(),

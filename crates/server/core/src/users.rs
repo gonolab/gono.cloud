@@ -391,9 +391,10 @@ async fn keep_an_admin(tx: &mut db::Tx, username: &Username) -> Result<()> {
 /// entitlements go with it through `ON DELETE CASCADE`; the storage directories are left to the
 /// caller. Revoked keys stay in `revoked_keys`, and the name of an account that registered
 /// devices is retired: it is never given to another account (protocol 9.1). Its audit records
-/// and orders stay until their own retention ends ([`audit::RETENTION_SECS`],
-/// [`crate::orders::RETENTION_SECS`]); `account.deleted`, by `actor`, records the username
-/// they belonged to. The last enabled admin cannot be deleted.
+/// stay until their retention ends ([`audit::RETENTION_SECS`]); `account.deleted`, by `actor`,
+/// records the username they belonged to. Its orders, refunds and coupon uses stay for the
+/// books, anonymized ([`crate::orders::anonymize_in`]): a random number replaces the account in
+/// them. The last enabled admin cannot be deleted.
 pub async fn delete(
     pool: &Pool,
     username: &Username,
@@ -428,6 +429,7 @@ pub async fn delete(
         .bind(user.id)
         .execute(&mut *tx)
         .await?;
+    crate::orders::anonymize_in(&mut tx, user.id).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(user.id)
         .execute(&mut *tx)

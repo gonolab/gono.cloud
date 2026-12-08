@@ -52,6 +52,7 @@ mod codes;
 mod entitlements;
 mod pages;
 mod s3;
+mod sales;
 
 pub(crate) use self::pages::format_bytes;
 
@@ -201,6 +202,8 @@ impl Admin {
             on_relay: false,
             codes_tab: session.codes_tab,
             on_codes: false,
+            sales_tab: session.sales_tab,
+            on_sales: false,
             csrf: session.csrf.clone(),
             version: env!("CARGO_PKG_VERSION"),
             nextcloud: status::version_string(),
@@ -265,6 +268,22 @@ pub fn routes(prefix: &str) -> Router<AppState> {
             post(codes::disable),
         )
         .route(&format!("{p}/codes/{{batch}}/enable"), post(codes::enable))
+        .route(&format!("{p}/orders"), get(sales::orders_page))
+        .route(&format!("{p}/orders/{{id}}"), get(sales::order_page))
+        .route(&format!("{p}/orders/{{id}}/refund"), post(sales::refund))
+        .route(
+            &format!("{p}/coupons"),
+            get(sales::coupons_page).post(sales::create_coupons),
+        )
+        .route(&format!("{p}/coupons/{{batch}}"), get(sales::batch_page))
+        .route(
+            &format!("{p}/coupons/{{batch}}/disable"),
+            post(sales::disable_coupons),
+        )
+        .route(
+            &format!("{p}/coupons/{{batch}}/enable"),
+            post(sales::enable_coupons),
+        )
         .route(&format!("{p}/new-user"), get(new_user_page))
         .route(&format!("{p}/users/{{name}}"), get(user_page))
         .route(&format!("{p}/users/{{name}}/enable"), post(enable))
@@ -341,6 +360,8 @@ struct Session {
     chrome: Chrome,
     /// Show "Codes" in the navigation: the server issues licences.
     codes_tab: bool,
+    /// Show "Sales" in the navigation ([`sales::offered`]).
+    sales_tab: bool,
 }
 
 /// The response a guard sends instead of the page (boxed: a `Response` is large).
@@ -387,6 +408,7 @@ async fn session(state: &AppState, admin: &Admin, headers: &HeaderMap) -> Result
         csrf,
         chrome,
         codes_tab: crate::files::account::products::offered(state),
+        sales_tab: sales::offered(state),
     })
 }
 
@@ -2243,6 +2265,27 @@ async fn delete_confirmation(
         Err(err) => return internal_error(&session.chrome, &err),
     };
     let t = session.chrome.t;
+    let review = match gono_server_core::deletion::review(
+        &state.db,
+        &state.products,
+        user.id,
+        state.billing_retention_years,
+        db::unix_now(),
+    )
+    .await
+    {
+        Ok(review) => review,
+        Err(err) => return internal_error(&session.chrome, &err),
+    };
+    let endings =
+        review
+            .blockers
+            .iter()
+            .map(crate::files::account::orders::blocker_line)
+            .chain(review.endings.iter().map(|ending| {
+                crate::files::account::orders::ending_line(state, t, t.lang(), ending)
+            }))
+            .collect();
     let error = error
         .or_else(|| (user.id == session.user.user_id).then(|| t.a_cannot_delete_self.to_owned()));
     let page = DeletePage {
@@ -2252,6 +2295,7 @@ async fn delete_confirmation(
         username: user.username.to_string(),
         title: fill(t.a_delete_question, &[user.username.as_str()]),
         effect: count(t.a_delete_effect_one, t.a_delete_effect, app_passwords, &[]),
+        endings,
         error,
     };
     web::render(status, &page)

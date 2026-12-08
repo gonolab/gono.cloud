@@ -13,6 +13,14 @@
       {%- if let Some(note) = body.note %}
       <p class="small">{{ note }}</p>
       {%- endif %}
+      <form class="inline" method="get" action="">
+        <label for="coupon">{{ chrome.t.buy_coupon_label }}</label>
+        <input id="coupon" name="coupon" value="{{ body.coupon }}" autocomplete="off" spellcheck="false" maxlength="80">
+        <button class="btn sm" type="submit">{{ chrome.t.buy_coupon_apply }}</button>
+      </form>
+      {%- if let Some(note) = body.coupon_note %}
+      <p class="small" role="status">{{ note }}</p>
+      {%- endif %}
     </div>
     <div class="table-wrap"><table>
       <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th></tr></thead>
@@ -24,6 +32,35 @@
       {%- endfor %}
       </tbody>
     </table></div>
+    {%- if !body.upgrades.is_empty() %}
+    <div class="panel-body sep"><h3>{{ chrome.t.buy_upgrade_title }}</h3><p class="muted small">{{ chrome.t.buy_upgrade_note }}</p></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ chrome.t.buy_plan }}</th><th>{{ chrome.t.buy_price }}</th><th>{{ chrome.t.buy_until }}</th></tr></thead>
+      <tbody>
+      {%- for plan in body.upgrades %}
+        <tr><td><b>{{ plan.name }}</b><div class="muted small">{{ plan.months }}</div></td>
+          <td><b>{{ plan.price }}</b>{% if let Some(list) = plan.list %} <s class="muted"><span class="sr-only">{{ chrome.t.buy_standard_price }} </span>{{ list }}</s>{% endif %}{% if let Some(badge) = plan.badge %} <span class="badge ok">{{ badge }}</span>{% endif %}{% if let Some(credit) = plan.credit %}<div class="muted small">{{ credit }}</div>{% endif %}</td>
+          <td><time datetime="{{ plan.until_iso }}">{{ plan.until }}</time></td></tr>
+      {%- endfor %}
+      </tbody>
+    </table></div>
+    {%- endif %}
+    {%- if let Some(trial) = body.trial %}
+    <div class="panel-body sep">
+      <h3>{{ chrome.t.buy_trial_title }}</h3>
+      {%- if let Some(failed) = trial.failed %}
+      <div class="flash bad" role="alert">{{ failed }}</div>
+      {%- endif %}
+      <p class="small">{{ trial.note }}</p>
+      <form method="post" action="{{ trial.action }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="plan" value="{{ trial.plan }}"><button class="btn primary" type="submit">{{ chrome.t.buy_trial_button }}</button></form>
+    </div>
+    {%- endif %}
+    <div class="panel-body sep">
+      {%- if let Some(seats) = body.seats %}
+      <p class="small">{{ seats }}</p>
+      {%- endif %}
+      <p class="small muted">{{ chrome.t.buy_codes_note }}</p>
+    </div>
     <div class="panel-body sep">
       {%- if body.in_wechat %}
       <div class="flash warn" role="status">{{ chrome.t.buy_in_wechat }}</div>

@@ -1,20 +1,20 @@
-//! Sales of licence-only products (`[products.<slug>.sale]`, [`Sale`]): what an account pays for
-//! a plan, and the offer prices accounts keep.
+//! Sales of licence-only products (`[products.<slug>.sale]`, [`Sale`]): price lists, offers,
+//! the prices accounts keep, and the reminders before a subscription ends.
 //!
 //! - **Price lists.** A sale has one price list per currency (`prices.<CURRENCY>`), nothing is
 //!   converted: an order, a lock and a quote are in one currency. The currency is the payment
 //!   channel's; until channels exist, the purchase page shows the first list ([`Sale::currency`]).
-//! - **A quote** ([`quotes`]) is what an account pays for a plan now, in a currency: the lowest
-//!   of the list price, the offer price while the offer runs, and the offer price the account
-//!   locked for the plan in that currency. An order is placed at its quote
-//!   ([`crate::orders::NewOrder::offer`] says whether the quote is below the list price).
-//! - **Locks.** Paying an order below the list price locks its price for the account, the plan
+//!   Add-on seats have prices per tier and month (`seat_prices.<CURRENCY>`).
+//! - **What an account pays** is worked out in [`crate::quotes`]: the lowest of the list price,
+//!   the offer price while the offer runs, the price the account kept and the coupon's.
+//! - **Locks.** Paying an order at an offer price keeps that price for the account, the plan
 //!   and the currency, for good, after a lapse too ([`crate::orders::fulfil`], table
-//!   `price_locks`); a lock is never changed afterwards.
+//!   `price_locks`); a lock is never changed afterwards, and goes only with a full refund of
+//!   the order that set it.
 //! - **Reminders.** An account is told [`REMIND_SECS`] before its subscription of a product on
-//!   sale ends, once per end: [`due_reminders`] finds the entitlements to tell, [`reminded`]
-//!   records that the end was told (`entitlements.reminded_until`). A grant moves the end, and
-//!   the new end is told in its turn.
+//!   sale ends, once per end, a free trial's end too: [`due_reminders`] finds the entitlements
+//!   to tell, [`reminded`] records that the end was told (`entitlements.reminded_until`). A
+//!   grant moves the end, and the new end is told in its turn.
 
 use std::collections::BTreeMap;
 
@@ -60,6 +60,10 @@ pub struct Sale {
     /// The payment channels (`[payments.<id>]`) the purchase page offers, in this order.
     #[serde(default)]
     pub channels: Vec<String>,
+    /// `[products.<slug>.sale.seat_prices.<CURRENCY>]`: the price of an add-on seat per month,
+    /// by tier. A tier without one sells no add-on seats in the currency.
+    #[serde(default, deserialize_with = "price_lists")]
+    pub seat_prices: Vec<PriceList>,
 }
 
 /// The prices of one currency, in minor units (fen, cents): `"28.80"` in the configuration is
@@ -114,6 +118,11 @@ impl Sale {
         self.prices.iter().map(|list| list.currency.as_str())
     }
 
+    /// The price list of `currency`.
+    pub fn price_list(&self, currency: &str) -> Option<&PriceList> {
+        self.prices.iter().find(|list| list.currency == currency)
+    }
+
     /// The currency the purchase page shows: the first of the configuration. Payment channels
     /// will choose among [`Sale::currencies`].
     pub fn currency(&self) -> Option<&str> {
@@ -129,6 +138,11 @@ impl Sale {
     pub fn offer_price(&self, plan: &str, currency: &str, now: i64) -> Option<i64> {
         let offer = self.offer.as_ref().filter(|offer| offer.runs(now))?;
         price_in(&offer.prices, plan, currency)
+    }
+
+    /// The price of an add-on seat of `tier` per month in `currency`, if it sells them.
+    pub fn seat_price(&self, tier: &str, currency: &str) -> Option<i64> {
+        price_in(&self.seat_prices, tier, currency)
     }
 
     /// The plans of `product` that have an offer price in `currency` while the offer runs at
@@ -243,17 +257,26 @@ pub fn parse_utc_offset(text: &str) -> std::result::Result<i64, String> {
 
 /// A TOML offset date-time (`2027-01-15T00:00:00+08:00`) as UNIX seconds. A local date or
 /// time, without its offset, is refused: the moment it names would depend on the host.
-fn offset_datetime<'de, D: Deserializer<'de>>(
+pub(crate) fn offset_datetime<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<i64, D::Error> {
     let value = toml::value::Datetime::deserialize(deserializer)?;
-    let wrong = || {
+    moment(&value).ok_or_else(|| {
         D::Error::custom(format!(
             "must be a date and time with its offset, like 2027-01-15T00:00:00+08:00, got {value}"
         ))
-    };
+    })
+}
+
+/// A date and time with its offset (`2027-01-15T00:00:00+08:00`, RFC 3339) as UNIX seconds,
+/// for the command line and forms; `None` for anything else, a local one included.
+pub fn parse_moment(text: &str) -> Option<i64> {
+    moment(&text.trim().parse().ok()?)
+}
+
+fn moment(value: &toml::value::Datetime) -> Option<i64> {
     let (Some(date), Some(time), Some(offset)) = (value.date, value.time, value.offset) else {
-        return Err(wrong());
+        return None;
     };
     let offset_minutes = match offset {
         toml::value::Offset::Z => 0,
@@ -264,11 +287,13 @@ fn offset_datetime<'de, D: Deserializer<'de>>(
         u32::from(date.month),
         u32::from(date.day),
     );
-    Ok(days * 86_400
-        + i64::from(time.hour) * 3600
-        + i64::from(time.minute) * 60
-        + i64::from(time.second.unwrap_or(0))
-        - offset_minutes * 60)
+    Some(
+        days * 86_400
+            + i64::from(time.hour) * 3600
+            + i64::from(time.minute) * 60
+            + i64::from(time.second.unwrap_or(0))
+            - offset_minutes * 60,
+    )
 }
 
 /// Whether `currency` is an ISO 4217 code: three upper-case letters.
@@ -299,6 +324,34 @@ pub(crate) fn validate_sale(
         ));
     }
     check_lists(product, &sale.prices, &format!("{table}.prices"), fail);
+    for list in &sale.prices {
+        for plan in list.prices.keys() {
+            if product.plan(plan).is_some_and(|plan| plan.trial) {
+                fail(format!(
+                    "{table}.prices.{}: {plan} is a free trial, which has no price",
+                    list.currency
+                ));
+            }
+        }
+    }
+    for (index, list) in sale.seat_prices.iter().enumerate() {
+        let currency = &list.currency;
+        let table = format!("{table}.seat_prices.{currency}");
+        if sale.price_list(currency).is_none() {
+            fail(format!("{table}: the sale has no price list in {currency}"));
+        }
+        if sale.seat_prices[..index]
+            .iter()
+            .any(|other| other.currency == *currency)
+        {
+            fail(format!("{table}: {currency} is listed twice"));
+        }
+        for tier in list.prices.keys() {
+            if product.tier(tier).is_none() {
+                fail(format!("{table}: {tier} is not a tier of the product"));
+            }
+        }
+    }
     if let Some(url) = &sale.terms_url
         && !matches!(url.scheme(), "http" | "https")
     {
@@ -346,6 +399,37 @@ pub(crate) fn validate_sale(
             }
         }
     }
+}
+
+/// Settings of the sale of `product` that are valid but probably not what the operator wants
+/// (`gono-cloud config check`).
+pub(crate) fn warnings(product: &Product, sale: &Sale) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for list in &sale.prices {
+        // Upgrades convert the time left of a tier by its price: a tier without one converts
+        // one to one.
+        for tier in &product.tiers {
+            let sold = product
+                .plans
+                .iter()
+                .any(|plan| plan.tier == tier.id && list.prices.contains_key(&plan.id));
+            let above = product.tiers.iter().any(|other| {
+                other.rank > tier.rank
+                    && product
+                        .plans
+                        .iter()
+                        .any(|plan| plan.tier == other.id && list.prices.contains_key(&plan.id))
+            });
+            if !sold && above && product.tiers.len() > 1 {
+                warnings.push(format!(
+                    "[products.{}.sale.prices.{}]: tier {} has no price, so upgrades from it \
+                     count its time one to one",
+                    product.slug, list.currency, tier.id
+                ));
+            }
+        }
+    }
+    warnings
 }
 
 /// Checks price lists: currencies, plans of the product, a price in each list.
@@ -398,6 +482,8 @@ pub struct Due {
     pub product: String,
     /// The end to tell of.
     pub paid_until: i64,
+    /// What ends is a free trial.
+    pub trial: bool,
 }
 
 #[derive(FromRow)]
@@ -407,6 +493,7 @@ struct DueRow {
     email: Option<db::Text>,
     product: db::Text,
     paid_until: i64,
+    trials: i64,
 }
 
 /// The entitlements to `products` that end soon ([`ends_soon`]) and whose account is enabled
@@ -422,7 +509,10 @@ pub async fn due_reminders(
     }
     let marks = vec!["?"; products.len()].join(", ");
     let sql = format!(
-        "SELECT e.user_id, u.username, u.email, e.product, e.paid_until \
+        "SELECT e.user_id, u.username, u.email, e.product, e.paid_until, \
+         (SELECT COUNT(*) FROM entitlement_periods p WHERE p.user_id = e.user_id \
+          AND p.product = e.product AND p.ends_at = e.paid_until AND p.source = 'trial') \
+         AS trials \
          FROM entitlements e JOIN users u ON u.id = e.user_id \
          WHERE e.product IN ({marks}) AND e.paid_until > ? AND e.paid_until <= ? \
          AND u.enabled = 1 AND (e.reminded_until IS NULL OR e.reminded_until <> e.paid_until) \
@@ -446,6 +536,7 @@ pub async fn due_reminders(
             email: row.email.map(|email| email.0),
             product: row.product.0,
             paid_until: row.paid_until,
+            trial: row.trials > 0,
         })
         .collect())
 }
@@ -467,28 +558,6 @@ pub async fn reminded(pool: &Pool, due: &Due) -> Result<bool> {
         == 1;
     tx.commit().await?;
     Ok(changed)
-}
-
-/// What an account pays for a plan now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Quote {
-    /// The plan's ID.
-    pub plan: String,
-    /// What the account pays, in the currency's minor unit.
-    pub amount: i64,
-    /// The list price.
-    pub list: i64,
-    /// ISO 4217 code.
-    pub currency: String,
-    /// The account locked this price for the plan before.
-    pub locked: bool,
-}
-
-impl Quote {
-    /// The price is below the list price: an offer price, which paying locks.
-    pub fn is_offer(&self) -> bool {
-        self.amount < self.list
-    }
 }
 
 /// An offer price an account keeps for a plan in a currency.
@@ -518,66 +587,6 @@ pub async fn locks(pool: &Pool, user_id: i64, product: &str) -> Result<Vec<Price
     .await?)
 }
 
-/// What account `user_id` pays now in `currency` for each plan of `product` its sale sells in
-/// that currency, in the product's order of plans. None for a product that is not on sale.
-pub async fn quotes(
-    pool: &Pool,
-    product: &Product,
-    currency: &str,
-    user_id: i64,
-    now: i64,
-) -> Result<Vec<Quote>> {
-    let Some(sale) = &product.sale else {
-        return Ok(Vec::new());
-    };
-    let locks = locks(pool, user_id, &product.slug).await?;
-    Ok(list_quotes(product, sale, &locks, currency, now))
-}
-
-/// What an account with `locks` pays now in `currency` for each plan of `product` that `sale`
-/// sells in it, in the product's order of plans; with no locks, what anyone pays.
-pub fn list_quotes(
-    product: &Product,
-    sale: &Sale,
-    locks: &[PriceLock],
-    currency: &str,
-    now: i64,
-) -> Vec<Quote> {
-    product
-        .plans
-        .iter()
-        .filter_map(|plan| quote_with(sale, locks, &plan.id, currency, now))
-        .collect()
-}
-
-/// What an account with `locks` pays now for `plan` in `currency`, if `sale` sells it in that
-/// currency.
-pub fn quote_with(
-    sale: &Sale,
-    locks: &[PriceLock],
-    plan: &str,
-    currency: &str,
-    now: i64,
-) -> Option<Quote> {
-    let list = sale.price(plan, currency)?;
-    let locked = locks
-        .iter()
-        .find(|lock| lock.plan == plan && lock.currency == currency)
-        .map(|lock| lock.amount);
-    let amount = [Some(list), sale.offer_price(plan, currency, now), locked]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(list);
-    Some(Quote {
-        plan: plan.to_owned(),
-        amount,
-        list,
-        currency: currency.to_owned(),
-        locked: locked == Some(amount) && amount < list,
-    })
-}
-
 /// A price in minor units as a decimal with two decimals: 2880 is `28.80`.
 pub fn decimal(amount: i64) -> String {
     let sign = if amount < 0 { "-" } else { "" };
@@ -585,8 +594,9 @@ pub fn decimal(amount: i64) -> String {
     format!("{sign}{}.{:02}", amount / 100, amount % 100)
 }
 
-/// Locks the price of `order` for its account, plan and currency inside `tx`, unless the
-/// account has a lock for them already (which is never changed). Returns whether it locked.
+/// Locks the price of `order` (a plan or an upgrade) for its account, plan and currency inside
+/// `tx`, unless the account has a lock for them already (which is never changed). Returns
+/// whether it locked.
 pub(crate) async fn lock_in(tx: &mut db::Tx, order: &Order, now: i64) -> Result<bool> {
     // The write transaction serializes writers, so looking first cannot race another lock.
     let held: Option<i64> = sqlx::query_scalar(
@@ -609,7 +619,7 @@ pub(crate) async fn lock_in(tx: &mut db::Tx, order: &Order, now: i64) -> Result<
     .bind(order.user_id)
     .bind(order.product.as_str())
     .bind(order.plan.as_str())
-    .bind(order.amount)
+    .bind(order.unit_price())
     .bind(order.currency.as_str())
     .bind(order.id)
     .bind(now)
@@ -644,16 +654,6 @@ mod tests {
         .unwrap()
     }
 
-    fn lock(plan: &str, amount: i64, currency: &str) -> PriceLock {
-        PriceLock {
-            plan: plan.to_owned(),
-            amount,
-            currency: currency.to_owned(),
-            order_id: 1,
-            locked_at: NOW - 100,
-        }
-    }
-
     #[test]
     fn sales_read_price_lists_in_order_and_an_offer() {
         let products = products(true);
@@ -672,81 +672,6 @@ mod tests {
         assert_eq!(
             sale.offered(products.find("example-app").unwrap(), "CNY", NOW),
             ["quarter", "year"]
-        );
-    }
-
-    #[test]
-    fn quotes_take_the_lowest_of_list_offer_and_lock() {
-        let with_offer = products(true);
-        let with_offer = with_offer
-            .find("example-app")
-            .unwrap()
-            .sale
-            .clone()
-            .unwrap();
-        let quote = |sale: &Sale, locks: &[PriceLock], plan, currency, now| {
-            let quote = quote_with(sale, locks, plan, currency, now).unwrap();
-            (quote.amount, quote.is_offer(), quote.locked)
-        };
-        // The month has no offer; the others take it while it runs, and not before or after.
-        assert_eq!(
-            quote(&with_offer, &[], "month", "CNY", NOW),
-            (2880, false, false)
-        );
-        assert_eq!(
-            quote(&with_offer, &[], "quarter", "CNY", NOW),
-            (5880, true, false)
-        );
-        assert_eq!(
-            quote(&with_offer, &[], "year", "CNY", NOW - 10),
-            (9880, true, false)
-        );
-        assert_eq!(
-            quote(&with_offer, &[], "year", "CNY", NOW - 11),
-            (19_880, false, false)
-        );
-        assert_eq!(
-            quote(&with_offer, &[], "year", "CNY", NOW + 10),
-            (19_880, false, false)
-        );
-        // The offer is of its currency only.
-        assert_eq!(
-            quote(&with_offer, &[], "year", "USD", NOW),
-            (2999, false, false)
-        );
-        // A lock outlives the offer, for its plan and currency only.
-        let locks = [lock("year", 9880, "CNY")];
-        assert_eq!(
-            quote(&with_offer, &locks, "year", "CNY", NOW + 1000),
-            (9880, true, true)
-        );
-        assert_eq!(
-            quote(&with_offer, &locks, "quarter", "CNY", NOW + 1000),
-            (6880, false, false)
-        );
-        assert_eq!(
-            quote(&with_offer, &locks, "year", "USD", NOW + 1000),
-            (2999, false, false)
-        );
-        // A lock above a lower price is not what the account pays.
-        let locks = [lock("year", 15_000, "CNY")];
-        assert_eq!(
-            quote(&with_offer, &locks, "year", "CNY", NOW),
-            (9880, true, false)
-        );
-        // A plan without a price in the currency is not sold in it.
-        assert!(quote_with(&with_offer, &[], "month", "USD", NOW).is_none());
-        assert!(quote_with(&with_offer, &[], "month", "EUR", NOW).is_none());
-        // The product's order of plans.
-        let products = products(false);
-        let product = products.find("example-app").unwrap();
-        let quotes = list_quotes(product, product.sale.as_ref().unwrap(), &[], "CNY", NOW);
-        assert_eq!(
-            quotes
-                .iter()
-                .map(|quote| quote.plan.as_str())
-                .collect::<Vec<_>>(),
-            ["month", "quarter", "year"]
         );
     }
 
@@ -794,6 +719,52 @@ mod tests {
             "[products.example-app.sale]\nchannels = [\"pay\", \"pay\"]\n\
              [products.example-app.sale.prices.CNY]\nyear = \"9\"\n",
             "listed twice",
+        );
+        refused(
+            "[products.example-app.plans.try]\ndays = 7\ntrial = true\n\
+             [products.example-app.sale.prices.CNY]\ntry = \"1\"\n",
+            "try is a free trial, which has no price",
+        );
+        refused(
+            "[products.example-app.sale.prices.CNY]\nyear = \"9\"\n\
+             [products.example-app.sale.seat_prices.CNY]\ngold = \"1\"\n",
+            "gold is not a tier of the product",
+        );
+        refused(
+            "[products.example-app.sale.prices.CNY]\nyear = \"9\"\n\
+             [products.example-app.sale.seat_prices.USD]\ndefault = \"1\"\n",
+            "the sale has no price list in USD",
+        );
+        let coupon = |lines: &str| {
+            format!(
+                "[products.example-app.sale.prices.CNY]\nyear = \"9\"\n\
+                 [products.example-app.coupons.spring]\n{lines}"
+            )
+        };
+        refused(
+            &coupon("percent_off = 10\namount_off = \"1\"\ncurrencies = [\"CNY\"]\n"),
+            "give percent_off or amount_off, one of them",
+        );
+        refused(&coupon("percent_off = 0\n"), "percent_off must be 1 to 100");
+        refused(
+            &coupon("amount_off = \"1\"\n"),
+            "amount_off needs the one currency",
+        );
+        refused(
+            &coupon("percent_off = 10\nplans = [\"week\"]\n"),
+            "week is not a plan of the product",
+        );
+        refused(
+            &coupon("percent_off = 10\nuses = 0\n"),
+            "uses and per_account must be at least 1",
+        );
+        refused(
+            "[products.example-app.coupons.spring]\npercent_off = 10\n",
+            "coupons need a sale",
+        );
+        refused(
+            &coupon("percent_off = 10\n[products.example-app.coupons.SPRING]\npercent_off = 5\n"),
+            "a coupon ID is",
         );
         refused(
             "[products.example-app.sale]\nutc_offset = \"+15:00\"\n\

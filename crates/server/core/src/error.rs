@@ -235,6 +235,11 @@ pub enum Error {
     /// codes do not grant, or a size out of range.
     #[error("invalid batch: {0}")]
     InvalidBatch(&'static str),
+
+    /// Coupons cannot be made as asked: a malformed or taken batch name, a product not on
+    /// sale, or terms out of range.
+    #[error("invalid coupon: {0}")]
+    InvalidCoupon(&'static str),
 }
 
 /// Errors raised while loading or validating the configuration file.

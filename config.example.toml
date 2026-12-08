@@ -240,6 +240,26 @@ allowed_endpoints = []
 # ends = 2027-04-01T00:00:00+08:00
 # [products.example-app.sale.offer.prices.CNY]
 # pro-year = "98.80"              # below the list price; an account that pays it keeps it
+# [products.example-app.sale.seat_prices.CNY]
+# pro = "6.00"                    # an add-on seat per month, prorated to the day
+#
+# [products.example-app.plans.trial]
+# tier = "pro"
+# days = 7
+# trial = true                    # free, once per account and product; has no price
+#
+# [products.example-app.coupons.spring]
+# A coupon typed at checkout as its name. Batches of random ones: `gono-cloud coupons create`.
+# percent_off = 20                # or amount_off = "5.00" with currencies = ["CNY"]
+# plans = ["pro-year"]            # Default: every plan
+# uses = 500                      # orders in all. Default: no limit
+# per_account = 1                 # orders per account. Default: no limit
+# ends = 2027-03-31T23:59:59+08:00
+
+# [billing]
+# How long the orders of deleted accounts, with their refunds and coupon uses, are kept without
+# the account, after their last change: 1 to 30 years. Default: 10
+# retention_years = 10
 
 [s3]
 # The S3-compatible API: S3 clients and applications upload files with an access key, and files

@@ -110,6 +110,27 @@ pub struct Config {
     /// default: nothing can be paid.
     #[serde(default)]
     pub payments: std::collections::BTreeMap<String, crate::payments::PaymentConfig>,
+    /// `[billing]`: how long the records of sales are kept.
+    #[serde(default)]
+    pub billing: BillingConfig,
+}
+
+/// `[billing]`: the books of sales.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BillingConfig {
+    /// How many years the orders, refunds and coupon uses of a deleted account are kept,
+    /// anonymized, after their last change (1 to 30; 10 by default, as accounting records are
+    /// kept in China).
+    pub retention_years: u32,
+}
+
+impl Default for BillingConfig {
+    fn default() -> Self {
+        Self {
+            retention_years: 10,
+        }
+    }
 }
 
 /// `[pages]`: the public pages of the products, `/products/<product>` and
@@ -1552,6 +1573,14 @@ impl Config {
                     Some(_) => {}
                 }
             }
+        }
+
+        // [billing]
+        if !(1..=30).contains(&self.billing.retention_years) {
+            reject(
+                "billing.retention_years",
+                "must be 1 to 30 years".to_owned(),
+            );
         }
 
         // [pages]

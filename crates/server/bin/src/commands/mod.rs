@@ -3,9 +3,11 @@
 pub mod app_password;
 pub mod codes;
 pub mod config_check;
+pub mod coupons;
 pub mod device;
 pub mod init;
 pub mod licence;
+pub mod orders;
 pub(crate) mod output;
 pub mod plugin;
 pub mod relay;
