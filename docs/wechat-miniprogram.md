@@ -906,8 +906,9 @@ prices the account keeps, which are lost; `unredeemed_codes`: codes it bought to
 stay valid; `auto_renewal`: an auto-renewal, which the deletion cancels at its channel too;
 `automatic_bills` (`product`, `channel`): automatic payment of a product's bills, cancelled
 the same way; `records`: its orders, kept without the account for `years`; `credits`: prepaid
-credits (`amount`, `currency`), forfeited; `unbilled_usage`: usage of the month not billed yet
-(`amount`, `currency`), not charged. `blockers` lists the codes of what refuses the deletion
+credits of a product with meters (`product`, `amount`, `currency`), forfeited;
+`unbilled_usage`: usage of a product this month not billed yet (`product`, `amount`,
+`currency`), not charged; each product with meters has its own. `blockers` lists the codes of what refuses the deletion
 until it is dealt with, and `blocking` the same with their details: `unpaid_bill` (`number`,
 `amount`, `currency`), a bill to pay first (below); `pays_for_organization` (`organization`,
 its name), the account pays for an organization, which it hands over or dissolves on the
