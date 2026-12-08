@@ -887,7 +887,7 @@ pub async fn accept(
     let Some(organization) = get_in(&mut tx, invitation.org_id).await? else {
         return Ok(Err(Refusal::UnknownCode));
     };
-    sqlx::query(
+    let taken = sqlx::query(
         "UPDATE organization_invitations SET used_by = ?, used_at = ? WHERE id = ? \
          AND used_at IS NULL",
     )
@@ -895,7 +895,12 @@ pub async fn accept(
     .bind(now)
     .bind(invitation.id)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    // Another account accepted it meanwhile.
+    if taken == 0 {
+        return Ok(Err(Refusal::Used));
+    }
     sqlx::query("INSERT INTO organization_members (org_id, user_id, joined_at) VALUES (?, ?, ?)")
         .bind(organization.id)
         .bind(user_id)
