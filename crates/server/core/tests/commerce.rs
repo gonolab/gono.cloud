@@ -317,11 +317,15 @@ async fn upgrades_pay_with_the_time_left_and_refunds_undo_them() {
     assert_eq!(entitlement.paid_until, at + 3600 + secs);
     assert_eq!(entitlement.next_tier, None);
 
-    // The basic order cannot be refunded in full while the upgrade took its time over.
-    assert_eq!(
-        refund(&pool, basic.id, basic.amount, Effect::Full, at + 7200).await,
-        Err(refunds::Refusal::UpgradeFirst(order.id))
-    );
+    // The basic order cannot be refunded while the upgrade took its time over: not in full,
+    // and not by keeping or shrinking its time either, which would pay its value out again.
+    for effect in [Effect::Full, Effect::Keep, Effect::Shrink] {
+        assert_eq!(
+            refund(&pool, basic.id, basic.amount, effect, at + 7200).await,
+            Err(refunds::Refusal::UpgradeFirst(order.id)),
+            "{effect:?}"
+        );
+    }
     // Refunding the upgrade puts the account back where it was.
     let refunded = refund(&pool, order.id, paid.amount, Effect::Full, at + 7200)
         .await

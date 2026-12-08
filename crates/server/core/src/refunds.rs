@@ -8,8 +8,7 @@
 //!   revoked (the time line is laid out without it), the price it kept for the account goes,
 //!   add-on seats lose the order's (and their end goes back if no seats were bought since),
 //!   unredeemed codes it bought are disabled. Refunding an upgrade gives the time of the lower
-//!   tier it took over back, so the account is where it was before the upgrade. An order whose
-//!   time a later upgrade took over is refunded after that upgrade.
+//!   tier it took over back, so the account is where it was before the upgrade.
 //! - **Keep**: money only; the account keeps what it got.
 //! - **Shrink** (plans and upgrades): the grant keeps the part of its time that what is left
 //!   paid for, in proportion, rounded down to whole seconds.
@@ -19,7 +18,10 @@
 //! spent. A full refund of a bill's payment ([`crate::bills`]) reopens the bill.
 //!
 //! A refund is at most what the order's payment has left after its refunds; refunds stay with
-//! their order, anonymized with it when the account is deleted.
+//! their order, anonymized with it when the account is deleted. An order whose time a later
+//! paid upgrade took over as credit is refunded, with any effect, only after that upgrade
+//! ([`Refusal::UpgradeFirst`]): the upgrade's refund gives the time back, and the credit would
+//! otherwise be paid out twice.
 
 use std::net::IpAddr;
 
@@ -244,8 +246,10 @@ async fn check_in(
     if new.effect == Effect::Shrink && !matches!(order.kind, Kind::Plan | Kind::Upgrade) {
         return Ok(Err(Refusal::CannotShrink));
     }
-    if new.effect == Effect::Full && matches!(order.kind, Kind::Plan | Kind::Upgrade) {
-        // Taking back time that a paid upgrade took over would leave the upgrade without it.
+    if matches!(order.kind, Kind::Plan | Kind::Upgrade) {
+        // A paid upgrade took the order's time over as credit: taking it back would leave the
+        // upgrade without it, and giving money back while keeping or shrinking it would pay
+        // its value out a second time. The upgrade is refunded first.
         let upgrade: Option<i64> = sqlx::query_scalar(
             "SELECT orders.id FROM entitlement_grants JOIN orders ON orders.id = \
              entitlement_grants.cut_by WHERE entitlement_grants.order_id = ? \

@@ -587,10 +587,11 @@ purchase page shows the first currency of the configuration.
   takes back what the order gave:
   its grant (the time line is laid out without it), the price it kept, its add-on seats (their
   end goes back if none were bought since), its unredeemed codes; refunding an upgrade gives
-  the lower tier's time back, and an order whose time a later upgrade replaced is refunded
-  after that upgrade. `keep` gives money back and leaves the time. `shrink` keeps the part of a
-  plan's or an upgrade's time that what is left paid for, in proportion. Refunds add up to at
-  most what was paid; recording one moves no money itself.
+  the lower tier's time back. `keep` gives money back and leaves the time. `shrink` keeps the
+  part of a plan's or an upgrade's time that what is left paid for, in proportion. An order
+  whose time a later upgrade took over as credit is refunded, with any of the three, only
+  after that upgrade is refunded in full (`refund_upgrade_first`). Refunds add up to at most
+  what was paid; recording one moves no money itself.
 - **Keeping a price.** An order paid below the list price locks its price for the account, the
   plan and the currency, for good, after a lapse too: later orders of the plan pay it, whether
   the offer still runs or not. A lock is never changed afterwards, and goes with the account.

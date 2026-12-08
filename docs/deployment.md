@@ -1677,9 +1677,9 @@ sudo systemctl restart gono-cloud
   recorded once the channel confirms it ([Payments](#payments)); "only record" (`--record-only`)
   records money given back some other way and moves none. `full` takes back what the order
   gave (its time, its seats, the price it kept, its unredeemed codes; refunding an upgrade
-  gives the lower tier's time back, and an order whose time a later upgrade took over is
-  refunded after that upgrade), `keep` leaves it, `shrink` shortens a plan or an upgrade in
-  proportion to the money given back. Without an amount, the refund is what the payment has
+  gives the lower tier's time back), `keep` leaves it, `shrink` shortens a plan or an upgrade
+  in proportion to the money given back. An order whose time a later upgrade took over as
+  credit is refunded, whatever the effect, only after that upgrade is refunded in full. Without an amount, the refund is what the payment has
   left:
 
   ```sh
