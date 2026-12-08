@@ -95,7 +95,7 @@ The account as the device's product sees it: what the app shows on its account s
 | Field | Meaning |
 |---|---|
 | `product` | The device's product; everything else is about it |
-| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan that runs now (after a lapse, the last that ran) and `tier` its tier, as the server's configuration names them; `paid_until` is the end of all its time, of any tier (3). `tier_until` is when `tier` ends, and `next_tier` the tier that runs after it, if another does; `trial` is `true` while a free trial runs. `active` is the server's view: `paid_until` plus the grace period has not passed |
+| `entitlement` | The account's entitlement to the product, lapsed or not; `null` if it never had one. `plan` is the plan that runs now (after a lapse, the last that ran) and `tier` its tier, as the server's configuration names them; `paid_until` is the end of all its time, of any tier (3). `tier_until` is when `tier` ends, and `next_tier` the tier that runs after it, if another does; `trial` is `true` while a free trial runs. `active` is the server's view: `paid_until` plus the grace period has not passed, or the account holds a perpetual licence. `perpetual` is `true` while it holds a perpetual licence of the product, and `updates_until` (only then) is the end of the licence's update period, which is `paid_until` (3). `services` lists the services of the server the entitlement grants now (`files`, `webdav`, `s3`, `direct`, `relay`; `docs/deployment.md`, "Service grants"). The three are left out when not set, and by servers before 3.4 |
 | `seats` | `taken`: devices holding a licence that has not expired. `limit`: the entitlement's seats, add-on seats included (the product's without an entitlement). `extra` and `extra_until`: the add-on seats bought and when they end, while there are any |
 | `devices` | The account's registered devices of the product (not signed out, not revoked), this one included. `licensed_until` is set while the device holds a seat |
 | `licence` | This device's latest token while it has not expired, else `null`. An app that lost its stored token gets it back here without taking a seat |
@@ -238,7 +238,7 @@ An entitlement belongs to an account and a product. It has:
 |---|---|
 | `plan` | The plan that runs now |
 | `tier` | That plan's tier: the seats and features the entitlement has |
-| `paid_until` | UNIX seconds: the end of its last time, of any tier |
+| `paid_until` | UNIX seconds: the end of its last time, of any tier; of a perpetual licence, the end of its update period |
 | `seats` | 1 to 50: the tier's when the entitlement is made or its tier changes, else what an admin set; add-on seats come on top (8) |
 | account ID | A random `a_` and 16 characters, made with the entitlement. Tokens carry it as `account`, so that devices can tell that two tokens belong to the same account without learning its name, email address or phone number |
 
@@ -266,6 +266,20 @@ away: devices that hold one keep it while they renew, and new devices get one on
 (`403 not_entitled`) and the devices stop at the `expires_at` of the tokens they hold, which is
 never later than that. A new grant makes the account active again; devices then ask for a token
 and take seats as above.
+
+**Perpetual licences.** A plan of kind `perpetual` (`docs/deployment.md`, "Perpetual licences")
+gives its tier for good with months of updates. The grant that first gives an account a tier's
+perpetual plan makes its licence; later grants of the plan add update time to the time line
+like any grant, and `paid_until` is the end of the update period. The entitlement never lapses
+while it holds the licence: when no time of the licence's tier or a higher one runs, its `plan`
+and `tier` are the licence's, and tokens keep being issued, each for the server's full token
+lifetime. Its tokens carry `perpetual` and `updates_until` (5.1); the product decides which of
+its releases the update period covers. A `full` refund of the order that made the licence takes
+it back (8).
+
+**Services.** A product or tier with `services` grants those services of the server while its
+time runs, beside the switches an admin sets (`docs/deployment.md`, "Service grants"); the
+entitlement's `services` (2.1) lists them.
 
 **Administration.** While the server issues licences, the admin UI's page of an account shows
 each licence-only product with its entitlement, seats and grants, and grants a plan or sets the
@@ -361,13 +375,15 @@ never re-serialize the JSON.
 | `issued_at` | number | When it was issued |
 | `expires_at` | number | The device is licensed until then (exclusive) |
 | `id` | string | The token's own ID, `l_` and 16 characters |
+| `perpetual` | boolean | `true` for a perpetual licence (3), which does not end with `paid_until`; left out otherwise |
+| `updates_until` | number | Of a perpetual licence only: the end of its update period. The product runs with the licence's tier and features a release made before then (`Licence::covers_release`), and asks for a renewal of the updates in a later one |
 
 Times are UNIX seconds. New fields may appear in version 1; verifiers ignore fields they do not
 know.
 
 **The plugin's fields.** A product whose plugin exports `licence-claims` (`docs/plugins.md`)
 gets fields of its own in its tokens, beside the ones above: names of 1 to 32 `a-z`, `0-9` and
-`_`, never one of the server's (the ones above, and `perpetual` and `updates_until`), any JSON
+`_`, never one of the server's (the ones above), any JSON
 value, at most 16 fields and 2048 bytes in all. They are signed with the rest; a verifier reads
 them after the rule below holds (`gono_protocol::account::licence::Licence::claims`).
 
@@ -387,7 +403,9 @@ licenses a device when all of these hold, in this order:
 
 Nothing in the payload may be acted on before step 2 holds. `plan` and `paid_until` are for
 display; `expires_at` alone decides whether the device is licensed, and `tier` and `features`
-what it unlocks then (`Licence::has_feature`).
+what it unlocks then (`Licence::has_feature`). A perpetual licence also needs the running
+release to be one its update period covers: `Licence::covers_release(released_at)` with the
+release date the product builds in.
 
 In Rust, `gono_account::licence::Verifier` implements the rule:
 

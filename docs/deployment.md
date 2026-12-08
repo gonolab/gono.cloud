@@ -318,6 +318,11 @@ admin's own included. A running server applies a change to the next request; ope
 channels and relay connections follow at once after a change in the admin UI, and within 30
 seconds after one made with the command line.
 
+An entitlement can open services too, while its time runs ([Service grants](#service-grants)):
+a service is open when an admin switched it on or an entitlement grants it. The switches stay
+the admin's: `user services` and the admin UI show and change them, and show beside each
+service what grants it.
+
 Run as root (`sudo gono-cloud ...`), the commands refuse to touch an installation that belongs to
 the service user: files they would create, such as the database's write-ahead log or a new
 user's directories, would belong to root and could no longer be written by the server.
@@ -529,8 +534,8 @@ not go unnoticed.
 
 When several instances of the server run against one MySQL database, each periodic job runs
 on one of them at a time: the cleanup pass, renewal reminders, the ends of entitlements, the
-delivery of plugin events and the payment checks each take a lease in the database for their
-interval, and an instance
+delivery of plugin events, the payment checks and the service grants (`service-grants`) each
+take a lease in the database for their interval, and an instance
 that stops loses its leases when they run out (within about ten minutes). The admin UI's
 **Plugins** page shows which instance holds each job; an instance's name is random and new at
 each start.
@@ -1259,12 +1264,16 @@ name = "Example Remote"
 - **Tiers** are what an entitlement unlocks: seats (the product's when unset) and features,
   which licence tokens carry for the product to check. A higher `rank` is an upgrade. A product
   without tiers has one, `default`. `quota` is the storage quota the tier gives while it runs
-  ([Quotas](#quotas)); `services` is read and kept for later releases.
+  ([Quotas](#quotas)); `services` are the services of this server it opens while it runs, and
+  the product's `services` those every tier opens ([Service grants](#service-grants)).
 - **Plans** are what a grant adds: `months` (calendar months) or `days` of a tier. Their IDs
   (`a-z`, `0-9` and `-`, at most 32 characters) are what the admin UI, the CLI, activation codes
   and orders name; their names are made from their length ("Monthly", "7 days") unless `name`
   and `name_zh` say otherwise. A licence-only product without plans can be granted nothing, and
   `config check` warns of it.
+- **Perpetual plans.** `kind = "perpetual"` with `updates_months` (1 to 120) instead of `months`
+  or `days` sells a tier for good, with that many months of updates ([Perpetual
+  licences](#perpetual-licences)). A perpetual plan is no trial, and no trial converts to one.
 - **Free trials.** `trial = true` makes a plan a free trial: each account may start it once
   per product, from the purchase page or the mini program, while the product is on sale; it
   has no price. A trial with `trial_mandate = true` (and `converts_to`, the plan it turns into)
@@ -1281,6 +1290,42 @@ name = "Example Remote"
   restart. `templates/subscription-licence` in the repository is a product to start from: a
   plugin, a configuration and pages.
 - `gono-cloud config check` lists each product with its class, tiers and plans.
+
+### Service grants
+
+A product can sell the services of this server (`files`, `webdav`, `s3`, `direct`, `relay`, as
+in [Managing accounts](#managing-accounts)): its `services`, and those of the tier whose time
+runs, are open for the account while that time runs, beside the admin's switches.
+`templates/service-membership` in the repository is a membership to start from.
+
+```toml
+[products.example-plus]
+name = "Example Plus"
+class = "licence-only"
+services = ["files", "webdav"]      # every tier opens these
+
+[products.example-plus.tiers.plus]
+rank = 2
+services = ["s3", "relay"]          # this tier adds these
+```
+
+- **Every check** reads the same: the web file UI, WebDAV and the Nextcloud apps (their app
+  passwords included), S3 access keys and public buckets, device registration, direct
+  connections, the relay, the account page and the mini program. A grant never turns an
+  admin's switch on, and an admin's switch keeps its service open after a lapse.
+- **On the time line.** A higher tier's time runs first, so an upgrade adds its services at once
+  and they fall back to the lower tier's when it ends. A trial grants what its tier grants.
+- **Lapses** close the services within 30 seconds (one instance at a time runs the job, under
+  the lease `service-grants`; open relay connections follow within another 30). The server
+  also rewrites every grant when it starts, so a tier that gained or lost a service counts from
+  then on. A lapse of the file services starts the account's grace period like a lapse of a
+  storage plan ([Quotas](#quotas)): its files stay until a cleanup after `grace_days`.
+- **Where it shows.** The account page marks each service an entitlement grants with the
+  product and the end of its time ("Through Example Plus until …"), the products tab and the
+  admin UI list the services of each entitlement, `gono-cloud user services NAME` prints what
+  grants each service, the account API's entitlements carry `services`
+  ([account-api.md](account-api.md) 5.1), and the mini program's `GET account` has `granted`
+  ([wechat-miniprogram.md](wechat-miniprogram.md)).
 
 ## Licences
 
@@ -1337,7 +1382,8 @@ sudo systemctl restart gono-cloud
   refuses a batch's unused codes (a leaked file) until `enable`. The admin UI's Codes tab lists the
   batches, disables and enables them, and looks a code up.
 - **Tokens** are valid for `lifetime_days` (30 by default), never past the paid-up date plus
-  `grace_days`; devices ask for the next one after `renew_after_days` (7). A device removed on
+  `grace_days` (but for a perpetual licence, which has no paid-up date to stop at); devices ask
+  for the next one after `renew_after_days` (7). A device removed on
   the account page or in the mini program frees its seat at once, and keeps working until its
   token expires.
 - **Selling.** A `[products.<slug>.sale]` table puts a product on sale: its purchase page
@@ -1383,6 +1429,31 @@ sudo systemctl restart gono-cloud
   `/account/redeem` leads to that form too. A product page part, `_purchase.md` (see
   [Product pages](#product-pages)), adds text of the operator's to the purchase page, such as
   the refund rules.
+- **Perpetual licences.** A perpetual plan sells its tier for good: the first purchase (or code,
+  or admin grant) makes the account's licence of that tier, which never lapses; the update period
+  it includes ends after `updates_months`. Buying the plan again while holding the licence renews
+  the updates, from the end of the update period or from now once it ended, at the plan's price in
+  `renewal_prices` (its list price again without one; no offer or kept price, coupons apply);
+  the purchase page shows it as "Renew updates". Tokens carry `perpetual` and `updates_until`, the
+  end of the update period, and the product decides which of its releases that covers
+  ([account-api.md](account-api.md) 5.1). A licence of a higher tier is bought at its price, not
+  as an upgrade (the quote is refused as `perpetual`); the higher licence counts. A
+  subscription of a higher tier runs above the licence and falls back to it. A `full` refund of
+  the order that made the licence takes it back; refunding a renewal takes back its update time.
+  `templates/perpetual-licence` in the repository is a product to start from.
+
+  ```toml
+  [products.example-app.plans.pro-licence]
+  kind = "perpetual"
+  tier = "pro"
+  updates_months = 12
+
+  [products.example-app.sale.prices.CNY]
+  pro-licence = "398.00"
+
+  [products.example-app.sale.renewal_prices.CNY]
+  pro-licence = "128.00"                     # at most the list price
+  ```
 - **Tiers on the time line.** An account's time is a line of grants: the highest tier runs
   first, and lower ones resume after it. Buying a plan of a higher tier starts it at once and
   moves the rest after it; a lower tier starts when the higher one ends (a downgrade at the end
@@ -1449,7 +1520,8 @@ sudo systemctl restart gono-cloud
 - **Renewal reminders.** Five days before a subscription to a product on sale ends (a free
   trial too, which the mail names as such), its account is told once per end: the products tab and the purchase page say so, and the server
   mails the account's address (in Chinese and English, the end given in the sale's
-  `utc_offset`, with the link to the purchase page). The mail needs `[smtp]` and is sent by the
+  `utc_offset`, with the link to the purchase page). For a perpetual licence the mail says that
+  its updates end soon instead; the licence itself does not end. The mail needs `[smtp]` and is sent by the
   background cleanup, at most 100 messages every ten minutes; a message that cannot be sent is
   tried again ten minutes later. Accounts without an address are told on their pages only.
 

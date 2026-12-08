@@ -277,6 +277,9 @@ The session's account. `Authorization: Bearer <session>`.
       "seats": { "taken": 2, "limit": 5 }
     }
   ],
+  "granted": [
+    { "service": "files", "product": "my-plus", "name": "我的会员", "tier": "member", "ends_at": 1830297600 }
+  ],
   "storage": {
     "used": 5473566720, "files": 5368709120, "uploads": 104857600, "quota": 53687091200,
     "source": { "kind": "tier", "product": "my-drive", "tier": "s50" },
@@ -286,9 +289,10 @@ The session's account. `Authorization: Bearer <session>`.
 ```
 
 - `username` is the login name; `display_name` what clients show. `services` are the
-  account's switches (`files`: the web file UI, `webdav`: WebDAV and the Nextcloud clients,
-  `s3`: the S3 API, `direct`: remote access for devices, `relay`: the relay at the full rate),
-  whether or not this server offers each.
+  services the account may use (`files`: the web file UI, `webdav`: WebDAV and the Nextcloud
+  clients, `s3`: the S3 API, `direct`: remote access for devices, `relay`: the relay at the
+  full rate), whether or not this server offers each: those an admin switched on, and those an
+  entitlement grants now (`granted`).
 - `offered` says, for the same five, whether this server offers the service at all, as the
   account page shows it: `files` while the web file UI is on, `webdav` always, `s3` while the
   S3 API is configured, `direct` and `relay` while remote access is. An account can use a
@@ -315,11 +319,20 @@ The session's account. `Authorization: Bearer <session>`.
   "7 天" (the ID itself once the configuration no longer names the plan); `active` is true
   while `paid_until` and the server's grace period have not passed. `tier_until`, `next_tier`
   and `trial` in `entitlement`, and `extra` and `extra_until` in `seats` (the add-on seats),
-  are as in [account-api.md](account-api.md) 2.1, left out when they do not apply. It lists every product the
+  are as in [account-api.md](account-api.md) 2.1, left out when they do not apply; so are
+  `perpetual` and `updates_until` (a perpetual licence, which stays `active` after its update
+  period: show "永久许可，更新期至 …"; `plan_name` of a perpetual plan without a name of its own
+  is "永久许可") and `services` (what the entitlement grants now). It lists every product the
   configuration declares with `class = "licence-only"`, whether the account has an entitlement
   or not; [Products](#get-gonov1wechatproductsproduct) has the devices. `POST account` answers
   it too; the `account` of the answers that hand over a session (`session`, `bind`, `signup`,
   `account/restore`) leaves it out.
+- `granted` lists the services entitlements grant the account now, one entry per service and
+  product: `service`, the `product` and its `name` in Chinese, the `tier` that runs and
+  `ends_at`, when the stretch of time that grants it ends (UNIX seconds). Show it beside each
+  service, for example "由我的会员提供，至 2028-01-01". A service an admin switched on as well
+  stays open after `ends_at`. Like `products`, the answers that hand over a session leave it
+  out; servers before 3.4 too.
 - `storage` is what the account stores of its storage quota (`docs/deployment.md`, "Quotas"),
   in bytes: `used` is `files` plus `uploads` (its unfinished uploads, counted while it has a
   quota). `quota` is `null` when it is unlimited; `source` says where it comes from: `admin`
@@ -655,6 +668,9 @@ such currency (the sale's first without channels).
   `coupon`; never two at once) and `coupon` is set only when the coupon is used; `subtotal` is
   the price times the quantity, `credit` what an upgrade's lower tier is worth, `amount` what is
   paid; `secs` is the time it adds and `until` the end of the tier it buys if bought now.
+  `perpetual` is `true` for a perpetual plan, a licence for good with months of updates (show
+  "永久使用，含 12 个月更新"), and `renewal` is `true` when the account already holds that
+  licence: buying it renews the updates, at the sale's renewal price (show "续期更新").
 - `upgrades`: a quote (`kind` `upgrade`) of each plan of a higher tier, while the account has
   time of a lower one. `seat`: one add-on seat (`kind` `seats`) until the current tier ends,
   `seat_month` its price per month, while the tier sells seats. `trial`: the free trial on
@@ -672,8 +688,9 @@ such currency (the sale's first without channels).
 quote as above. `kind` is `plan`, `upgrade`, `seats` (`quantity` seats) or `codes`
 (`quantity` codes of `plan` to give, at most 100); `currency` defaults to the sale's first.
 `409` with the reason: `not_sold` (no price for that plan or currency, a trial plan),
-`nothing_to_upgrade` (no time of a lower tier), `no_seats` (no time, or the tier sells no
-seats), `bad_quantity`, or one of the coupon codes above. `400 bad_kind` for another `kind`.
+`nothing_to_upgrade` (no time of a lower tier), `perpetual` (an upgrade to a perpetual plan:
+it is bought as a plan), `no_seats` (no time, or the tier sells no seats), `bad_quantity`, or
+one of the coupon codes above. `400 bad_kind` for another `kind`.
 
 **`POST /gono/v1/wechat/products/<product>/trial`** `{"plan"}`: starts the free trial, once per
 account and product. `200` with the product as `products/<product>` shows it afterwards
@@ -1040,7 +1057,7 @@ are limited like `bind`.
 | `trial_used` | 409 | `products/<product>/trial`: the account had its free trial of the product. |
 | `no_trial` | 404 | `products/<product>/trial`: the plan is not a free trial on offer. |
 | `refused` | 403 | `products/<product>/trial` and `products/<product>/orders`: the product's plugin refused it (`reason`, `message`). |
-| `not_sold`, `nothing_to_upgrade`, `no_seats`, `bad_quantity`, `coupon_*` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)). |
+| `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)). |
 | `bad_kind` | 400 | `products/<product>/quote` and `orders`: `kind` is none of `plan`, `upgrade`, `seats`, `codes`. |
 | `bad_pay` | 400 | `products/<product>/orders`: `pay` is neither `<channel>:<method>` nor `free`. |
 | `no_method`, `not_free` | 409 | `products/<product>/orders`: `pay` is no method of the mini program; `free` for an order that costs money. |

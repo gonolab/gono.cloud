@@ -258,6 +258,31 @@ compatible within a major version: released clients keep working with newer serv
   `docs/plugins.md`, "Store channels".
 - Migration 40: `payment_mandates` and `payment_receipts`; orders note the mandate that pays
   them.
+- **Perpetual licences** (`docs/deployment.md`, "Perpetual licences"): a plan of
+  `kind = "perpetual"` with `updates_months` sells its tier for good with months of updates. The
+  entitlement never lapses; its tokens carry `perpetual` and `updates_until` and expire with the
+  token lifetime only, and the client's verifier has `Licence::covers_release`. Buying the plan
+  again renews the updates at `[products.<slug>.sale.renewal_prices]` (shown as "Renew
+  updates"), auto-renewal too; the update reminder mail says the updates end. A perpetual plan is
+  no upgrade (the quote's refusal `perpetual`); a full refund of the order that made the licence
+  takes it back. The purchase page, the products tab, the admin UI, the CLI, the account API
+  (`perpetual`, `updates_until`) and the mini program (`perpetual` and `renewal` in quotes) show
+  it.
+- **Service grants** (`docs/deployment.md`, "Service grants"): the `services` of a product and
+  of its tiers open those services of the server while the entitlement's time runs, beside the
+  admin's switches. Every check reads one expression (the web file UI, WebDAV and the Nextcloud
+  apps, app passwords, S3 keys and public buckets, device sign-in, direct connections, the
+  relay, the account page and the mini program); a lapse closes them within 30 seconds (the job
+  of the lease `service-grants`), the file services with the grace period of quotas. The
+  account page and the admin UI say which entitlement grants a service and until when,
+  `gono-cloud user services` prints it, the account API's entitlements carry `services` and the
+  mini program's `GET account` has `granted`.
+- **Template T2** (`templates/perpetual-licence`): perpetual licences of two tiers with 12
+  months of updates and renewal prices. **Template T3** (`templates/service-membership`): a
+  membership that opens the file services, and S3 and the relay in its higher tier, with
+  storage quotas.
+- Migration 50: `entitlement_grants.perpetual`, `entitlements.perpetual_tier`,
+  `perpetual_plan` and `services_at`, and the table `service_grants`.
 
 ### Changed
 
@@ -269,6 +294,9 @@ compatible within a major version: released clients keep working with newer serv
 - A full refund of an order whose time a later paid upgrade took over is refused before
   anything is asked of a payment channel, not only when it is recorded.
 - A tier's `quota` is the storage quota of the accounts that run it, no longer only read.
+- The `services` of an account in the account API, the mini program, the CLI's lists and the
+  sign-in checks are the services it may use, its switches or what an entitlement grants; the
+  admin UI and `gono-cloud user services` change the switches alone.
 - The usage of the web file UI and of WebDAV and the Nextcloud apps is read from
   `storage_usage` instead of summing the account's files on every request.
 
