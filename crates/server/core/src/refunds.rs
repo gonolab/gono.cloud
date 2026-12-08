@@ -1,0 +1,505 @@
+//! Refunds (`refunds` table): money given back for a paid order, and what the account keeps.
+//!
+//! An admin records a refund in the admin UI or with the command line; refunding through a
+//! payment channel calls the same function with the channel's transaction id. Each refund says
+//! what happens to what the order gave ([`Effect`]):
+//!
+//! - **Full**: the order is refunded and everything it gave is taken back: its grant is
+//!   revoked (the time line is laid out without it), the price it kept for the account goes,
+//!   add-on seats lose the order's (and their end goes back if no seats were bought since),
+//!   unredeemed codes it bought are disabled. Refunding an upgrade gives the time of the lower
+//!   tier it took over back, so the account is where it was before the upgrade. An order whose
+//!   time a later upgrade took over is refunded after that upgrade.
+//! - **Keep**: money only; the account keeps what it got.
+//! - **Shrink** (plans and upgrades): the grant keeps the part of its time that what is left
+//!   paid for, in proportion, rounded down to whole seconds.
+//!
+//! A refund is at most what the order's payment has left after its refunds; refunds stay with
+//! their order, anonymized with it when the account is deleted.
+
+use std::net::IpAddr;
+
+use sqlx::{AnyConnection, FromRow};
+
+use crate::{
+    audit::{self, Actor, Record},
+    codes,
+    db::{self, Pool, Tx},
+    entitlements::{self, Grant},
+    error::Result,
+    orders::{self, Kind, Order, Status},
+    products::Products,
+};
+
+/// What a refund does to what its order gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Takes everything back.
+    Full,
+    /// Takes nothing back.
+    Keep,
+    /// Shortens the grant in proportion to the money given back.
+    Shrink,
+}
+
+impl Effect {
+    /// Every effect.
+    pub const ALL: [Self; 3] = [Self::Full, Self::Keep, Self::Shrink];
+
+    /// The stored form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Keep => "keep",
+            Self::Shrink => "shrink",
+        }
+    }
+
+    /// The effect of a stored form.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|effect| effect.as_str() == text)
+    }
+}
+
+/// A refund, as kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refund {
+    /// Row id.
+    pub id: i64,
+    /// The order.
+    pub order_id: i64,
+    /// The account; negative once it was deleted.
+    pub user_id: i64,
+    /// The money given back, in the order's currency.
+    pub amount: i64,
+    /// The order's currency.
+    pub currency: String,
+    /// What it did.
+    pub effect: Effect,
+    /// The seconds of the account's time it took back.
+    pub secs: i64,
+    /// Why, for the books.
+    pub reason: String,
+    /// Who recorded it ([`Actor::as_str`]).
+    pub actor: String,
+    /// The channel's id of the refund, if a channel made it.
+    pub channel_ref: Option<String>,
+    /// When.
+    pub created_at: i64,
+}
+
+#[derive(FromRow)]
+struct RefundRow {
+    id: i64,
+    order_id: i64,
+    user_id: i64,
+    amount: i64,
+    currency: db::Text,
+    effect: db::Text,
+    secs: i64,
+    reason: db::Text,
+    actor: db::Text,
+    channel_ref: Option<db::Text>,
+    created_at: i64,
+}
+
+impl From<RefundRow> for Refund {
+    fn from(row: RefundRow) -> Self {
+        Self {
+            id: row.id,
+            order_id: row.order_id,
+            user_id: row.user_id,
+            amount: row.amount,
+            currency: row.currency.0,
+            effect: Effect::parse(&row.effect).unwrap_or(Effect::Keep),
+            secs: row.secs,
+            reason: row.reason.0,
+            actor: row.actor.0,
+            channel_ref: row.channel_ref.map(|text| text.0),
+            created_at: row.created_at,
+        }
+    }
+}
+
+const COLUMNS: &str =
+    "id, order_id, user_id, amount, currency, effect, secs, reason, actor, channel_ref, created_at";
+
+/// A refund to record.
+#[derive(Debug, Clone, Copy)]
+pub struct NewRefund<'a> {
+    /// The order, paid.
+    pub order_id: i64,
+    /// The money given back: 0 up to what the payment has left; more than 0 unless `Full`.
+    pub amount: i64,
+    /// What it does.
+    pub effect: Effect,
+    /// Why, at most 255 bytes.
+    pub reason: &'a str,
+    /// Who records it.
+    pub actor: Actor,
+    /// The channel's id of the refund, 1 to 128 bytes, if a channel made it.
+    pub channel_ref: Option<&'a str>,
+    /// Where the request came from, for the audit record.
+    pub client_ip: Option<IpAddr>,
+}
+
+/// Why a refund cannot be recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// No such order.
+    NotFound,
+    /// The order is not paid (pending, closed or refunded in full).
+    NotPaid,
+    /// The amount is out of range: more than the payment has left, or 0 for a refund that
+    /// is not full.
+    Amount,
+    /// Add-on seats and codes cannot shrink: refund them in full or keep them.
+    CannotShrink,
+    /// A later upgrade took over this order's time: refund that order first.
+    UpgradeFirst(i64),
+    /// The reason or the channel's id is too long.
+    TooLong,
+}
+
+impl Refusal {
+    /// The code APIs answer with.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "order_not_found",
+            Self::NotPaid => "order_not_paid",
+            Self::Amount => "bad_amount",
+            Self::CannotShrink => "cannot_shrink",
+            Self::UpgradeFirst(_) => "refund_upgrade_first",
+            Self::TooLong => "too_long",
+        }
+    }
+}
+
+/// What the refunds of order `order_id` gave back.
+pub(crate) async fn refunded_in(conn: &mut AnyConnection, order_id: i64) -> Result<i64> {
+    let amounts: Vec<i64> = sqlx::query_scalar("SELECT amount FROM refunds WHERE order_id = ?")
+        .bind(order_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(amounts.into_iter().sum())
+}
+
+/// Records the refund `new` of a paid order of `products` and does what its effect says (see
+/// the module's documentation), in one write transaction; writes `order.refunded`.
+pub async fn refund(
+    pool: &Pool,
+    products: &Products,
+    new: &NewRefund<'_>,
+    now: i64,
+) -> Result<std::result::Result<Refund, Refusal>> {
+    if new.reason.len() > 255
+        || new
+            .channel_ref
+            .is_some_and(|text| text.is_empty() || text.len() > 128)
+    {
+        return Ok(Err(Refusal::TooLong));
+    }
+    let mut tx = db::begin_immediate(pool).await?;
+    let Some(order) = orders::get_in(&mut tx, new.order_id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if order.status != Status::Paid {
+        return Ok(Err(Refusal::NotPaid));
+    }
+    let refunded = refunded_in(&mut tx, order.id).await?;
+    let left = order.amount - refunded;
+    let least = if new.effect == Effect::Full { 0 } else { 1 };
+    if new.amount < least || new.amount > left {
+        return Ok(Err(Refusal::Amount));
+    }
+    if new.effect == Effect::Shrink && !matches!(order.kind, Kind::Plan | Kind::Upgrade) {
+        return Ok(Err(Refusal::CannotShrink));
+    }
+    let id = db::next_id(&mut tx, "refunds").await?;
+    let account: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
+        .bind(order.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let secs = match new.effect {
+        Effect::Keep => 0,
+        Effect::Full => match take_back_in(&mut tx, products, &order, id, now).await? {
+            Ok(secs) => secs,
+            Err(refusal) => return Ok(Err(refusal)),
+        },
+        Effect::Shrink => shrink_in(&mut tx, products, &order, refunded + new.amount, now).await?,
+    };
+    if new.effect == Effect::Full {
+        sqlx::query("UPDATE orders SET status = 'refunded', updated_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(order.id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(order.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let refund = Refund {
+        id,
+        order_id: order.id,
+        user_id: order.user_id,
+        amount: new.amount,
+        currency: order.currency.clone(),
+        effect: new.effect,
+        secs,
+        reason: new.reason.to_owned(),
+        actor: new.actor.as_str().to_owned(),
+        channel_ref: new.channel_ref.map(str::to_owned),
+        created_at: now,
+    };
+    sqlx::query(
+        "INSERT INTO refunds (id, order_id, user_id, amount, currency, effect, secs, reason, \
+         actor, channel_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(refund.id)
+    .bind(refund.order_id)
+    .bind(refund.user_id)
+    .bind(refund.amount)
+    .bind(&refund.currency)
+    .bind(refund.effect.as_str())
+    .bind(refund.secs)
+    .bind(&refund.reason)
+    .bind(&refund.actor)
+    .bind(refund.channel_ref.as_deref())
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    if account.is_some() {
+        audit::record_in(
+            &mut tx,
+            &Record::new(order.user_id, "order.refunded", new.actor)
+                .client_ip(new.client_ip)
+                .details(serde_json::json!({
+                    "order": order.id,
+                    "product": order.product,
+                    "kind": order.kind.as_str(),
+                    "amount": refund.amount,
+                    "currency": refund.currency,
+                    "effect": refund.effect.as_str(),
+                    "secs": refund.secs,
+                })),
+            now,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Ok(refund))
+}
+
+/// The grants of order `order_id`.
+async fn grants_of_in(tx: &mut Tx, order_id: i64) -> Result<Vec<(Grant, i64)>> {
+    #[derive(FromRow)]
+    struct Row {
+        user_id: i64,
+        #[sqlx(flatten)]
+        grant: Grant,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT user_id, id, plan, tier, tier_rank, starts_at, ends_at, secs, shrunk_secs, \
+         cut_secs, cut_by, revoked_at, revoked_by, order_id, source, source_ref, actor, \
+         granted_at FROM entitlement_grants WHERE order_id = ? ORDER BY id",
+    )
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.grant, row.user_id))
+        .collect())
+}
+
+/// Takes back what `order` gave, for the full refund `refund_id`; the seconds taken back.
+async fn take_back_in(
+    tx: &mut Tx,
+    products: &Products,
+    order: &Order,
+    refund_id: i64,
+    now: i64,
+) -> Result<std::result::Result<i64, Refusal>> {
+    let product = products.find(&order.product);
+    match order.kind {
+        Kind::Plan | Kind::Upgrade => {
+            let grants = grants_of_in(tx, order.id).await?;
+            for (grant, _) in &grants {
+                if let Some(upgrade) = grant.cut_by {
+                    let status: Option<String> =
+                        sqlx::query_scalar("SELECT status FROM orders WHERE id = ?")
+                            .bind(upgrade)
+                            .fetch_optional(&mut **tx)
+                            .await?;
+                    if status.as_deref() == Some(Status::Paid.as_str()) {
+                        return Ok(Err(Refusal::UpgradeFirst(upgrade)));
+                    }
+                }
+            }
+            let secs = grants.iter().map(|(grant, _)| grant.effective_secs()).sum();
+            sqlx::query(
+                "UPDATE entitlement_grants SET revoked_at = ?, revoked_by = ? \
+                 WHERE order_id = ? AND revoked_at IS NULL",
+            )
+            .bind(now)
+            .bind(refund_id)
+            .bind(order.id)
+            .execute(&mut **tx)
+            .await?;
+            // An upgrade gives back the time it took over.
+            sqlx::query(
+                "UPDATE entitlement_grants SET cut_secs = NULL, cut_by = NULL WHERE cut_by = ?",
+            )
+            .bind(order.id)
+            .execute(&mut **tx)
+            .await?;
+            sqlx::query("DELETE FROM price_locks WHERE order_id = ?")
+                .bind(order.id)
+                .execute(&mut **tx)
+                .await?;
+            if let Some((_, user_id)) = grants.first() {
+                entitlements::relayout_in(tx, product, *user_id, &order.product, now).await?;
+            }
+            Ok(Ok(secs))
+        }
+        Kind::Seats => {
+            restore_seats_in(tx, order, now).await?;
+            Ok(Ok(0))
+        }
+        Kind::Codes => {
+            codes::disable_gift_in(tx, order.id, now).await?;
+            Ok(Ok(0))
+        }
+    }
+}
+
+/// Gives back the add-on seats of `order`: the entitlement loses as many extra seats as the
+/// order added, and if no paid order added seats since, their end goes back to what it was
+/// before the order.
+async fn restore_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
+    let latest: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(id) FROM orders WHERE user_id = ? AND product = ? AND kind = 'seats' \
+         AND status = 'paid'",
+    )
+    .bind(order.user_id)
+    .bind(&order.product)
+    .fetch_one(&mut **tx)
+    .await?;
+    let until_before = order
+        .replaces
+        .as_deref()
+        .and_then(|text| text.split_once('@'))
+        .and_then(|(_, until)| until.parse::<i64>().ok());
+    sqlx::query(
+        "UPDATE entitlements SET extra_seats = CASE WHEN extra_seats > ? \
+         THEN extra_seats - ? ELSE 0 END, updated_at = ? WHERE user_id = ? AND product = ?",
+    )
+    .bind(order.quantity)
+    .bind(order.quantity)
+    .bind(now)
+    .bind(order.user_id)
+    .bind(&order.product)
+    .execute(&mut **tx)
+    .await?;
+    if let Some(until) = until_before.filter(|_| latest == Some(order.id)) {
+        sqlx::query(
+            "UPDATE entitlements SET extra_seats_until = ? WHERE user_id = ? AND product = ?",
+        )
+        .bind((until > 0).then_some(until))
+        .bind(order.user_id)
+        .bind(&order.product)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The seconds a grant of `secs` keeps when `refunded` of `value` (what was paid for it with
+/// its credit) is given back: in proportion, rounded down.
+pub fn kept_secs(secs: i64, value: i64, refunded: i64) -> i64 {
+    if value <= 0 {
+        return secs;
+    }
+    let kept = i128::from(secs) * i128::from((value - refunded).max(0)) / i128::from(value);
+    i64::try_from(kept).unwrap_or(0)
+}
+
+/// Shrinks the grant of `order` to what is left paid after `refunded` in all; the seconds
+/// taken back.
+async fn shrink_in(
+    tx: &mut Tx,
+    products: &Products,
+    order: &Order,
+    refunded: i64,
+    now: i64,
+) -> Result<i64> {
+    let grants = grants_of_in(tx, order.id).await?;
+    let value = order.amount + order.credit;
+    let mut taken = 0;
+    for (grant, _) in &grants {
+        let shrunk = (grant.secs - kept_secs(grant.secs, value, refunded)).max(grant.shrunk_secs);
+        let before = grant.effective_secs();
+        let after = Grant {
+            shrunk_secs: shrunk,
+            ..grant.clone()
+        }
+        .effective_secs();
+        taken += before - after;
+        sqlx::query("UPDATE entitlement_grants SET shrunk_secs = ? WHERE id = ?")
+            .bind(shrunk)
+            .bind(grant.id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if let Some((_, user_id)) = grants.first() {
+        entitlements::relayout_in(
+            tx,
+            products.find(&order.product),
+            *user_id,
+            &order.product,
+            now,
+        )
+        .await?;
+    }
+    Ok(taken)
+}
+
+/// The refunds of order `order_id`, oldest first.
+pub async fn of_order(pool: &Pool, order_id: i64) -> Result<Vec<Refund>> {
+    let rows: Vec<RefundRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM refunds WHERE order_id = ? ORDER BY id"
+    )))
+    .bind(order_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(Refund::from).collect())
+}
+
+/// The refunds of account `user_id`, newest first.
+pub async fn of_user(pool: &Pool, user_id: i64) -> Result<Vec<Refund>> {
+    let rows: Vec<RefundRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM refunds WHERE user_id = ? ORDER BY id DESC"
+    )))
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(Refund::from).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinking_keeps_the_time_left_paid() {
+        assert_eq!(kept_secs(1000, 3000, 1500), 500);
+        // Rounded down to whole seconds.
+        assert_eq!(kept_secs(1000, 3000, 1000), 666);
+        assert_eq!(kept_secs(1000, 3000, 3000), 0);
+        // Free time keeps all.
+        assert_eq!(kept_secs(1000, 0, 0), 1000);
+    }
+}

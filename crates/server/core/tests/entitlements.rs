@@ -127,14 +127,7 @@ async fn register(pool: &Pool, user_id: i64, seed: u8, product: &str) -> Device 
 
 fn grant_of(product: &str, plan: &str) -> NewGrant<'static> {
     let (product, plan) = REGISTRY.plan(product, plan).unwrap();
-    NewGrant {
-        product,
-        plan,
-        source: Source::Admin,
-        source_ref: "",
-        actor: Actor::Cli,
-        client_ip: None,
-    }
+    NewGrant::of(product, plan, Source::Admin, Actor::Cli)
 }
 
 fn settings() -> LicenceSettings {
@@ -195,7 +188,7 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
     assert_eq!(
-        entitlements::get(&pool, alice, "example-app")
+        entitlements::get(&pool, &REGISTRY, alice, "example-app", NOW)
             .await
             .unwrap(),
         None
@@ -221,7 +214,21 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
             .unwrap();
     assert_eq!(grant.starts_at, first.paid_until);
     assert_eq!(second.paid_until, add_months(first.paid_until, 12));
-    assert_eq!(second.plan, "year");
+    // The month runs now, the year after it.
+    assert_eq!(second.plan, "month");
+    let periods = entitlements::periods(&pool, alice, "example-app")
+        .await
+        .unwrap();
+    assert_eq!(
+        periods
+            .iter()
+            .map(|period| (period.plan.as_str(), period.starts_at, period.ends_at))
+            .collect::<Vec<_>>(),
+        [
+            ("month", NOW, first.paid_until),
+            ("year", first.paid_until, second.paid_until)
+        ]
+    );
     assert_eq!(
         second.account_ref, first.account_ref,
         "one ID per account and product"
@@ -262,7 +269,7 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
         .unwrap();
     assert_ne!(desk.account_ref, first.account_ref);
     assert_eq!(
-        entitlements::list(&pool, alice)
+        entitlements::list(&pool, &REGISTRY, alice, NOW)
             .await
             .unwrap()
             .iter()
@@ -282,23 +289,41 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
     ));
 
     // Seats.
-    let changed = entitlements::set_seats(&pool, alice, "example-app", 3, Actor::Admin, NOW)
-        .await
-        .unwrap()
-        .unwrap();
+    let changed =
+        entitlements::set_seats(&pool, &REGISTRY, alice, "example-app", 3, Actor::Admin, NOW)
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(changed.seats, 3);
     assert!(matches!(
-        entitlements::set_seats(&pool, alice, "example-app", 0, Actor::Admin, NOW).await,
+        entitlements::set_seats(&pool, &REGISTRY, alice, "example-app", 0, Actor::Admin, NOW).await,
         Err(Error::InvalidEntitlement(_))
     ));
     assert!(matches!(
-        entitlements::set_seats(&pool, alice, "example-app", 51, Actor::Admin, NOW).await,
+        entitlements::set_seats(
+            &pool,
+            &REGISTRY,
+            alice,
+            "example-app",
+            51,
+            Actor::Admin,
+            NOW
+        )
+        .await,
         Err(Error::InvalidEntitlement(_))
     ));
     assert_eq!(
-        entitlements::set_seats(&pool, bob, "example-remote", 3, Actor::Admin, NOW)
-            .await
-            .unwrap(),
+        entitlements::set_seats(
+            &pool,
+            &REGISTRY,
+            bob,
+            "example-remote",
+            3,
+            Actor::Admin,
+            NOW
+        )
+        .await
+        .unwrap(),
         None
     );
     assert_eq!(
@@ -310,7 +335,12 @@ async fn grants_add_calendar_months_from_the_paid_up_date() {
     users::delete(&pool, &Username::new("alice").unwrap(), Actor::Cli, None)
         .await
         .unwrap();
-    assert!(entitlements::list(&pool, alice).await.unwrap().is_empty());
+    assert!(
+        entitlements::list(&pool, &REGISTRY, alice, NOW)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entitlement_grants WHERE user_id = ?")
         .bind(alice)
         .fetch_one(&pool)
@@ -484,7 +514,7 @@ async fn tokens_never_outlive_the_paid_up_date_and_lapsed_accounts_get_none() {
     let other = register(&pool, alice, 2, "example-app").await;
     issued(issue(&pool, &mac, now).await);
     issued(issue(&pool, &other, now).await);
-    entitlements::set_seats(&pool, alice, "example-app", 1, Actor::Admin, now)
+    entitlements::set_seats(&pool, &REGISTRY, alice, "example-app", 1, Actor::Admin, now)
         .await
         .unwrap();
     issued(issue(&pool, &other, now + 60).await);
@@ -550,9 +580,17 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
     assert!(token.features.is_empty());
 
     // Seats an admin set stay while the tier does.
-    entitlements::set_seats(&pool, alice, "example-tiered", 3, Actor::Admin, NOW)
-        .await
-        .unwrap();
+    entitlements::set_seats(
+        &pool,
+        &REGISTRY,
+        alice,
+        "example-tiered",
+        3,
+        Actor::Admin,
+        NOW,
+    )
+    .await
+    .unwrap();
     let (again, _) = entitlements::grant(
         &pool,
         alice,
@@ -563,7 +601,8 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
     .unwrap();
     assert_eq!(again.seats, 3);
 
-    // A week of pro: seven days after the paid-up date, the tier's seats and features.
+    // A week of pro runs at once, with the tier's seats and features; basic waits and runs
+    // again after it, so the paid-up date moves by the week.
     let (pro, grant) = entitlements::grant(
         &pool,
         alice,
@@ -573,11 +612,15 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
     .await
     .unwrap();
     assert_eq!((pro.tier.as_str(), pro.seats), ("pro", 4));
-    assert_eq!(grant.starts_at, again.paid_until);
+    assert_eq!(grant.starts_at, NOW + 2 * DAY);
+    assert_eq!(pro.tier_until, NOW + 9 * DAY);
+    assert_eq!(pro.next_tier.as_deref(), Some("basic"));
     assert_eq!(pro.paid_until, again.paid_until + 7 * DAY);
     let Issued::Licence { licence, .. } = issue(&pool, &mac, NOW + 8 * DAY).await else {
         panic!("no licence");
     };
+    // A token ends when its tier does.
+    assert_eq!(licence.expires_at, NOW + 9 * DAY);
     let token = split(&licence.token).unwrap().licence;
     assert_eq!(
         (token.plan.as_str(), token.tier.as_str()),
@@ -595,19 +638,22 @@ async fn tiers_set_seats_and_features_and_day_plans_add_days() {
     let details: serde_json::Value = serde_json::from_str(&issued[0].details).unwrap();
     assert_eq!(details["tier"].as_str(), Some("basic"));
 
-    // Back to basic: its seats again.
-    let (basic, _) = entitlements::grant(
-        &pool,
-        alice,
-        &grant_of("example-tiered", "basic-month"),
-        NOW + 3 * DAY,
-    )
-    .await
-    .unwrap();
-    assert_eq!((basic.tier.as_str(), basic.seats), ("basic", 2));
-    let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-tiered", NOW)
+    // Back to basic after the week: its seats again.
+    let basic = entitlements::get(&pool, &REGISTRY, alice, "example-tiered", NOW + 10 * DAY)
         .await
+        .unwrap()
         .unwrap();
+    assert_eq!((basic.tier.as_str(), basic.seats), ("basic", 2));
+    assert_eq!(basic.next_tier, None);
+    let Issued::Licence { licence, .. } = issue(&pool, &mac, NOW + 10 * DAY).await else {
+        panic!("no licence");
+    };
+    let token = split(&licence.token).unwrap().licence;
+    assert_eq!(token.tier, "basic");
+    let view =
+        entitlements::product_view(&pool, &REGISTRY, alice, "example-tiered", NOW + 10 * DAY)
+            .await
+            .unwrap();
     assert_eq!(view.seats_limit, 2);
     // Without an entitlement, a product shows the seats of its default.
     let view = entitlements::product_view(&pool, &REGISTRY, alice, "example-app", NOW)

@@ -61,6 +61,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         9,
         "bf8a2fe9d1fb5ab938db9ab21b5a11668bf7ec0e4dbf141bb26259a322c2586296808bc24eeb4ff63dfcc9d1ef9e47d1",
     ),
+    (
+        20,
+        "31fa9decbd87b29ba23b5e749d6db35bc169e44264ff7fdcf9f84c5e75e922c73f651037d6477bcd8e67facc9032a18f",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -102,6 +106,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         9,
         "db024dc27b342d5e718cd6b40d1b94b418130a73e0ede4663f3e70accd8b58e50d29ceffc7a3144cb6bac9110118d005",
     ),
+    (
+        20,
+        "1faf912f4a97028d6cced5ced328f0b5db1dffcbdf2b1ced2155e0f2cde0de7ab982ff3aeef944785b1509d516fae526",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -112,6 +120,8 @@ const TABLES: &[&str] = &[
     "change_log",
     "code_batches",
     "codes",
+    "coupon_uses",
+    "coupons",
     "dead_props",
     "device_approvals",
     "device_events",
@@ -119,6 +129,7 @@ const TABLES: &[&str] = &[
     "direct_downloads",
     "email_codes",
     "entitlement_grants",
+    "entitlement_periods",
     "entitlements",
     "external_identities",
     "files",
@@ -135,6 +146,7 @@ const TABLES: &[&str] = &[
     "pending_identities",
     "price_locks",
     "recovery_codes",
+    "refunds",
     "retired_usernames",
     "revocations_applied",
     "revoked_keys",
@@ -144,6 +156,7 @@ const TABLES: &[&str] = &[
     "s3_uploads",
     "settings",
     "sign_in_codes",
+    "trials_used",
     "two_factor",
     "upload_sessions",
     "users",
@@ -961,8 +974,14 @@ fn released_migrations_are_unchanged() {
 #[test]
 fn migration_versions_are_contiguous_and_alike() {
     let sqlite: Vec<i64> = SQLITE_MIGRATOR.iter().map(|m| m.version).collect();
-    let expected: Vec<i64> = (1..=i64::try_from(sqlite.len()).unwrap()).collect();
-    assert_eq!(sqlite, expected);
+    // The released migrations are contiguous; later ones take the ranges of the work streams
+    // that add them (0010 to 0014, 0015 to 0019, 0020 to 0024, ...), with gaps between.
+    let released: Vec<i64> = (1..=9).collect();
+    assert_eq!(sqlite[..released.len()], released[..]);
+    assert!(
+        sqlite.windows(2).all(|pair| pair[0] < pair[1]),
+        "{sqlite:?}"
+    );
     // Every migration exists for both backends, with the same name.
     let describe = |migrator: &sqlx::migrate::Migrator| -> Vec<(i64, String)> {
         migrator

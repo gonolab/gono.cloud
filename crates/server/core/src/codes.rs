@@ -220,6 +220,33 @@ pub async fn create(
     new: &NewBatch<'_>,
     now: i64,
 ) -> Result<(Batch, Vec<Code>)> {
+    let mut tx = db::begin_immediate(pool).await?;
+    let codes = create_in(&mut tx, products, new, None, now).await?;
+    tx.commit().await?;
+    let batch = find(pool, new.name)
+        .await?
+        .ok_or(Error::InvalidBatch("the new batch cannot be read back"))?;
+    Ok((batch, codes))
+}
+
+/// Codes bought to give away: the order that bought them and its buyer, who may see them on
+/// the order's page, so they are kept as they are too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gift {
+    /// The order.
+    pub order_id: i64,
+    /// The buyer.
+    pub owner_id: i64,
+}
+
+/// Makes the batch `new` inside `tx` (see [`create`]); a batch of `gift` keeps its codes.
+pub(crate) async fn create_in(
+    tx: &mut db::Tx,
+    products: &Products,
+    new: &NewBatch<'_>,
+    gift: Option<Gift>,
+    now: i64,
+) -> Result<Vec<Code>> {
     if !is_batch_name(new.name) {
         return Err(Error::InvalidBatch(
             "the name must be 1 to 64 of a-z, 0-9, '.', '_' and '-', starting with a letter or \
@@ -248,18 +275,17 @@ pub async fn create(
         }
     }
 
-    let mut tx = db::begin_immediate(pool).await?;
     let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM code_batches WHERE name = ?")
         .bind(new.name)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
     if exists.is_some() {
         return Err(Error::InvalidBatch("a batch of this name exists"));
     }
-    let id = db::next_id(&mut tx, "code_batches").await?;
+    let id = db::next_id(tx, "code_batches").await?;
     sqlx::query(
-        "INSERT INTO code_batches (id, name, product, plan, size, created_by, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO code_batches (id, name, product, plan, size, created_by, created_at, \
+         order_id, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(new.name)
@@ -268,22 +294,89 @@ pub async fn create(
     .bind(i64::from(new.size))
     .bind(new.actor.as_str())
     .bind(now)
-    .execute(&mut *tx)
+    .bind(gift.map(|gift| gift.order_id))
+    .bind(gift.map(|gift| gift.owner_id))
+    .execute(&mut **tx)
     .await?;
     for chunk in codes.chunks(INSERT_CHUNK) {
-        let values = vec!["(?, ?)"; chunk.len()].join(", ");
-        let sql = format!("INSERT INTO codes (digest, batch_id) VALUES {values}");
+        let values = vec!["(?, ?, ?)"; chunk.len()].join(", ");
+        let sql = format!("INSERT INTO codes (digest, batch_id, code) VALUES {values}");
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for code in chunk {
-            query = query.bind(code.digest().to_vec()).bind(id);
+            query = query
+                .bind(code.digest().to_vec())
+                .bind(id)
+                .bind(gift.map(|_| code.as_str().to_owned()));
         }
-        query.execute(&mut *tx).await?;
+        query.execute(&mut **tx).await?;
     }
-    tx.commit().await?;
-    let batch = find(pool, new.name)
-        .await?
-        .ok_or(Error::InvalidBatch("the new batch cannot be read back"))?;
-    Ok((batch, codes))
+    Ok(codes)
+}
+
+/// A code bought to give away, as its order's page shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GiftCode {
+    /// The code, grouped for people ([`Code::grouped`]).
+    pub code: String,
+    /// When it was redeemed, if it was.
+    pub redeemed_at: Option<i64>,
+}
+
+impl fmt::Debug for GiftCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GiftCode")
+            .field("redeemed_at", &self.redeemed_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The codes order `order_id` bought, in a stable order, and whether their batch is
+/// disabled (by a refund).
+pub async fn of_order(pool: &Pool, order_id: i64) -> Result<(Vec<GiftCode>, bool)> {
+    let rows: Vec<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT c.code, c.redeemed_at, b.disabled_at FROM codes c \
+         JOIN code_batches b ON b.id = c.batch_id WHERE b.order_id = ? ORDER BY c.digest",
+    )
+    .bind(order_id)
+    .fetch_all(pool)
+    .await?;
+    let disabled = rows.iter().any(|(_, _, disabled)| disabled.is_some());
+    let codes = rows
+        .into_iter()
+        .filter_map(|(code, redeemed_at, _)| {
+            let code = Code::parse(&code?)?;
+            Some(GiftCode {
+                code: code.grouped(),
+                redeemed_at,
+            })
+        })
+        .collect();
+    Ok((codes, disabled))
+}
+
+/// How many codes bought by `owner_id` are not redeemed, by product (for the deletion page).
+pub async fn unredeemed_gifts(pool: &Pool, owner_id: i64) -> Result<Vec<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT b.product, COUNT(*) FROM codes c JOIN code_batches b ON b.id = c.batch_id \
+         WHERE b.owner_id = ? AND b.disabled_at IS NULL AND c.redeemed_at IS NULL \
+         GROUP BY b.product ORDER BY b.product",
+    )
+    .bind(owner_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Disables the codes order `order_id` bought inside `tx` (a refund): those not redeemed are
+/// refused from now on.
+pub(crate) async fn disable_gift_in(tx: &mut db::Tx, order_id: i64, now: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE code_batches SET disabled_at = ? WHERE order_id = ? AND disabled_at IS NULL",
+    )
+    .bind(now)
+    .bind(order_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Every batch, latest first.
@@ -440,12 +533,9 @@ pub async fn redeem(
         &mut tx,
         user_id,
         &NewGrant {
-            product,
-            plan,
-            source: Source::Code,
             source_ref: &batch.name,
-            actor,
             client_ip,
+            ..NewGrant::of(product, plan, Source::Code, actor)
         },
         now,
     )

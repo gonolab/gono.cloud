@@ -28,6 +28,7 @@ use std::{collections::BTreeMap, fmt, path::PathBuf};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
+    coupons::CouponConfig,
     entitlements::{self, DEFAULT_SEATS, MAX_SEATS},
     sales::Sale,
     services::Service,
@@ -276,6 +277,9 @@ pub struct Product {
     /// Its sale, if the account pages sell it.
     #[serde(default)]
     pub sale: Option<Sale>,
+    /// `[products.<slug>.coupons.<id>]`: coupons buyers type at checkout, by ID.
+    #[serde(default, deserialize_with = "keyed")]
+    pub coupons: Vec<CouponConfig>,
 }
 
 fn default_seats() -> i64 {
@@ -361,7 +365,7 @@ where
 }
 
 /// A table whose key is its ID.
-trait Keyed {
+pub(crate) trait Keyed {
     fn set_id(&mut self, id: String);
 }
 
@@ -500,7 +504,8 @@ impl Products {
 
     /// Settings that are valid but probably not what the operator wants.
     pub fn warnings(&self) -> Vec<String> {
-        self.licence_only()
+        let mut warnings: Vec<String> = self
+            .licence_only()
             .filter(|product| product.plans.is_empty())
             .map(|product| {
                 format!(
@@ -508,7 +513,20 @@ impl Products {
                     product.slug
                 )
             })
-            .collect()
+            .collect();
+        for product in &self.0 {
+            for plan in product.plans.iter().filter(|plan| plan.trial_mandate) {
+                warnings.push(format!(
+                    "[products.{}.plans.{}]: a trial that needs a signed auto-renewal is not \
+                     offered until automatic renewal exists",
+                    product.slug, plan.id
+                ));
+            }
+            if let Some(sale) = &product.sale {
+                warnings.extend(crate::sales::warnings(product, sale));
+            }
+        }
+        warnings
     }
 }
 
@@ -693,7 +711,10 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
 
     if let Some(sale) = &product.sale {
         crate::sales::validate_sale(product, sale, licences, fail);
+    } else if !product.coupons.is_empty() {
+        fail(format!("{table}: coupons need a sale"));
     }
+    crate::coupons::validate(product, fail);
 }
 
 /// A size written `"200 GB"`, in bytes: a whole number and a unit, `B`, `kB`, `MB`, `GB`, `TB`
