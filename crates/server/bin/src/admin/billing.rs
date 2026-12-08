@@ -158,11 +158,7 @@ async fn panel(
     let account = credits::get(&state.db, user, slug).await?;
     let month = metering::month_of(now, metering::offset_of(product));
     let totals = metering::totals(&state.db, user, slug, month.0, month.1).await?;
-    let hourly = metering::hourly(&state.db, user, now - 7 * 86_400, HOURS).await?;
-    let hourly: Vec<_> = hourly
-        .into_iter()
-        .filter(|row| row.product == slug)
-        .collect();
+    let hourly = metering::hourly(&state.db, user, slug, now - 7 * 86_400, HOURS).await?;
     let bills = bills::of_user(&state.db, user, Some(slug), BILLS).await?;
     let entries = credits::entries(&state.db, user, slug, None, ENTRIES).await?;
     let currency = account

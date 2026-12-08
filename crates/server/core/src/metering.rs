@@ -903,10 +903,8 @@ async fn included_in(
 }
 
 /// What an account used of one meter of a product in one hour, as the counters have it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hourly {
-    /// The product that meters it.
-    pub product: String,
     pub meter: Meter,
     /// The hour's start.
     pub hour: i64,
@@ -916,25 +914,31 @@ pub struct Hourly {
     pub charged: i64,
 }
 
-/// What `user_id` used per product, meter and hour from `since` on, latest first, at most
-/// `limit` rows.
-pub async fn hourly(pool: &Pool, user_id: i64, since: i64, limit: i64) -> Result<Vec<Hourly>> {
-    let rows: Vec<(Text, Text, i64, i64, i64)> = sqlx::query_as(
-        "SELECT product, meter, hour, CAST(COALESCE(SUM(amount), 0) AS SIGNED), \
+/// What `user_id` used of `product` per meter and hour from `since` on, latest first, at most
+/// `limit` rows: each product's own, so another product's usage takes none of them.
+pub async fn hourly(
+    pool: &Pool,
+    user_id: i64,
+    product: &str,
+    since: i64,
+    limit: i64,
+) -> Result<Vec<Hourly>> {
+    let rows: Vec<(Text, i64, i64, i64)> = sqlx::query_as(
+        "SELECT meter, hour, CAST(COALESCE(SUM(amount), 0) AS SIGNED), \
          CAST(COALESCE(SUM(charged), 0) AS SIGNED) FROM usage_counters \
-         WHERE user_id = ? AND hour >= ? GROUP BY product, meter, hour \
-         ORDER BY hour DESC, product, meter LIMIT ?",
+         WHERE user_id = ? AND product = ? AND hour >= ? GROUP BY meter, hour \
+         ORDER BY hour DESC, meter LIMIT ?",
     )
     .bind(user_id)
+    .bind(product)
     .bind(since)
     .bind(limit)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(product, meter, hour, amount, charged)| {
+        .filter_map(|(meter, hour, amount, charged)| {
             Some(Hourly {
-                product: product.0,
                 meter: Meter::parse(&meter.0)?,
                 hour,
                 amount,

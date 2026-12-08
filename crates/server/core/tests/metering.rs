@@ -386,7 +386,9 @@ async fn credits_are_bought_in_one_currency_and_spent_on_usage() {
     assert_eq!(totals.len(), 1);
     assert_eq!(totals[0].used, 3_500_000_000);
     assert_eq!(totals[0].amount, 280);
-    let hourly = metering::hourly(&pool, alice, hour, 10).await.unwrap();
+    let hourly = metering::hourly(&pool, alice, PRODUCT, hour, 10)
+        .await
+        .unwrap();
     assert_eq!(hourly[0].amount, 3_500_000_000);
     assert_eq!(hourly[0].charged, 3_500_000_000);
 }
@@ -1164,6 +1166,19 @@ async fn several_products_charge_and_grant_on_their_own() {
     assert_eq!(
         totals.iter().map(|total| total.meter).collect::<Vec<_>>(),
         [Meter::RelayBytes]
+    );
+    // Each product lists its own hours: the drive's rows of that hour take none of them.
+    let hourly = metering::hourly(&pool, carol, "relay-pack", hour, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        hourly,
+        [metering::Hourly {
+            meter: Meter::RelayBytes,
+            hour,
+            amount: 2 * GB as i64,
+            charged: 2 * GB as i64,
+        }]
     );
     let entries = credits::entries(&pool, carol, "drive", None, 10)
         .await
