@@ -83,6 +83,11 @@ async fn fixture() -> Fixture {
         Duration::from_secs(600),
         layout.clone(),
         MetaStore::new(pool.clone()),
+        Some(gono_server_core::quota::Quotas::new(
+            pool.clone(),
+            Arc::new(gono_server_core::products::testing()),
+            gono_server_core::config::QuotaConfig::default(),
+        )),
     )
     .await
     .unwrap();
@@ -2879,4 +2884,117 @@ async fn the_plugins_page_shows_the_queue_and_admins_retry_or_drop_events() {
         .await;
     assert_ne!(forged.status, StatusCode::SEE_OTHER);
     assert!(events::get(&f.state.db, first).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn admins_set_quotas_and_list_the_accounts_over_them() {
+    use gono_server_core::quota;
+
+    let f = fixture().await;
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let page = browser.get(&path("/users/alice")).await;
+    assert!(page.body.contains(r#"id="quota""#), "{}", page.body);
+    assert!(page.body.contains("No limit"), "{}", page.body);
+
+    let refused = browser
+        .post(
+            &path("/users/alice/quota"),
+            &[("csrf", &csrf), ("quota", "lots")],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        refused.body.contains("The quota must be a size"),
+        "{}",
+        refused.body
+    );
+
+    let saved = browser
+        .post(
+            &path("/users/alice/quota"),
+            &[("csrf", &csrf), ("quota", "2 GiB")],
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::SEE_OTHER);
+    assert_eq!(saved.header("location"), path("/users/alice?done=quota"));
+    let status = f
+        .state
+        .dav
+        .fs()
+        .quotas()
+        .unwrap()
+        .status(f.alice, db::unix_now())
+        .await
+        .unwrap();
+    assert_eq!(status.own, Some(2 << 30));
+    let page = browser.get(&path("/users/alice?done=quota")).await;
+    assert!(page.body.contains("The quota was saved."), "{}", page.body);
+    assert!(page.body.contains(r#"value="2 GiB""#), "{}", page.body);
+    assert!(page.body.contains("of its own"), "{}", page.body);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND kind = 'quota.set'",
+    )
+    .bind(f.alice)
+    .fetch_one(&f.state.db)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+
+    // Over a quota of 1 byte, alice is listed with the end of her grace period.
+    let pool = &f.state.db;
+    // The row exists since the quota was set.
+    sqlx::query("UPDATE storage_usage SET file_bytes = 5 WHERE user_id = ?")
+        .bind(f.alice)
+        .execute(pool)
+        .await
+        .unwrap();
+    browser
+        .post(
+            &path("/users/alice/quota"),
+            &[("csrf", &csrf), ("quota", "1 B")],
+        )
+        .await;
+    let quotas = f.state.dav.fs().quotas().unwrap();
+    assert_eq!(
+        quota::review(quotas, db::unix_now(), 10)
+            .await
+            .unwrap()
+            .started,
+        1
+    );
+    let list = browser.get(&path("/users?filter=over-quota")).await;
+    assert!(
+        list.body.contains("Over quota: grace until"),
+        "{}",
+        list.body
+    );
+    assert!(
+        list.body.contains(r#"<span class="mono">alice</span>"#),
+        "{}",
+        list.body
+    );
+    assert!(
+        !list.body.contains(r#"<span class="mono">root</span>"#),
+        "{}",
+        list.body
+    );
+    let page = browser.get(&path("/users/alice")).await;
+    assert!(
+        page.body
+            .contains("Read-only: it stores more than its quota."),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("Its grace period ends"), "{}", page.body);
+
+    // An empty field takes the quota away.
+    browser
+        .post(
+            &path("/users/alice/quota"),
+            &[("csrf", &csrf), ("quota", "")],
+        )
+        .await;
+    let status = quotas.status(f.alice, db::unix_now()).await.unwrap();
+    assert_eq!((status.own, status.limit.bytes), (None, None));
 }

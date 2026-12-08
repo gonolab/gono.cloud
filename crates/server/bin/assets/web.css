@@ -852,6 +852,7 @@ progress::-moz-progress-bar { border-radius: var(--r-pill); background: var(--ac
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px; border-block-start: 1px solid var(--line); color: var(--text-muted); font-size: 13px; }
 .usage { display: grid; gap: 2px; font-size: 13px; }
 .usage b { font-size: 15px; }
+.usage__over { color: var(--danger); }
 .who-card { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; line-height: 1.35; }
 .who-card b { display: block; }
 .who-card span { color: var(--text-muted); font-size: 13px; }

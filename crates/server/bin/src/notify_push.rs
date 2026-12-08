@@ -477,10 +477,14 @@ mod tests {
 
         let hub = Hub::new(settings(), 0);
         let meta = MetaStore::new(pool.clone()).with_sink(hub.clone());
-        let dav =
-            crate::commands::serve::dav_service(Duration::from_secs(600), layout, meta.clone())
-                .await
-                .unwrap();
+        let dav = crate::commands::serve::dav_service(
+            Duration::from_secs(600),
+            layout,
+            meta.clone(),
+            None,
+        )
+        .await
+        .unwrap();
         let uploads = ChunkedUploads::new(
             dav.fs().clone(),
             gono_server_core::locks::LockStore::new(pool.clone()),

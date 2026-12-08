@@ -47,6 +47,22 @@ data_dir = "data"
 # before that. Default: 7.
 # deleted_retention_days = 7
 
+[quota]
+# Every account has one storage quota for the web files, WebDAV, the Nextcloud apps and S3,
+# unfinished uploads included: the largest quota of the tiers its plans run now
+# ([products.<slug>.tiers.<id>] quota), or `default` when larger or when no tier gives one. A
+# quota an admin sets for an account wins over both. Without either, an account is unlimited.
+# Writes over the quota are refused (507 for WebDAV and Nextcloud, QuotaExceeded for S3);
+# reading, moving and deleting always work. See "Quotas" in docs/deployment.md.
+# Sizes like "200 GB" or "50 GiB". Default: none.
+# default = "10 GB"
+
+# Days an account over its quota (after a plan lapsed or was downgraded) stays read-only before
+# `gono-cloud quota cleanup` may delete what is beyond its quota: 1 to 3650. Its user is told by
+# mail when it starts, after 30 and 90 days, then monthly, and 30, 7 and 1 days before it ends.
+# Default: 365.
+# grace_days = 365
+
 [db]
 # The database with accounts and file metadata: "sqlite" (built in) or "mysql" (MySQL 5.7.44 or
 # later). Default: "sqlite". See "Choosing the database" in docs/deployment.md.

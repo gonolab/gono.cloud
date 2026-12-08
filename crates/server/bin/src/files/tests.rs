@@ -67,6 +67,11 @@ async fn fixture_with(files: bool) -> Fixture {
         Duration::from_secs(600),
         layout.clone(),
         MetaStore::new(pool.clone()),
+        Some(gono_server_core::quota::Quotas::new(
+            pool.clone(),
+            Arc::new(gono_server_core::products::testing()),
+            gono_server_core::config::QuotaConfig::default(),
+        )),
     )
     .await
     .unwrap();
@@ -3981,4 +3986,5 @@ mod pages;
 mod payments;
 mod plugins;
 mod purchase;
+mod quota;
 mod wechat;

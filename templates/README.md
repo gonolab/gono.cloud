@@ -1,13 +1,15 @@
 # Templates
 
-Starting points for integrators: a product plugin, a sample configuration and sample pages that
-you copy, rename and fill in. Each is built and tested with the repository (the plugin's crate is
-a workspace member, and `crates/server/plugins/tests` loads its component), so it keeps working
+Starting points for integrators: a sample configuration, sample pages and, where the product
+needs one, a product plugin, which you copy, rename and fill in. Each is tested with the
+repository (a plugin's crate is a workspace member, `crates/server/plugins/tests` loads its
+component, and the sample configurations are parsed by the server's tests), so it keeps working
 with the server of the same version.
 
 | Template | What it sells |
 | --- | --- |
 | [subscription-licence](subscription-licence/) (T1) | An app's paid features for a period on a number of devices, checked offline with licence tokens. |
+| [storage-plans](storage-plans/) (T4) | Storage by size on top of a free quota, for the web files, WebDAV, the Nextcloud apps and S3; no plugin. |
 
 [docs/plugins.md](../docs/plugins.md) explains the plugins;
 [docs/deployment.md](../docs/deployment.md) the configuration and the pages.

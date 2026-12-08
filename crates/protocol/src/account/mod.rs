@@ -73,6 +73,26 @@ pub struct AccountInfo {
     /// Whether the server issues licences (it has a licence key). Without one,
     /// `POST /gono/v1/licence` answers `404 not_offered`.
     pub licences_offered: bool,
+    /// What the account stores and its quota. Servers before 3.4 leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<Storage>,
+}
+
+/// What an account stores and its quota, which covers every way of storing files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Storage {
+    /// Bytes stored: its files and its unfinished uploads.
+    pub used: u64,
+    /// Of `used`, the bytes of unfinished uploads.
+    pub uploads: u64,
+    /// Its quota in bytes; `None` for no limit.
+    pub quota: Option<u64>,
+    /// It stores more than its quota: it may read, move and delete, but store nothing new.
+    pub read_only: bool,
+    /// While it is over its quota, or its file services ended: from when on what is beyond its
+    /// quota may be deleted, UNIX seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_ends_at: Option<i64>,
 }
 
 /// An account's entitlement to a product.

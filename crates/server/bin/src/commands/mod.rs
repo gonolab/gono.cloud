@@ -10,6 +10,7 @@ pub mod licence;
 pub mod orders;
 pub(crate) mod output;
 pub mod plugin;
+pub mod quota;
 pub mod relay;
 pub mod rescan;
 pub mod s3;

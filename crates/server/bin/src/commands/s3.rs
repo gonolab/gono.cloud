@@ -189,7 +189,7 @@ fn sealing_key(config: &Config) -> anyhow::Result<two_factor::Key> {
 }
 
 /// The tree of `config` as the server sees it.
-async fn tree(config: &Config, pool: &db::Pool) -> anyhow::Result<ScopedFs> {
+pub(super) async fn tree(config: &Config, pool: &db::Pool) -> anyhow::Result<ScopedFs> {
     let layout = DataLayout::new(&config.storage.data_dir);
     layout.open().context("open data directory")?;
     let instance_id = settings::instance_id(pool).await?;
@@ -201,7 +201,7 @@ async fn tree(config: &Config, pool: &db::Pool) -> anyhow::Result<ScopedFs> {
 }
 
 /// The whole tree of `user`, writable.
-fn owner_identity(user: &users::User) -> Arc<Identity> {
+pub(super) fn owner_identity(user: &users::User) -> Arc<Identity> {
     Arc::new(Identity {
         user_id: user.id,
         username: user.username.clone(),

@@ -831,6 +831,11 @@ async fn account_with_products(state: &AppState, account: &Account) -> Response 
         Ok(products) => body["products"] = products,
         Err(err) => return database(&err, "read the account's products"),
     }
+    let now = db::unix_now();
+    match crate::files::account::storage::status(state, account.user_id, now).await {
+        Ok(status) => body["storage"] = crate::files::account::storage::json(&status, now),
+        Err(err) => return database(&err, "read the account's storage"),
+    }
     json(StatusCode::OK, &body)
 }
 

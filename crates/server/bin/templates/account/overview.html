@@ -11,6 +11,20 @@
         {%- endfor %}
       </ul>
     </div></section>
+    <section class="panel" id="storage" aria-labelledby="storage-title"><div class="panel-body">
+      <h2 id="storage-title">{{ chrome.t.storage }}</h2>
+      <p class="muted small">{{ chrome.t.storage_note }}</p>
+      {%- if let Some(warning) = storage.warning %}
+      <p class="flash warn mt-18" role="status">{{ warning }}</p>
+      {%- endif %}
+      <dl class="facts mt-18">
+        <dt>{{ chrome.t.storage_used }}</dt><dd>{{ storage.used }}{% if let Some(uploads) = storage.uploads %} <span class="muted">{{ uploads }}</span>{% endif %}</dd>
+        <dt>{{ chrome.t.storage_quota }}</dt><dd>{{ storage.quota }}{% if let Some(source) = storage.source %} <span class="muted">{{ source }}</span>{% endif %}</dd>
+      </dl>
+      {%- if let Some(percent) = storage.percent %}
+      <progress class="mt-18" max="100" value="{{ percent }}" aria-label="{{ chrome.t.storage_used }}">{{ percent }}%</progress>
+      {%- endif %}
+    </div></section>
     <section class="panel" id="methods" aria-labelledby="methods-title"><div class="panel-body">
       <h2 id="methods-title">{{ chrome.t.methods_title }}</h2>
       <p class="muted small">{{ chrome.t.methods_note }}</p>

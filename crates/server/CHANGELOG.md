@@ -196,6 +196,27 @@ compatible within a major version: released clients keep working with newer serv
   It is built and tested with the server.
 - Migration 30: `event_listeners`, `plugin_events` and `job_leases`; entitlements note the ends
   told to plugins.
+- **Storage quotas** (`[quota]`, `docs/deployment.md`, "Quotas"): one quota per account for the
+  web file UI, WebDAV, the Nextcloud apps, S3 objects and unfinished uploads. It is the largest
+  `quota` of the tiers the account runs or `[quota] default`, unless an admin gave the account
+  its own (the admin UI, `gono-cloud quota set`). Writes that do not fit are refused before
+  their data is kept: `507` for WebDAV and the Nextcloud apps, `403 QuotaExceeded` for S3, a
+  message in the web file UI. Reads, moves and deletes always work. WebDAV reports
+  `quota-used-bytes` and `quota-available-bytes`, the Nextcloud apps their quota.
+- **Grace periods**: an account over its quota (after a lapse or a smaller tier), or storing
+  files after the file services a plan gave it lapsed, is read-only for `[quota] grace_days`
+  (365) and told by mail when it starts, after 30 and 90 days, monthly, and 30, 7 and 1 days
+  before it ends. The account page, the admin UI (with an "Over quota" list), the account API
+  (`storage`) and the mini program (`storage` in `GET account`) show what the account stores,
+  its quota and its grace period.
+- `gono-cloud quota show|set|recount|cleanup`. `cleanup` lists what accounts past their grace
+  period store beyond their quota, unfinished uploads first, then their oldest files, and
+  deletes it only with `--yes`, audited as `quota.cleaned` and told by mail; nothing deletes
+  on its own. `recount` rebuilds what accounts store; `rescan` corrects it too.
+- **Template T4** (`templates/storage-plans`): storage plans to copy, tiers of 50 GB, 200 GB
+  and 1 TB with monthly and yearly plans.
+- Migration 35: `storage_usage` (what each account stores, its own quota and its grace period)
+  and the bytes of unfinished Nextcloud uploads.
 
 ### Changed
 
@@ -206,6 +227,9 @@ compatible within a major version: released clients keep working with newer serv
   `[products.<slug>]`.
 - A full refund of an order whose time a later paid upgrade took over is refused before
   anything is asked of a payment channel, not only when it is recorded.
+- A tier's `quota` is the storage quota of the accounts that run it, no longer only read.
+- The usage of the web file UI and of WebDAV and the Nextcloud apps is read from
+  `storage_usage` instead of summing the account's files on every request.
 
 ## [3.3.0] - 2026-12-07
 

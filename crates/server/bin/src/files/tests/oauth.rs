@@ -1073,6 +1073,7 @@ async fn an_account_without_a_password_deletes_itself_and_undoes_it_by_signing_i
         deleted_retention_secs: 7 * 24 * 60 * 60,
         billing_retention_years: 10,
         reminders: None,
+        quota: None,
     }
     .run_once()
     .await;
@@ -1099,6 +1100,7 @@ async fn an_account_without_a_password_deletes_itself_and_undoes_it_by_signing_i
         deleted_retention_secs: 0,
         billing_retention_years: 10,
         reminders: None,
+        quota: None,
     }
     .run_once()
     .await;

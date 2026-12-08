@@ -26,7 +26,8 @@ use axum::{
 };
 use gono_protocol::{
     account::{
-        AccountInfo, Entitlement, IssuedLicence, ProductDevice, Seats, TooManyDevices, errors,
+        AccountInfo, Entitlement, IssuedLicence, ProductDevice, Seats, Storage, TooManyDevices,
+        errors,
     },
     connect::DeviceId,
 };
@@ -202,6 +203,16 @@ pub async fn account(
         .licences
         .as_ref()
         .map_or(0, |licences| licences.settings.renew_after);
+    let storage = match crate::files::account::storage::status(&state, device.user_id, now).await {
+        Ok(status) => Storage {
+            used: status.usage.total(),
+            uploads: status.usage.uploads,
+            quota: status.limit.bytes,
+            read_only: status.read_only(),
+            grace_ends_at: status.grace.map(|grace| grace.ends_at),
+        },
+        Err(err) => return unavailable(&err, "read the account's storage"),
+    };
     let info = AccountInfo {
         username,
         display_name,
@@ -225,6 +236,7 @@ pub async fn account(
             expires_at: licence.expires_at,
         }),
         licences_offered: state.licences.is_some(),
+        storage: Some(storage),
     };
     json(200, &serde_json::to_value(info).unwrap_or_default())
 }

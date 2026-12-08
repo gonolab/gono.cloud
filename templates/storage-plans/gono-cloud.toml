@@ -1,0 +1,78 @@
+# Template T4, storage plans: the tables to add to /etc/gono-cloud/gono-cloud.toml for a product
+# "my-drive" (rename it: [a-z0-9-]{1,32}). The rest of the file (server, database, [smtp],
+# [payments.*]) is the server's own: config.example.toml. `gono-cloud config check` shows what the
+# server makes of it.
+
+# Every account's quota covers the web files, WebDAV, the Nextcloud apps and S3, unfinished uploads
+# included. It is the largest quota of the tiers its plans run now, or `default` when larger or
+# when no plan runs; a quota an admin sets for an account wins over both.
+[quota]
+default = "5 GB"                  # what an account without a plan may store
+grace_days = 365                  # read-only this long after a lapse before a cleanup may delete
+
+[products.my-drive]
+name = "My Drive storage"
+name_zh = "我的云盘容量"
+site_name = "My Drive"
+class = "licence-only"            # sold on the account pages; no devices of its own
+# The file services a running plan opens (service grants). After a plan lapses they close; the
+# files stay for [quota] grace_days, with the same notices as an account over its quota, and a
+# renewal opens everything again.
+services = ["files", "webdav", "s3"]
+
+[products.my-drive.tiers.s50]
+rank = 1
+quota = "50 GB"
+
+[products.my-drive.tiers.s200]
+rank = 2
+quota = "200 GB"
+
+[products.my-drive.tiers.t1]
+rank = 3
+quota = "1 TB"
+
+[products.my-drive.plans.s50-month]
+tier = "s50"
+months = 1
+name = "50 GB, monthly"
+name_zh = "50 GB 按月"
+
+[products.my-drive.plans.s50-year]
+tier = "s50"
+months = 12
+name = "50 GB, yearly"
+name_zh = "50 GB 按年"
+
+[products.my-drive.plans.s200-month]
+tier = "s200"
+months = 1
+name = "200 GB, monthly"
+name_zh = "200 GB 按月"
+
+[products.my-drive.plans.s200-year]
+tier = "s200"
+months = 12
+name = "200 GB, yearly"
+name_zh = "200 GB 按年"
+
+[products.my-drive.plans.t1-year]
+tier = "t1"
+months = 12
+name = "1 TB, yearly"
+name_zh = "1 TB 按年"
+
+[products.my-drive.sale]
+terms_url = "https://example.com/my-drive/terms"
+utc_offset = "+08:00"
+
+[products.my-drive.sale.prices.CNY]
+s50-month = "6.00"
+s50-year = "60.00"
+s200-month = "15.00"
+s200-year = "150.00"
+t1-year = "498.00"
+
+# The pages of ./pages: /products/my-drive, its purchase page's text and its footer.
+[pages]
+dir = "pages"

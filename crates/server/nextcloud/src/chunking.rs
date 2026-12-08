@@ -48,6 +48,11 @@
 //!   client disconnects.
 //! - **Concurrency**: requests on one session are serialized where it matters (installing a
 //!   chunk, assembling, cancelling); chunk bodies are received in parallel.
+//! - **Quota**: chunks count in the account's usage until the session ends
+//!   ([`uploads::add_bytes`], [`gono_server_core::quota`]). Creating a session, and every
+//!   chunk, must fit the account's quota (the file the upload replaces counts as freed), else
+//!   `507`; an announced length is checked up front, and a chunk body stops as soon as it
+//!   exceeds what is left. Assembling counts nothing new, so it never fails on the quota.
 //! - **Cleanup**: sessions expire [`uploads::SESSION_TTL_SECS`] after their last chunk. A
 //!   background task calls [`ChunkedUploads::purge`]; requests never clean up.
 //!
@@ -502,6 +507,21 @@ impl ChunkedUploads {
         mutex.lock_owned().await
     }
 
+    /// The bytes of the file at `location` that an upload there replaces, if one is there.
+    async fn replaced_bytes(&self, ctx: &Ctx, location: Option<&Location>) -> Result<u64, Reject> {
+        let Some(location) = location else {
+            return Ok(0);
+        };
+        let current = self
+            .fs()
+            .current(ctx, location)
+            .await
+            .map_err(|err| fs_error(err, "look up destination"))?;
+        Ok(current
+            .filter(|entry| !entry.is_dir())
+            .map_or(0, |entry| entry.size))
+    }
+
     async fn session(&self, owner: i64, upload_id: &str) -> Result<UploadSession, Reject> {
         uploads::get(self.pool(), owner, upload_id, db::unix_now())
             .await
@@ -635,6 +655,11 @@ impl ChunkedUploads {
         }
 
         let owner = ctx.identity().user_id;
+        let freed = self.replaced_bytes(ctx, location.as_ref()).await?;
+        self.fs()
+            .check_room(owner, total.unwrap_or(0), freed)
+            .await
+            .map_err(|err| fs_error(err, "check the quota"))?;
         let created = uploads::create(
             self.pool(),
             owner,
@@ -740,6 +765,30 @@ impl ChunkedUploads {
                 ));
             }
         }
+        // The chunk must fit the quota; the chunk it replaces and the file the upload replaces
+        // count as freed.
+        let replaced_chunk = {
+            let listing_dir = dir.clone();
+            blocking(move || match list_chunks(&listing_dir) {
+                Ok(chunks) => Ok(chunks
+                    .iter()
+                    .filter(|(other, _, _, _)| other.position() == chunk.position())
+                    .map(|(_, _, size, _)| size)
+                    .sum::<u64>()),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
+                Err(err) => Err(err),
+            })
+            .await
+            .map_err(|err| internal("list chunks", &err))?
+        };
+        let freed =
+            replaced_chunk.saturating_add(self.replaced_bytes(ctx, location.as_ref()).await?);
+        let room = self
+            .fs()
+            .check_room(owner, length.unwrap_or(0), freed)
+            .await
+            .map_err(|err| fs_error(err, "check the quota"))?;
+        let allowance = room.allowance(freed);
         let tmp_dir = self.layout().tmp_dir();
         if let Some(length) = length {
             let tmp = tmp_dir.clone();
@@ -758,7 +807,7 @@ impl ChunkedUploads {
         let (temp, file) = blocking(move || temp_file(&tmp_dir, "chunk"))
             .await
             .map_err(|err| internal("create chunk file", &err))?;
-        let received = receive(body, tokio::fs::File::from_std(file), length).await;
+        let received = receive(body, tokio::fs::File::from_std(file), length, allowance).await;
         let written = match received {
             // Without a Content-Length the length of a byte range is known only now.
             Ok(written)
@@ -777,6 +826,9 @@ impl ChunkedUploads {
                 let _ = tokio::fs::remove_file(&temp).await;
                 return Err(match reason {
                     Receive::Short => error(StatusCode::BAD_REQUEST, "Incomplete chunk"),
+                    Receive::OverQuota => {
+                        error(StatusCode::INSUFFICIENT_STORAGE, "The quota is used up")
+                    }
                     Receive::Io(err) if err.kind() == io::ErrorKind::StorageFull => {
                         error(StatusCode::INSUFFICIENT_STORAGE, "Insufficient storage")
                     }
@@ -811,6 +863,11 @@ impl ChunkedUploads {
                 std::fs::remove_file(&temp)?;
                 return Ok(Install::TooMany);
             }
+            let freed: u64 = chunks
+                .iter()
+                .filter(|(other, _, _, _)| other.position() == chunk.position())
+                .map(|(_, _, size, _)| size)
+                .sum();
             // "1" and "00001" are the same chunk, as are two ranges with the same start: the
             // newer one wins.
             for (other, other_name, _, _) in &chunks {
@@ -821,7 +878,7 @@ impl ChunkedUploads {
             std::fs::rename(&temp, dir.join(&chunk_name)).inspect_err(|_| {
                 let _ = std::fs::remove_file(&temp);
             })?;
-            Ok(Install::Stored { replaced })
+            Ok(Install::Stored { replaced, freed })
         })
         .await
         .map_err(|err| internal("store chunk", &err))?;
@@ -831,7 +888,14 @@ impl ChunkedUploads {
                 StatusCode::BAD_REQUEST,
                 "An upload cannot mix numbered chunks and byte ranges",
             )),
-            Install::Stored { replaced } => {
+            Install::Stored { replaced, freed } => {
+                // Still under the session's lock: the session's bytes follow its chunks.
+                let delta = i64::try_from(written)
+                    .unwrap_or(i64::MAX)
+                    .saturating_sub(i64::try_from(freed).unwrap_or(i64::MAX));
+                if let Err(err) = uploads::add_bytes(self.pool(), owner, upload_id, delta).await {
+                    tracing::warn!(error = %err, "cannot count the bytes of a chunk");
+                }
                 tracing::debug!(
                     upload = upload_id,
                     chunk = %name,
@@ -1008,7 +1072,7 @@ impl ChunkedUploads {
                 return Ok(None);
             }
             let installed = fs
-                .install_file(&task_ctx, location, temp.clone(), Some(md5))
+                .install_file(&task_ctx, location, temp.clone(), Some(md5), size)
                 .await;
             if installed.is_err() {
                 let _ = tokio::fs::remove_file(&temp).await;
@@ -1086,8 +1150,20 @@ impl ChunkedUploads {
             .layout()
             .upload_session_dir(owner, upload_id)
             .join(name);
-        match blocking(move || std::fs::remove_file(path)).await {
-            Ok(()) => Ok(empty(StatusCode::NO_CONTENT)),
+        let removed = blocking(move || {
+            let size = std::fs::symlink_metadata(&path)?.len();
+            std::fs::remove_file(&path)?;
+            Ok(size)
+        })
+        .await;
+        match removed {
+            Ok(size) => {
+                let delta = -i64::try_from(size).unwrap_or(i64::MAX);
+                if let Err(err) = uploads::add_bytes(self.pool(), owner, upload_id, delta).await {
+                    tracing::warn!(error = %err, "cannot count the bytes of a deleted chunk");
+                }
+                Ok(empty(StatusCode::NO_CONTENT))
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 Err(error(StatusCode::NOT_FOUND, "No such chunk"))
             }
@@ -1273,8 +1349,9 @@ impl ChunkedUploads {
 
 /// What became of a received chunk when it was moved into its session.
 enum Install {
-    /// Stored; `replaced` if a chunk of the same name was there before.
-    Stored { replaced: bool },
+    /// Stored; `replaced` if a chunk of the same name was there before, `freed` the bytes of
+    /// the chunks it replaced (of its name or its place).
+    Stored { replaced: bool, freed: u64 },
     /// Refused: the session holds [`MAX_CHUNKS`] chunks already.
     TooMany,
     /// Refused: the session holds chunks of the other kind (numbers or byte ranges).
@@ -1285,15 +1362,19 @@ enum Install {
 enum Receive {
     /// The body ended before `Content-Length` bytes (or carried more).
     Short,
+    /// The body grew past what the account's quota leaves.
+    OverQuota,
     /// Writing failed.
     Io(io::Error),
 }
 
-/// Writes a request body to `file` and syncs it. Returns the number of bytes written.
+/// Writes a request body to `file` and syncs it, at most `allowance` bytes if given. Returns
+/// the number of bytes written.
 async fn receive<B>(
     mut body: B,
     mut file: tokio::fs::File,
     length: Option<u64>,
+    allowance: Option<u64>,
 ) -> Result<u64, Receive>
 where
     B: Body<Data = Bytes> + Unpin,
@@ -1306,6 +1387,9 @@ where
             written += u64::try_from(data.len()).unwrap_or(u64::MAX);
             if length.is_some_and(|length| written > length) {
                 return Err(Receive::Short);
+            }
+            if allowance.is_some_and(|allowance| written > allowance) {
+                return Err(Receive::OverQuota);
             }
             file.write_all(&data).await.map_err(Receive::Io)?;
         }

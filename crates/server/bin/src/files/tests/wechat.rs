@@ -465,6 +465,10 @@ async fn a_qr_code_on_the_account_page_binds_the_mini_program() {
     let mut read = read.json();
     assert_eq!(read["products"][0]["product"], "example-app");
     read.as_object_mut().unwrap().remove("products");
+    // And what the account stores.
+    assert_eq!(read["storage"]["read_only"], false);
+    assert_eq!(read["storage"]["quota"], Value::Null);
+    read.as_object_mut().unwrap().remove("storage");
     assert_eq!(read, account);
     let entries = audit::list(&f.state.db, Some(alice(&f).await.id), None, 10)
         .await
@@ -547,10 +551,11 @@ async fn the_account_says_what_the_server_offers_and_since_when_it_is_bound() {
         json!({ "files": false, "webdav": true, "s3": false, "direct": false, "relay": false })
     );
     assert_eq!(account["wechat"], json!({ "bound_at": 1_700_000_000 }));
-    // `account` answers the same, and the products.
+    // `account` answers the same, and the products and the storage.
     let session = signed.json()["session"].as_str().unwrap().to_owned();
     let mut read = mini.account(&session).await.json();
     assert!(read.as_object_mut().unwrap().remove("products").is_some());
+    assert!(read.as_object_mut().unwrap().remove("storage").is_some());
     assert_eq!(read, account);
 }
 

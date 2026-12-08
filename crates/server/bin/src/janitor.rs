@@ -35,13 +35,19 @@
 //! be sent is tried again in the next pass; an account without an address is only told on its
 //! account pages.
 //!
+//! It reviews the quotas ([`gono_server_core::quota::review`], [`QuotaReview`]): an account over
+//! its quota, or whose file services ended (D18), starts a grace period of
+//! `[quota] grace_days`, which ends once it fits again. Its notices go out by mail when they are
+//! due, at most [`QUOTA_NOTICES_PER_PASS`] a pass; nothing is deleted here, only by
+//! `gono-cloud quota cleanup`.
+//!
 //! It queues the events `entitlement.ending` and `entitlement.lapsed` for the product plugins
 //! that take events ([`events::queue_ends`]).
 //!
 //! Every pass is independent: a failure is logged and the next pass tries again.
 //!
 //! **Several instances** may share the database: each job of a pass (cleanup, reminders, the
-//! ends of entitlements) runs on the instance that holds its lease ([`leases`]), which it keeps
+//! grace periods of quotas, the ends of entitlements) runs on the instance that holds its lease ([`leases`]), which it keeps
 //! while it runs the job every [`INTERVAL`]; another instance takes over once a lease ran out.
 //!
 //! **Events of product plugins** go out apart from the passes, every [`EVENT_INTERVAL`]
@@ -56,6 +62,7 @@ use gono_server_core::{
     db, devices, direct_downloads, email, events, identities, leases, login_flows, orders,
     plugin_store,
     products::Products,
+    quota::{self, Quotas},
     sales, sign_in_codes,
     storage::DataLayout,
     users, web_sessions, wechat,
@@ -73,6 +80,9 @@ pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// The most renewal reminders one pass sends; the rest wait for the next pass.
 pub const REMINDERS_PER_PASS: i64 = 100;
+
+/// The most notices of grace periods one pass sends; the rest wait for the next pass.
+pub const QUOTA_NOTICES_PER_PASS: usize = 100;
 
 /// The most ends of entitlements of each kind one pass queues events for.
 pub const ENDS_PER_PASS: i64 = 500;
@@ -120,6 +130,31 @@ pub struct Janitor {
     pub billing_retention_years: u32,
     /// Renewal reminders, when mail and licences are on and something is on sale.
     pub reminders: Option<Reminders>,
+    /// The grace periods of accounts over their quota, when quotas are enforced.
+    pub quota: Option<QuotaReview>,
+}
+
+/// The offset from UTC, in seconds east, that notices of quotas give times in: the sales', else
+/// UTC.
+pub(crate) fn notice_offset(products: &Products) -> i64 {
+    products
+        .iter()
+        .find_map(|product| product.sale.as_ref().map(|sale| sale.utc_offset))
+        .unwrap_or(0)
+}
+
+/// What the review of quotas needs ([`gono_server_core::quota::review`]).
+#[derive(Debug, Clone)]
+pub struct QuotaReview {
+    /// The quotas.
+    pub quotas: Quotas,
+    /// The mail server, when mail is on: without it, grace periods start and end, but nobody
+    /// is told (a mail server added later tells the latest notice due).
+    pub mailer: Option<Arc<dyn Mailer>>,
+    /// `server.base_url`, for the link to the account page.
+    pub base_url: Url,
+    /// The offset from UTC the notices give times in, in seconds east.
+    pub utc_offset: i64,
 }
 
 /// What renewal reminders need.
@@ -145,6 +180,11 @@ impl Janitor {
             && holds(&self.db, "reminders", LEASE_SECS, now).await
         {
             self.remind(reminders, now).await;
+        }
+        if let Some(review) = &self.quota
+            && holds(&self.db, "quota", LEASE_SECS, now).await
+        {
+            Self::review_quotas(review, now).await;
         }
         if holds(&self.db, "entitlement-ends", LEASE_SECS, now).await {
             match events::queue_ends(&self.db, sales::REMIND_SECS, now, ENDS_PER_PASS).await {
@@ -335,6 +375,50 @@ impl Janitor {
         }
         if sent > 0 || failed > 0 {
             tracing::info!(sent, failed, "renewal reminders");
+        }
+    }
+
+    /// Starts and ends the grace periods of accounts over their quota, tells them when their
+    /// notices are due, and records whom it told.
+    async fn review_quotas(review: &QuotaReview, now: i64) {
+        let reviewed = match quota::review(&review.quotas, now, QUOTA_NOTICES_PER_PASS).await {
+            Ok(reviewed) => reviewed,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot review the quotas");
+                return;
+            }
+        };
+        if reviewed.started > 0 || reviewed.cleared > 0 {
+            tracing::info!(
+                started = reviewed.started,
+                ended = reviewed.cleared,
+                "grace periods of accounts over their quota"
+            );
+        }
+        let Some(mailer) = &review.mailer else {
+            return;
+        };
+        let pool = review.quotas.pool();
+        let (mut sent, mut failed) = (0_u32, 0_u32);
+        for notice in reviewed.notices {
+            if let Some(address) = &notice.email {
+                let message = mail::quota_notice(&review.base_url, &notice, review.utc_offset);
+                if let Err(err) = mailer.send(address, &message.subject, &message.text).await {
+                    // Not recorded: the next pass tries again.
+                    tracing::warn!(user = %notice.username, error = %err, "cannot send the notice of a grace period");
+                    failed += 1;
+                    continue;
+                }
+                sent += 1;
+            }
+            if let Err(err) =
+                quota::noticed(pool, notice.user_id, notice.grace.since, notice.day).await
+            {
+                tracing::warn!(user = %notice.username, error = %err, "cannot record the notice of a grace period");
+            }
+        }
+        if sent > 0 || failed > 0 {
+            tracing::info!(sent, failed, "notices of grace periods");
         }
     }
 

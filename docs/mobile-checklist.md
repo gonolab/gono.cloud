@@ -58,7 +58,7 @@ Add the account again (1.1–1.5) for the following sections.
 | 2.2 | Open the file with spaces and non-ASCII characters. | Listed and opened with the right name. |
 | 2.3 | Change a file three levels deep from another device, then refresh the root in the app and go down to the file. | The app shows the new size and time (directory ETags changed up to the root). |
 | 2.4 | Look at the actions offered for files and folders. | No sharing, no versions, no comments, no trash bin. Missing thumbnails are fine (previews are out of scope). The apps keep some entries regardless of the capabilities: Android's file details have a Sharing tab (it says sharing is not possible) and a comment field, iOS shows an empty trash bin. |
-| 2.5 | Account or settings screen. | Display name and storage usage are shown (quota is "unlimited" with the free space of the server). |
+| 2.5 | Account or settings screen. | Display name and storage usage are shown: without a quota, "unlimited" with the free space of the server; with one (`[quota]`), the quota and what is left of it. |
 | 2.6 | Open the folder with 5,000 files over mobile data. | Listed within a few seconds. Note the time and the response size in the proxy's access log: iOS asks for gzip and gets under 50 bytes per entry. |
 | 2.7 | iOS: open the Media tab and Recent. Android: open Media, Recent and Favorites. | Known limitations for v1 (no `SEARCH`): empty or cached content only. Note what is shown. |
 | 2.8 | Type a file name into the search box. | Known limitation for v1 (no unified search): only matches already on the phone; iOS shows an error banner. |

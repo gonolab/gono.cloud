@@ -8,6 +8,9 @@
 //!   names that are not NFC are hidden (they cannot be addressed, see [`gono_server_core::path`]).
 //! - **Permissions**: every write checks the mount's permission. Virtual collections and mount
 //!   roots can be neither written nor deleted nor renamed.
+//! - **Quotas**: with [`ScopedFs::with_quotas`], every write that stores bytes asks for the
+//!   account's [`Room`] before it accepts data and fails with `507 Insufficient Storage` when it
+//!   does not fit (see [`gono_server_core::quota`]); deletes and moves always work.
 //! - **Metadata**: entries are reported as [`Entry`]s through [`DavMeta`], and every change is
 //!   recorded by the [`MetaStore`] right after the disk operation. The disk operation and its
 //!   metadata update run in a detached task, so a client that disconnects mid-request cannot
@@ -40,9 +43,10 @@ use dav_server::{
 };
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use gono_server_core::{
-    RelPath,
+    RelPath, db,
     meta::{DeadProp, DiskStat, FileRow, MetaStore, PropChange, derived_file_etag},
     path::disk_segment,
+    quota::{Quotas, Room},
     storage::{DataLayout, lstat_beneath},
 };
 use http::{Method, StatusCode};
@@ -74,6 +78,39 @@ struct Inner {
     ready: Mutex<HashSet<i64>>,
     /// The locks of the object operations.
     objects: ObjectLocks,
+    /// The accounts' quotas; `None`: every account is unlimited.
+    quotas: Option<Quotas>,
+}
+
+/// What an account stores and may still store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    /// Bytes stored: its files, and its unfinished uploads when it has a quota.
+    pub used: u64,
+    /// Its quota, if it has one.
+    pub quota: Option<u64>,
+    /// The free space of the file system holding the data directory, if known.
+    pub free: Option<u64>,
+}
+
+impl Space {
+    /// What it may still store: the lesser of what its quota leaves and the free space;
+    /// `None` when neither is known.
+    pub fn available(&self) -> Option<u64> {
+        let left = self.quota.map(|quota| quota.saturating_sub(self.used));
+        match (left, self.free) {
+            (Some(left), Some(free)) => Some(left.min(free)),
+            (left, free) => left.or(free),
+        }
+    }
+}
+
+/// The error of a write that does not fit the account's quota: `507 Insufficient Storage`.
+fn over_quota() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::QuotaExceeded,
+        "the account's quota is used up",
+    )
 }
 
 /// Runs blocking file system code on the blocking thread pool.
@@ -133,7 +170,46 @@ impl ScopedFs {
                 instance_id,
                 ready: Mutex::new(HashSet::new()),
                 objects: ObjectLocks::new(),
+                quotas: None,
             }),
+        }
+    }
+
+    /// Enforces `quotas` on every write. Call it right after [`ScopedFs::new`], before the
+    /// file system is cloned.
+    ///
+    /// # Panics
+    ///
+    /// If the file system was cloned already.
+    #[must_use]
+    pub fn with_quotas(mut self, quotas: Quotas) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("quotas are set before the file system is shared")
+            .quotas = Some(quotas);
+        self
+    }
+
+    /// The quotas, if they are enforced.
+    pub fn quotas(&self) -> Option<&Quotas> {
+        self.inner.quotas.as_ref()
+    }
+
+    /// What `owner` may still store now: unlimited without quotas.
+    pub async fn room(&self, owner: i64) -> FsResult<Room> {
+        match &self.inner.quotas {
+            None => Ok(Room::unlimited(0)),
+            Some(quotas) => quotas.room(owner, db::unix_now()).await.map_err(db_error),
+        }
+    }
+
+    /// `owner`'s [`Room`], if it admits a write that stores `adding` bytes and frees `freeing`;
+    /// `507 Insufficient Storage` otherwise.
+    pub async fn check_room(&self, owner: i64, adding: u64, freeing: u64) -> FsResult<Room> {
+        let room = self.room(owner).await?;
+        if room.admits(adding, freeing) {
+            Ok(room)
+        } else {
+            Err(FsError::InsufficientStorage)
         }
     }
 
@@ -175,21 +251,30 @@ impl ScopedFs {
         Ok(client.map(|client| (client, row.is_dir)))
     }
 
-    /// Bytes stored by `owner` (the recursive size of the root) and the free space of the
-    /// file system holding the data directory, if it can be determined. There are no per-user
-    /// quotas in v1.
-    pub async fn usage(&self, owner: i64) -> FsResult<(u64, Option<u64>)> {
+    /// What `owner` stores, its quota and the free space of the file system holding the data
+    /// directory, if it can be determined. Without quotas, what it stores is the recursive size
+    /// of its root.
+    pub async fn usage(&self, owner: i64) -> FsResult<Space> {
         self.ensure_user(owner).await?;
-        let used = self
-            .inner
-            .meta
-            .get(owner, &RelPath::root())
-            .await
-            .map_err(db_error)?
-            .map_or(0, |row| row.size);
+        let (used, quota) = match &self.inner.quotas {
+            Some(_) => {
+                let room = self.room(owner).await?;
+                (room.used, room.limit)
+            }
+            None => {
+                let used = self
+                    .inner
+                    .meta
+                    .get(owner, &RelPath::root())
+                    .await
+                    .map_err(db_error)?
+                    .map_or(0, |row| row.size);
+                (used, None)
+            }
+        };
         let root = self.user_root(owner);
         let free = blocking(move || Ok(free_space(&root))).await?;
-        Ok((used, free))
+        Ok(Space { used, quota, free })
     }
 
     pub(crate) fn user_root(&self, owner: i64) -> PathBuf {
@@ -612,6 +697,8 @@ impl ScopedFs {
         self.ensure_user(owner).await?;
         let root = self.user_root(owner);
         let target = storage.to_fs_path(&root);
+        // Nothing is stored while the account is over its quota, not even an empty file.
+        let room = self.check_room(owner, 0, 0).await?;
 
         // LOCK on an unmapped URL creates an empty resource (RFC 4918, 7.3).
         if is_method(ctx, "LOCK") {
@@ -638,9 +725,18 @@ impl ScopedFs {
         let rel = storage.clone();
         let target_for_check = target.clone();
         let expected = options.size;
-        let (temp, file) = blocking(move || {
+        let (temp, file, allowance) = blocking(move || {
             check_parent(&root, &rel)?;
             let existing = lstat_beneath(&root, &rel)?;
+            // The version written replaces the current one: its bytes are freed.
+            let replaced = existing
+                .as_ref()
+                .filter(|meta| meta.is_file())
+                .map_or(0, std::fs::Metadata::len);
+            if !room.admits(expected.unwrap_or(0), replaced) {
+                return Err(over_quota());
+            }
+            let allowance = room.allowance(replaced);
             match &existing {
                 Some(meta) if meta.is_dir() => {
                     return Err(io::Error::new(io::ErrorKind::AlreadyExists, "collection"));
@@ -670,7 +766,7 @@ impl ScopedFs {
                 open.append(true);
             }
             let file = open.open(&temp)?;
-            Ok((temp, file))
+            Ok((temp, file, allowance))
         })
         .await?;
 
@@ -688,6 +784,7 @@ impl ScopedFs {
             file: Some(tokio::fs::File::from_std(file)),
             written: 0,
             expected: if ranged { None } else { expected },
+            allowance,
             committed: None,
         }))
     }
@@ -721,6 +818,10 @@ impl ScopedFs {
     /// Like every write, this runs to completion even if the request is dropped. On error,
     /// `temp` is left for the caller to remove. `md5` is the MD5 of its content, if known.
     ///
+    /// `counted` is how many of its bytes the account's usage counts already (the chunks it
+    /// was assembled from): only the rest must fit the account's quota, so finishing an upload
+    /// that adds nothing never fails on it.
+    ///
     /// Returns the new entry and whether a file was replaced.
     pub async fn install_file(
         &self,
@@ -728,6 +829,7 @@ impl ScopedFs {
         location: Location,
         temp: PathBuf,
         md5: Option<[u8; 16]>,
+        counted: u64,
     ) -> FsResult<(Arc<Entry>, bool)> {
         if !location.writable(ctx.identity()) || location.is_mount_root(ctx.identity()) {
             return Err(FsError::Forbidden);
@@ -735,6 +837,7 @@ impl ScopedFs {
         let storage = location.storage().cloned().ok_or(FsError::Forbidden)?;
         let owner = ctx.identity().user_id;
         self.ensure_user(owner).await?;
+        let room = self.room(owner).await?;
         let root = self.user_root(owner);
         let fs = self.clone();
         let ctx2 = ctx.clone();
@@ -742,12 +845,17 @@ impl ScopedFs {
             let rel = storage.clone();
             let (stat, replaced) = blocking(move || {
                 check_parent(&root, &rel)?;
-                let replaced = match lstat_beneath(&root, &rel)? {
+                let (replaced, freed) = match lstat_beneath(&root, &rel)? {
                     Some(meta) if meta.is_dir() => {
                         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "collection"));
                     }
-                    existing => existing.is_some(),
+                    Some(meta) => (true, meta.len()),
+                    None => (false, 0),
                 };
+                let adding = std::fs::metadata(&temp)?.len().saturating_sub(counted);
+                if adding > 0 && !room.admits(adding, freed) {
+                    return Err(over_quota());
+                }
                 let target = rel.to_fs_path(&root);
                 std::fs::rename(&temp, &target)?;
                 if let Some(parent) = target.parent() {
@@ -843,6 +951,7 @@ impl ScopedFs {
         let (location, storage) = Self::writable(ctx, path)?;
         let owner = ctx.identity().user_id;
         self.ensure_user(owner).await?;
+        self.check_room(owner, 0, 0).await?;
         let root = self.user_root(owner);
         let fs = self.clone();
         let ctx2 = ctx.clone();
@@ -884,6 +993,20 @@ impl ScopedFs {
         let depth_zero = ctx.request().depth_zero;
         let owner = identity.user_id;
         self.ensure_user(owner).await?;
+        if self.inner.quotas.is_some() {
+            // The copy stores the source's bytes again (all of them: the recursive size).
+            let size = if depth_zero {
+                0
+            } else {
+                self.inner
+                    .meta
+                    .get(owner, &from)
+                    .await
+                    .map_err(db_error)?
+                    .map_or(0, |row| row.size)
+            };
+            self.check_room(owner, size, 0).await?;
+        }
         let root = self.user_root(owner);
         let fs = self.clone();
         let ctx2 = ctx.clone();
@@ -989,6 +1112,22 @@ impl ScopedFs {
         let (location, target) = Self::replaceable(ctx, to)?;
         let owner = ctx.identity().user_id;
         self.ensure_user(owner).await?;
+        if self.inner.quotas.is_some() {
+            // The copy stores the source's bytes again and frees the file it replaces.
+            let rows = self
+                .inner
+                .meta
+                .get_many(owner, &[source.clone(), target.clone()])
+                .await
+                .map_err(db_error)?;
+            let size_of = |rel: &RelPath| {
+                rows.get(rel)
+                    .filter(|row| !row.is_dir)
+                    .map_or(0, |row| row.size)
+            };
+            self.check_room(owner, size_of(&source), size_of(&target))
+                .await?;
+        }
         let root = self.user_root(owner);
         let tmp_dir = self.inner.layout.tmp_dir();
         let fs = self.clone();
@@ -1512,8 +1651,14 @@ impl GuardedFileSystem<Ctx> for ScopedFs {
 
     fn get_quota<'a>(&'a self, ctx: &'a Ctx) -> FsFuture<'a, (u64, Option<u64>)> {
         async move {
-            let (used, free) = self.usage(ctx.identity().user_id).await?;
-            Ok((used, free.map(|free| used.saturating_add(free))))
+            // dav-server answers `quota-available-bytes` as the total less what is used.
+            let space = self.usage(ctx.identity().user_id).await?;
+            Ok((
+                space.used,
+                space
+                    .available()
+                    .map(|available| space.used.saturating_add(available)),
+            ))
         }
         .boxed()
     }

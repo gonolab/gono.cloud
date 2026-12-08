@@ -112,7 +112,8 @@
     <div class="who-card"><span class="avatar avatar--lg" aria-hidden="true">{{ user.initials }}</span><div><b>{{ user.display_name }}</b><span>{{ user.username }}</span></div></div>
     {%- endif %}
     <div class="usage"><span class="muted">{{ chrome.t.storage }}</span><b>{{ usage.used }}</b>
-      {%- if let Some(free) = usage.free %}<span class="muted">{{ free }}</span>{% endif %}</div>
+      {%- if let Some(free) = usage.free %}<span class="muted">{{ free }}</span>{% endif %}
+      {%- if let Some(over) = usage.over %}<span class="usage__over" role="status">{{ over }}</span>{% endif %}</div>
   </div></div>
   <div class="panel"><div class="card__body">
     <p class="card__title">{{ chrome.t.places }}</p>

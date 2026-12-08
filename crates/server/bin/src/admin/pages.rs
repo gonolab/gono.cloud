@@ -234,6 +234,8 @@ pub struct UserRow {
     pub services: String,
     /// "Self-service: WeChat", for an account its user made.
     pub self_service: Option<String>,
+    /// When its grace period ends, while it is over its quota.
+    pub grace: Option<String>,
 }
 
 /// `admin/users.html`.
@@ -247,6 +249,8 @@ pub struct UsersPage {
     pub users: Vec<UserRow>,
     /// Only the accounts their users made are listed.
     pub self_service_only: bool,
+    /// Only the accounts in a grace period are listed.
+    pub over_quota_only: bool,
 }
 
 /// `admin/new_user.html`.
@@ -386,6 +390,8 @@ pub struct UserPage {
     /// The account's subscriptions to the licence-only products; `None` while the server
     /// issues no licences.
     pub products: Option<Vec<super::entitlements::ProductPanel>>,
+    /// What it stores and its quota.
+    pub quota: super::quota::QuotaPanel,
 }
 
 /// One device registered for remote access.

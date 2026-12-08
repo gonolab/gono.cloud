@@ -48,6 +48,16 @@ pub async fn run(config_path: &Path) -> anyhow::Result<()> {
     settings.extend(db_settings(&config.db));
     settings.extend([
         (
+            "quota.default",
+            config.quota.default.map_or_else(
+                || "(none: unlimited without a tier's quota)".to_owned(),
+                gono_server_core::products::format_size,
+            ),
+        ),
+        ("quota.grace_days", config.quota.grace_days.to_string()),
+    ]);
+    settings.extend([
+        (
             "two_factor.key_file",
             format!(
                 "{}{}",
