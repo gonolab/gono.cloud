@@ -4130,3 +4130,184 @@ async fn the_mini_program_shows_credits_usage_and_bills_and_pays_a_bill() {
         (StatusCode::NOT_FOUND, "not_found".to_owned())
     );
 }
+
+/// A product sold to organizations, for [`the_mini_program_joins_organizations_and_manages_seats`].
+const TEAM: &str = r#"
+[products.team]
+name = "Team App"
+class = "licence-only"
+organizations = true
+seats = 3
+
+[products.team.plans.team-month]
+months = 1
+"#;
+
+#[tokio::test]
+async fn the_mini_program_joins_organizations_and_manages_seats() {
+    use gono_server_core::{
+        audit::Actor,
+        credits::By,
+        entitlements::{self, NewGrant, Source},
+        organizations,
+        products::Products,
+    };
+
+    let (mut f, api, _) = with_wechat(None).await;
+    f.state.products = Arc::new(Products::from_toml(TEAM).unwrap());
+    let mini = Mini::new(&f);
+    let alice_id = alice(&f).await.id;
+    let alice = alice_session(&f, &mini, &api).await;
+    let bob_id = add_user(&f, "bob").await;
+    insert_identity(&f, bob_id, BOB_OPENID).await;
+    api.accept("code-bob", BOB_OPENID);
+    let signed = mini.session("code-bob").await;
+    assert_eq!(signed.status, StatusCode::OK, "{}", signed.json());
+    let bob = signed.json()["session"].as_str().unwrap().to_owned();
+    let acme = organizations::create(&f.state.db, "Acme", alice_id, &By::from(Actor::Cli), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let path = "/gono/v1/wechat/organization";
+
+    // Bob belongs to none.
+    let none = mini.with_bearer("GET", path, &bob).await.json();
+    assert_eq!(none["organization"], Value::Null, "{none}");
+    assert_eq!(none["offered"], true, "{none}");
+    // Only the payer invites.
+    assert_eq!(
+        mini.act("POST", &format!("{path}/invitations"), &bob, &json!({}))
+            .await
+            .error(),
+        (StatusCode::FORBIDDEN, "not_payer".to_owned())
+    );
+    let invited = mini
+        .act("POST", &format!("{path}/invitations"), &alice, &json!({}))
+        .await;
+    assert_eq!(invited.status, StatusCode::CREATED, "{}", invited.json());
+    let code = invited.json()["invitation"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        invited.json()["invitation"]["link"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/account/organization?code={code}")),
+        "{}",
+        invited.json()
+    );
+
+    // Bob joins with the code.
+    assert_eq!(
+        mini.act(
+            "POST",
+            &format!("{path}/join"),
+            &bob,
+            &json!({ "code": "AAAA-AAAA-AAAA" })
+        )
+        .await
+        .error(),
+        (StatusCode::NOT_FOUND, "unknown_code".to_owned())
+    );
+    let joined = mini
+        .act(
+            "POST",
+            &format!("{path}/join"),
+            &bob,
+            &json!({ "code": code }),
+        )
+        .await;
+    assert_eq!(joined.status, StatusCode::OK, "{}", joined.json());
+    let body = joined.json();
+    assert_eq!(body["organization"]["name"], "Acme", "{body}");
+    assert_eq!(body["organization"]["payer"], false, "{body}");
+    assert_eq!(body["organization"]["payer_username"], "alice", "{body}");
+    assert!(body.get("members").is_none(), "{body}");
+    assert_eq!(
+        mini.act(
+            "POST",
+            &format!("{path}/join"),
+            &bob,
+            &json!({ "code": code })
+        )
+        .await
+        .error(),
+        (StatusCode::CONFLICT, "in_organization".to_owned())
+    );
+
+    // The payer sees the members and assigns a seat once the organization holds the product.
+    let seat = json!({ "product": "team", "user_id": bob_id });
+    assert_eq!(
+        mini.act("POST", &format!("{path}/seats"), &alice, &seat)
+            .await
+            .error(),
+        (StatusCode::CONFLICT, "not_held".to_owned())
+    );
+    let (product, plan) = f.state.products.plan("team", "team-month").unwrap();
+    entitlements::grant(
+        &f.state.db,
+        &f.state.products,
+        acme.holder_id,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    let assigned = mini
+        .act("POST", &format!("{path}/seats"), &alice, &seat)
+        .await;
+    assert_eq!(assigned.status, StatusCode::OK, "{}", assigned.json());
+    let body = assigned.json();
+    assert_eq!(body["members"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(body["products"][0]["product"], "team", "{body}");
+    assert_eq!(body["products"][0]["seats"], 3, "{body}");
+    assert_eq!(body["products"][0]["active"], true, "{body}");
+    assert_eq!(
+        body["products"][0]["assigned"][0]["username"], "bob",
+        "{body}"
+    );
+    // The accepted invitation is gone.
+    assert_eq!(body["invitations"], json!([]), "{body}");
+    assert_eq!(body["bills"], json!([]), "{body}");
+
+    // Bob holds it through the organization.
+    let body = mini.with_bearer("GET", path, &bob).await.json();
+    assert_eq!(body["seats"][0]["product"], "team", "{body}");
+    let account = mini.account(&bob).await.json();
+    let team = account["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|summary| summary["product"] == "team")
+        .unwrap();
+    assert_eq!(team["entitlement"]["organization"], "Acme", "{account}");
+
+    // The payer cannot leave; bob can, and his seat returns.
+    assert_eq!(
+        mini.act("POST", &format!("{path}/leave"), &alice, &json!({}))
+            .await
+            .error(),
+        (StatusCode::CONFLICT, "payer".to_owned())
+    );
+    let left = mini
+        .act("POST", &format!("{path}/leave"), &bob, &json!({}))
+        .await;
+    assert_eq!(left.status, StatusCode::OK, "{}", left.json());
+    assert_eq!(left.json()["organization"], Value::Null);
+    assert!(
+        organizations::assignments(&f.state.db, acme.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let audited = audit::list(&f.state.db, Some(bob_id), None, 100)
+        .await
+        .unwrap();
+    assert!(
+        audited
+            .iter()
+            .any(|entry| entry.kind == "organization.left" && entry.actor == "mini_program"),
+        "{audited:?}"
+    );
+}

@@ -443,7 +443,10 @@ async fn seats_give_members_licences_and_services() {
                 .unwrap()
         }
     };
-    assert_eq!(assign("solo", bob, NOW).await, Err(Refusal::NotForOrganizations));
+    assert_eq!(
+        assign("solo", bob, NOW).await,
+        Err(Refusal::NotForOrganizations)
+    );
     assert_eq!(assign("team", bob, NOW).await, Err(Refusal::NotHeld));
 
     // The organization buys what is sold to organizations, but no codes.
@@ -479,7 +482,10 @@ async fn seats_give_members_licences_and_services() {
         .await
         .unwrap();
     assert_eq!(holdings.len(), 1);
-    assert_eq!((holdings[0].entitlement.seats, holdings[0].assigned), (3, 0));
+    assert_eq!(
+        (holdings[0].entitlement.seats, holdings[0].assigned),
+        (3, 0)
+    );
 
     // A seat gives its member the product's services and licences, with the devices of a
     // member's seat.
@@ -616,7 +622,10 @@ async fn seats_beyond_a_smaller_tier_are_freed() {
             .unwrap()
             .unwrap();
     }
-    assert_eq!(organizations::trim(&pool, &TEAM, NOW + 10).await.unwrap(), 0);
+    assert_eq!(
+        organizations::trim(&pool, &TEAM, NOW + 10).await.unwrap(),
+        0
+    );
     let first = add_months(NOW, 1);
     assert_eq!(organizations::trim(&pool, &TEAM, first).await.unwrap(), 1);
     let assigned: Vec<String> = organizations::assignments(&pool, acme.id)
@@ -626,7 +635,10 @@ async fn seats_beyond_a_smaller_tier_are_freed() {
         .map(|assignment| assignment.username)
         .collect();
     assert_eq!(assigned, ["alice", "bob", "carol"]);
-    assert_eq!(audited(&pool, members[3], "organization.seat_removed").await, 1);
+    assert_eq!(
+        audited(&pool, members[3], "organization.seat_removed").await,
+        1
+    );
     // Lapsed, they stay.
     let second = add_months(first, 1);
     assert_eq!(organizations::trim(&pool, &TEAM, second).await.unwrap(), 0);
@@ -645,7 +657,9 @@ async fn deleting_the_payer_waits_and_dissolving_settles() {
     let name = |name: &str| Username::new(name).unwrap();
 
     // The payer is refused, the holder too; a member just leaves.
-    let review = deletion::review(&pool, &TEAM, alice, 10, NOW).await.unwrap();
+    let review = deletion::review(&pool, &TEAM, alice, 10, NOW)
+        .await
+        .unwrap();
     assert_eq!(
         review.blockers,
         [Blocker::PaysForOrganization {
@@ -717,12 +731,7 @@ async fn deleting_the_payer_waits_and_dissolving_settles() {
         .unwrap();
     assert!(organizations::get(&pool, acme.id).await.unwrap().is_none());
     assert!(organizations::of_user(&pool, bob).await.unwrap().is_none());
-    assert!(
-        users::by_id(&pool, acme.holder_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(users::by_id(&pool, acme.holder_id).await.unwrap().is_none());
     let kept = orders::get(&pool, order.id).await.unwrap().unwrap();
     assert!(kept.user_id < 0);
     assert_eq!(audited(&pool, bob, "organization.dissolved").await, 1);
@@ -794,14 +803,9 @@ async fn an_organizations_bill_carries_its_members_usage() {
     )
     .await
     .unwrap();
-    metering::charge(
-        &pool,
-        products,
-        hour + HOUR + metering::SETTLE_SECS,
-        100,
-    )
-    .await
-    .unwrap();
+    metering::charge(&pool, products, hour + HOUR + metering::SETTLE_SECS, 100)
+        .await
+        .unwrap();
     assert!(bills::of_user(&pool, bob, 10).await.unwrap().is_empty());
     let bill = bills::of_user(&pool, acme.holder_id, 10)
         .await

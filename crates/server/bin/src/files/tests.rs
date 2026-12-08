@@ -3985,6 +3985,7 @@ mod commerce;
 mod email;
 mod grants;
 mod oauth;
+mod organizations;
 mod pages;
 mod payments;
 mod plugins;

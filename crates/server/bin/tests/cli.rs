@@ -137,6 +137,7 @@ fn help_lists_every_subcommand() {
         "device",
         "licence",
         "mandates",
+        "org",
         "s3",
         "rescan",
     ] {
@@ -1801,4 +1802,98 @@ async fn auto_renewals_are_listed_shown_and_cancelled() {
             .unwrap();
     pool.close().await;
     assert_eq!(actors, ["cli"]);
+}
+
+#[test]
+fn organizations_are_managed_from_the_command_line() {
+    let instance = Instance::new();
+    assert!(instance.init().status.success());
+    let shown = |args: &[&str]| {
+        let output = run(&mut instance.command(args));
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let refused = |args: &[&str]| {
+        let output = run(&mut instance.command(args));
+        assert!(!output.status.success(), "{}", text(&output.stdout));
+        text(&output.stderr)
+    };
+    let add = run_with_stdin(
+        &mut instance.command(&["user", "add", "bob", "--password-stdin"]),
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let mut config = std::fs::read_to_string(instance.config()).unwrap();
+    config.push_str(
+        "\n[products.team]\nname = \"Team App\"\nclass = \"licence-only\"\n\
+         organizations = true\nseats = 2\n\n\
+         [products.team.plans.month]\nmonths = 1\n",
+    );
+    std::fs::write(instance.config(), config).unwrap();
+
+    assert!(shown(&["org", "list"]).contains("No organizations."));
+    let created = shown(&["org", "create", "Acme", "--payer", "admin"]);
+    assert!(
+        created.contains("Created organization 1 (Acme); its holder account is org-1-"),
+        "{created}"
+    );
+    assert!(
+        refused(&["org", "create", "Other", "--payer", "admin"])
+            .contains("belongs to an organization already")
+    );
+    let holder = created
+        .trim_end()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .trim_end_matches('.')
+        .to_owned();
+    // The holder is no account to sign in with: it does not show among the users.
+    assert!(!shown(&["user", "list"]).contains(&holder));
+
+    // The organization holds the product; a member gets a seat.
+    shown(&[
+        "user",
+        "entitlement",
+        &holder,
+        "--product",
+        "team",
+        "--grant",
+        "month",
+    ]);
+    assert!(
+        refused(&["org", "assign", "Acme", "bob", "--product", "team"])
+            .contains("not a member of the organization")
+    );
+    assert!(shown(&["org", "set-payer", "Acme", "bob"]).contains("bob pays for Acme now."));
+    assert!(
+        shown(&["org", "assign", "1", "admin", "--product", "team"])
+            .contains("admin has a seat of team of Acme.")
+    );
+    let show = shown(&["org", "show", "Acme"]);
+    for part in ["Organization 1: Acme", "Payer:     bob", "1 of 2", "payer"] {
+        assert!(show.contains(part), "{part} in {show}");
+    }
+    assert!(
+        show.lines()
+            .any(|line| line.starts_with("admin") && line.trim_end().ends_with("team")),
+        "{show}"
+    );
+    assert!(
+        shown(&["org", "unassign", "Acme", "admin", "--product", "team"])
+            .contains("Took back the seat of team from admin.")
+    );
+    assert!(shown(&["org", "remove", "Acme", "admin"]).contains("Removed admin from Acme."));
+    assert!(refused(&["org", "remove", "Acme", "bob"]).contains("the payer cannot leave"));
+    // Postpaid billing needs a metered product.
+    assert!(
+        refused(&["org", "billing", "Acme", "--currency", "CNY"])
+            .contains("the metered product is not sold in CNY")
+    );
+    // The payer is not deleted while it pays.
+    assert!(refused(&["user", "delete", "bob"]).contains("Acme"));
+
+    assert!(refused(&["org", "dissolve", "Acme"]).contains("--yes"));
+    assert!(shown(&["org", "dissolve", "Acme", "--yes"]).contains("Dissolved Acme."));
+    assert!(shown(&["org", "list"]).contains("No organizations."));
 }

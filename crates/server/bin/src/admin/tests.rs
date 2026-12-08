@@ -3349,3 +3349,131 @@ prices.CNY = \"0.80\"
         "{audited:?}"
     );
 }
+
+#[tokio::test]
+async fn admins_create_organizations_change_their_payer_and_dissolve_them() {
+    use gono_server_core::{Error, organizations};
+
+    let mut f = fixture().await;
+    f.state.products = Arc::new(
+        gono_server_core::products::Products::from_toml(
+            r#"
+[products.team]
+name = "Team App"
+class = "licence-only"
+organizations = true
+
+[products.team.plans.month]
+months = 1
+"#,
+        )
+        .unwrap(),
+    );
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+    let overview = browser.get(&path("/")).await;
+    assert!(
+        overview
+            .body
+            .contains(&format!("href=\"{PREFIX}/organizations\"")),
+        "{}",
+        overview.body
+    );
+    let list = browser.get(&path("/organizations")).await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert!(list.body.contains("No organization yet."), "{}", list.body);
+
+    let create = |name: &'static str, username: &'static str| {
+        [
+            ("csrf", csrf.clone()),
+            ("name", name.to_owned()),
+            ("username", username.to_owned()),
+        ]
+    };
+    let unknown = browser
+        .post(&path("/organizations"), &pairs(&create("Acme", "nobody")))
+        .await;
+    assert_eq!(unknown.location(), path("/organizations?failed=no_user"));
+    let created = browser
+        .post(&path("/organizations"), &pairs(&create("Acme", "alice")))
+        .await;
+    let acme = organizations::paid_by(&f.state.db, f.alice)
+        .await
+        .unwrap()
+        .unwrap();
+    let here = path(&format!("/organizations/{}", acme.id));
+    assert_eq!(created.location(), format!("{here}?done=created"));
+    let page = browser.get(created.location()).await;
+    for shown in [
+        "The organization was created.",
+        "Acme",
+        "alice",
+        "Holder account",
+    ] {
+        assert!(page.body.contains(shown), "{shown}: {}", page.body);
+    }
+    // One organization per account.
+    let again = browser
+        .post(&path("/organizations"), &pairs(&create("Other", "alice")))
+        .await;
+    assert_eq!(
+        again.location(),
+        path("/organizations?failed=in_organization")
+    );
+    // Its holder stays disabled.
+    let holder = users::by_id(&f.state.db, acme.holder_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        users::set_enabled(&f.state.db, &holder.username, true).await,
+        Err(Error::OrganizationHolder(..))
+    ));
+
+    // A new payer joins; alice stays a member.
+    let payer = browser
+        .post(
+            &format!("{here}/payer"),
+            &[("csrf", &csrf), ("username", "root")],
+        )
+        .await;
+    assert_eq!(payer.location(), format!("{here}?done=payer"));
+    let acme = organizations::get(&f.state.db, acme.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(acme.payer_id, f.root);
+    let alice = organizations::of_user(&f.state.db, f.alice)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!alice.payer);
+
+    // Dissolving needs the box.
+    let unconfirmed = browser
+        .post(&format!("{here}/dissolve"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(unconfirmed.location(), format!("{here}?failed=confirm"));
+    let dissolved = browser
+        .post(
+            &format!("{here}/dissolve"),
+            &[("csrf", &csrf), ("confirm", "1")],
+        )
+        .await;
+    assert_eq!(dissolved.location(), path("/organizations?done=dissolved"));
+    assert!(
+        organizations::get(&f.state.db, acme.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let audited = gono_server_core::audit::list(&f.state.db, Some(f.root), None, 50)
+        .await
+        .unwrap();
+    assert!(
+        audited
+            .iter()
+            .any(|entry| entry.kind == "organization.payer_changed" && entry.actor == "admin"),
+        "{audited:?}"
+    );
+}
