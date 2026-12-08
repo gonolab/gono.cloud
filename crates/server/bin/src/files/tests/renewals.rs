@@ -1329,3 +1329,71 @@ async fn devices_send_store_receipts_and_notifications_renew_them() {
         .await;
     assert_eq!(elsewhere.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn an_upgrade_moves_auto_renewal_to_the_higher_plan_and_asks_for_its_price() {
+    let (f, signer, mailer) = renewing().await;
+    let mut browser = Browser::new(&f.state);
+    browser.sign_in().await;
+    alice_subscribes(&f, 1).await;
+    // A month of basic, renewing automatically at ¥10.
+    super::commerce::paid(&f, orders::Kind::Plan, "month", 1).await;
+    let active = signed(&f, "month", 1000).await;
+
+    // Upgraded to pro monthly (¥30), paid at the channel.
+    let upgrade = orders::create(
+        &f.state.db,
+        &f.state.products,
+        &orders::NewOrder {
+            user_id: alice(&f).await,
+            product: "example-app",
+            kind: orders::Kind::Upgrade,
+            plan: "pro-month",
+            quantity: 1,
+            currency: "CNY",
+            coupon: None,
+            channel: CHANNEL,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    signer.pay(&upgrade.number);
+    let paid = Engine::of(&f.state).check(&upgrade, None).await.unwrap();
+    assert_eq!(paid.status, Status::Paid);
+
+    let moved = mandate(&f, active.id).await;
+    assert_eq!(moved.plan, "pro-month");
+    assert_eq!(moved.state, MandateState::AwaitingConsent);
+    assert_eq!((moved.price, moved.new_price), (1000, Some(3000)));
+    let sent = mails(&mailer, 1).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0]
+            .subject
+            .ends_with(" / Example App: accept the price of your new plan to keep renewing"),
+        "{}",
+        sent[0].subject
+    );
+    for said in [
+        "moves from Monthly to Pro monthly",
+        "from ¥10.00 to ¥30.00",
+        "/account/purchase/example-app",
+    ] {
+        assert!(sent[0].text.contains(said), "{said} in {}", sent[0].text);
+    }
+    let told = queued(&f).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, Message::RenewalPrice);
+    assert_eq!(told[0].1["amount"], 1000);
+    assert_eq!(told[0].1["new_amount"], 3000);
+
+    let page = browser.get("/account/purchase/example-app").await.text();
+    for shown in [
+        "The price went up from ¥10.00 to ¥30.00.",
+        "Accept the new price",
+    ] {
+        assert!(page.contains(shown), "{shown} in {page}");
+    }
+}
