@@ -381,7 +381,7 @@ never re-serialize the JSON.
 | `device` | string | The device's key, 64 lowercase hex digits |
 | `plan` | string | The latest grant's plan, for display |
 | `tier` | string | That plan's tier (`default` for a product without tiers) |
-| `features` | array of strings | The tier's features, at most 16, each `[a-z0-9-]{1,32}`; the product unlocks them |
+| `features` | array of strings | The tier's features, at most 16, each `[a-z0-9][a-z0-9._-]{0,63}`; the product unlocks them |
 | `paid_until` | number | Paid up until then, for display |
 | `issued_at` | number | When it was issued |
 | `expires_at` | number | The device is licensed until then (exclusive) |
