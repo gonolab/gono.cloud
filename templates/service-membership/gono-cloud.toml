@@ -1,0 +1,64 @@
+# Template T3, a service membership: the tables to add to /etc/gono-cloud/gono-cloud.toml for a
+# product "my-plus" (rename it: [a-z0-9-]{1,32}). The rest of the file (server, database,
+# [licence], [payments.*], [s3], [relay]) is the server's own: config.example.toml.
+# `gono-cloud config check` shows what the server makes of it.
+
+# What an account without a membership may store, and how long a lapsed one keeps its files.
+[quota]
+default = "1 GB"
+grace_days = 365
+
+[products.my-plus]
+name = "My Plus membership"
+name_zh = "我的会员"
+site_name = "My Plus"
+class = "licence-only"            # sold on the account pages; no devices of its own
+# The services of this server every tier opens while its time runs (service grants). An admin's
+# switches on the user page add to them; they never take a granted service away.
+services = ["files", "webdav"]
+
+[products.my-plus.tiers.member]
+rank = 1
+quota = "50 GB"
+
+# A higher tier adds services to the product's.
+[products.my-plus.tiers.plus]
+rank = 2
+quota = "500 GB"
+services = ["s3", "relay"]
+
+[products.my-plus.plans.member-month]
+tier = "member"
+months = 1
+name = "Member, monthly"
+name_zh = "会员按月"
+
+[products.my-plus.plans.member-year]
+tier = "member"
+months = 12
+name = "Member, yearly"
+name_zh = "会员按年"
+
+[products.my-plus.plans.plus-year]
+tier = "plus"
+months = 12
+name = "Plus, yearly"
+name_zh = "高级会员按年"
+
+[products.my-plus.plans.trial]
+tier = "member"
+days = 7
+trial = true
+
+[products.my-plus.sale]
+terms_url = "https://example.com/my-plus/terms"
+utc_offset = "+08:00"
+
+[products.my-plus.sale.prices.CNY]
+member-month = "10.00"
+member-year = "98.00"
+plus-year = "298.00"
+
+# The pages of ./pages: /products/my-plus, its purchase page's text and its footer.
+[pages]
+dir = "pages"

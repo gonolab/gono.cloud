@@ -9,6 +9,8 @@ with the server of the same version.
 | Template | What it sells |
 | --- | --- |
 | [subscription-licence](subscription-licence/) (T1) | An app's paid features for a period on a number of devices, checked offline with licence tokens. |
+| [perpetual-licence](perpetual-licence/) (T2) | An app's tier for good, with months of updates that holders renew; checked offline with licence tokens; no plugin. |
+| [service-membership](service-membership/) (T3) | This server's own services (files, WebDAV, S3, relay) and storage while a membership runs; no plugin. |
 | [storage-plans](storage-plans/) (T4) | Storage by size on top of a free quota, for the web files, WebDAV, the Nextcloud apps and S3; no plugin. |
 
 [docs/plugins.md](../docs/plugins.md) explains the plugins;

@@ -1,0 +1,61 @@
+# Template T2, a perpetual licence: the tables to add to /etc/gono-cloud/gono-cloud.toml for a
+# product "my-tool" (rename it: [a-z0-9-]{1,32}, the slug its apps send). The rest of the file
+# (server, database, [licence], [payments.*]) is the server's own: config.example.toml.
+# `gono-cloud config check` shows what the server makes of it.
+
+[products.my-tool]
+name = "My Tool"
+name_zh = "我的工具"
+site_name = "My Tool"
+class = "licence-only"            # licences for the app, no remote access
+seats = 3                         # devices that may hold a licence at once
+
+[products.my-tool.tiers.standard]
+rank = 1
+features = ["export"]
+
+[products.my-tool.tiers.pro]
+rank = 2
+seats = 5
+features = ["export", "batch"]
+
+# A perpetual plan gives its tier for good, with `updates_months` of updates: the licence tokens
+# carry `perpetual = true` and `updates_until`, and the app runs every release published before
+# then. Buying the plan again while holding the licence renews the updates at the renewal price.
+[products.my-tool.plans.standard]
+kind = "perpetual"
+tier = "standard"
+updates_months = 12
+name = "Standard licence"
+name_zh = "标准版永久许可"
+
+[products.my-tool.plans.pro]
+kind = "perpetual"
+tier = "pro"
+updates_months = 12
+name = "Pro licence"
+name_zh = "专业版永久许可"
+
+# A free trial runs for its days like any period; a trial of a perpetual plan does not exist.
+[products.my-tool.plans.trial]
+tier = "pro"
+days = 14
+trial = true
+
+[products.my-tool.sale]
+terms_url = "https://example.com/my-tool/terms"
+utc_offset = "+08:00"
+
+[products.my-tool.sale.prices.CNY]
+standard = "198.00"
+pro = "398.00"
+
+# What a holder of the licence pays for 12 more months of updates. Without a renewal price it
+# pays the list price again.
+[products.my-tool.sale.renewal_prices.CNY]
+standard = "68.00"
+pro = "128.00"
+
+# The pages of ./pages: /products/my-tool, its purchase page's text and its footer.
+[pages]
+dir = "pages"
