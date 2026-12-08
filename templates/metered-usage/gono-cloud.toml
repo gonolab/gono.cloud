@@ -20,6 +20,18 @@ class = "licence-only"            # sold on the account pages; no devices of its
 # meters the usage of these services, and of no other: no second product with meters may grant
 # them (README, "Several metered products").
 services = ["files", "webdav", "s3", "relay"]
+# The plugin is optional (README.md, "What the plugin adds"): build it from ./plugin, then
+# uncomment these four lines and the settings below. Its SHA-256 pins the file: change it with it.
+# plugin = "plugins/my-cloud.wasm"  # relative to this file
+# plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-cloud.wasm` prints>"
+# http_hosts = ["ops.example.com"]  # where the alerts go, and only there
+# keys = { alerts = "keys/my-cloud-alerts.key" }   # signs them (X-Gono-Signature); 0600
+
+# The plugin's settings: alerts of billing events for the operator.
+# [products.my-cloud.settings]
+# alert_url = "https://ops.example.com/gono/billing-alerts"
+# alert_kinds = ["bill.overdue"]    # credits.low and bill.issued too without it
+# alert_language = "zh"
 
 # A monthly plan for those who use the cloud every month: it includes an allowance of each meter
 # (`included` below) while it runs; usage beyond it is charged like everyone else's.

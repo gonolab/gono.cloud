@@ -3,12 +3,14 @@
 A cloud sells usage: bytes relayed at the full rate, bytes downloaded, storage by the day and
 requests. Accounts top up prepaid credits that their usage spends by the hour, or an admin lets
 an account pay afterwards on a monthly bill. A monthly plan can include an allowance of each meter.
-The engine does all of it from the configuration, so this template has no plugin.
+The engine does all of it from the configuration; an optional plugin alerts the operator to low
+credits and to bills issued or overdue.
 
 ```text
 metered-usage/
   gono-cloud.toml        # the tables to add to the server's configuration
   pages/my-cloud/        # its public pages ([pages]): home, purchase text, footer
+  plugin/                # an optional product plugin (Rust, wasm32-wasip2)
 ```
 
 ## How usage is charged
@@ -76,6 +78,53 @@ services = ["relay"]                      # relay_bytes
 Each gets its own sale, credits plans and meters; an overdue bill or spent credits of one take
 only its own services to the free tier.
 
+## What the plugin adds
+
+The plugin in `plugin/` is optional. Without it the template works as described above: the
+account is told of low credits and of its bills by mail, and the operator sees them in the admin
+UI. With it, `on-event` posts the product's `credits-low`, `bill-issued` and `bill-overdue` to an
+address of the operator's as well, off until its setting is set in `[products.my-cloud.settings]`:
+
+| Setting | What it does |
+| --- | --- |
+| `alert_url` | Where the alerts go: an `https://` URL whose host is in the product's `http_hosts`. Each is signed with HMAC-SHA256 under the product's key `alerts` when it has one (`X-Gono-Signature`, hex; `X-Gono-Event` is its `id`). |
+| `alert_kinds` | The kinds posted, such as `["bill.overdue"]`; all three without it. |
+| `alert_language` | The language of `text`: `en` (the default) or `zh`. |
+
+An alert's body:
+
+```json
+{"id": 41, "at": 1800000000, "kind": "bill.issued", "product": "my-cloud",
+ "account": {"id": 9, "username": "org-7-k3m9q2xa", "display_name": "Acme"},
+ "facts": {"number": "B12K3M9Q2XA", "amount": 12345, "currency": "CNY", "due_at": 1800604800},
+ "text": "my-cloud: bill B12K3M9Q2XA of Acme (org-7-k3m9q2xa) for 123.45 CNY was issued, due 2027-01-22."}
+```
+
+`kind` is `credits.low` (facts: `balance`, `currency`), `bill.issued` (`number`, `amount`,
+`currency`, `due_at`) or `bill.overdue` (`number`, `amount`, `currency`); amounts are in minor
+units (fen, cents). An organization's bills are its holder's, an account named `org-<id>-...`
+with the organization's name for display. `username` and `display_name` are `null` once the
+account is gone. `text` is a line for people, ready for a team chat: the receiver, an operations
+system or a small relay, passes it on. Settings hold no secrets (`docs/plugins.md`), so a chat
+robot whose URL carries its key (WeCom, DingTalk, Feishu, Slack) is reached through such a relay,
+not named in `alert_url`. A post answered with anything but 2xx is tried again later, for up to 7
+days; an alert may come twice (the same `id`). The plugin keeps no state.
+
+To use it, build it and check what it exports:
+
+```sh
+rustup target add wasm32-wasip2
+cargo build --release --target wasm32-wasip2        # in plugin/, after step 6 below
+gono-cloud plugin check target/wasm32-wasip2/release/my_cloud.wasm
+```
+
+Copy the `.wasm` next to the configuration (`plugins/my-cloud.wasm`), and uncomment `plugin`,
+`plugin_sha256` (the SHA-256 that `plugin check` printed), `http_hosts`, `keys` and the settings
+in `gono-cloud.toml`. `gono-cloud config check` shows the plugin, its hook and its host;
+`gono-cloud plugin reload` (or SIGHUP) loads a new build without a restart. The plugin's tests run
+natively (`cargo test`); the server's repository loads the built component with fake services in
+`crates/server/plugins/tests/templates/`.
+
 ## Making it yours
 
 1. Copy the directory out of the repository and rename the product: `my-cloud` in
@@ -89,7 +138,12 @@ only its own services to the free tier.
    is needed for the notices of credits and bills.
 5. Add the tables of `gono-cloud.toml` to the server's configuration and the pages to
    `[pages] dir`. `gono-cloud config check` shows the product and its meters.
+6. To use the plugin, rename its crate in `plugin/Cargo.toml` and give it the SDK of the server's
+   release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
+   "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
+   `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. Change the
+   alerts where your operations differ.
 
-Products that listen to events (`docs/plugins.md`) receive `credits-low`, `bill-issued` and
-`bill-overdue`; the plugin of [subscription-licence](../subscription-licence/) shows how to
-forward them to a webhook.
+For every event of the product, not only the billing ones, the plugin of
+[subscription-licence](../subscription-licence/) (T1) shows a webhook; its hooks combine with this
+one's in one plugin.

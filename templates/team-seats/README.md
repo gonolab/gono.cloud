@@ -47,6 +47,50 @@ team-seats/
 
 `docs/deployment.md` ("Organizations") has the details.
 
+## What the plugin adds
+
+`plugin/` holds a sample product plugin (Rust, wasm32-wasip2). It is optional: without it the
+template works as described above, and its app learns the organization only from the account
+API. With it, `on-event` follows the organization events (`member-joined`, `member-left`,
+`seat-assigned`, `seat-removed`, with the member's account) and `licence-claims` adds to the
+tokens, each part off until its setting is set in `[products.my-team.settings]`:
+
+| Setting | What it does |
+| --- | --- |
+| `seat_claims` | The licence tokens of a member with a seat carry `organization` (the organization's id) and `organization_name`, so the app knows offline which team's shared data to open (`Licence::claims`). The plugin keeps who holds a seat in its store, one key per member with a seat: up to 10 000 (the store's limit; beyond it a new seat's tokens go without the two fields, and the server log says so). It keeps them from the moment it is loaded, set or not, so turning the setting on later covers those seats; a seat assigned before the plugin was loaded counts from its next event. |
+| `directory_url` | The four events are posted there as JSON, so the app's own server can add and remove members and seats: `{"id", "at", "kind", "organization": {"id", "name"}, "reason", "account": {"id", "username", "display_name"}}`, and `tier` for seats. `kind` is `member.joined`, `member.left`, `seat.assigned` or `seat.removed`; `username` and `display_name` are `null` once the account is gone. Its host goes in `http_hosts`; posts are signed with HMAC-SHA256 under the key `directory` when the product has it (`X-Gono-Signature`, hex; `X-Gono-Event` is the `id`). A failure is tried again later, for up to 7 days. |
+
+To use it, build it and check what it exports:
+
+```sh
+rustup target add wasm32-wasip2
+cargo build --release --target wasm32-wasip2        # in plugin/, once its crate has your name
+gono-cloud plugin check target/wasm32-wasip2/release/my_team.wasm
+```
+
+Copy the `.wasm` next to the configuration (`plugins/my-team.wasm`) and add to
+`[products.my-team]` in `gono-cloud.toml`, with the SHA-256 that `plugin check` printed:
+
+```toml
+plugin = "plugins/my-team.wasm"   # relative to the configuration
+plugin_sha256 = "<the SHA-256 that `gono-cloud plugin check plugins/my-team.wasm` prints>"
+http_hosts = ["team.example.com"]                    # the directory's host, and only that one
+keys = { directory = "keys/my-team-directory.key" }  # signs its posts (X-Gono-Signature); 0600
+
+[products.my-team.settings]
+seat_claims = true                # the tokens of members with a seat name their organization
+directory_url = "https://team.example.com/gono/directory"
+```
+
+To make the crate yours, rename it in `plugin/Cargo.toml` and give it the SDK of the server's
+release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
+"https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`, `serde`
+and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. `gono-cloud config
+check` shows the plugin, its hooks and its host; `gono-cloud plugin reload` (or SIGHUP) loads a
+new build without a restart. The plugin's tests run natively (`cargo test`); the server's
+repository loads the built component with fake services in
+`crates/server/plugins/tests/templates/`.
+
 ## Making it yours
 
 1. Copy the directory out of the repository and rename the product: `my-team` in
