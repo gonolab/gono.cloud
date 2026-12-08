@@ -476,9 +476,11 @@ impl Janitor {
                 };
                 let renewing = match crate::renewals::reminder(
                     &self.db,
+                    &reminders.products,
                     &reminders.plugins,
                     &renewal,
                     due.user_id,
+                    now,
                 )
                 .await
                 {

@@ -17,7 +17,9 @@
 //!   channel where it needs a notice (`mandate-notice`), charges it from
 //!   [`mandates::CHARGE_LEAD_SECS`] before the end (`mandate-charge`), and tries a failed
 //!   charge again with backoff until the mandate ends. A higher price waits for the account's
-//!   consent (a mail asks for it), and ends the mandate at the end of the time paid without it.
+//!   consent (a mail asks for it), and ends the mandate at the end of the time paid without it;
+//!   the reminder before the end ([`reminder`]) checks the price first, so it never quotes an
+//!   old one.
 //!   Mandates cancelled here are cancelled at their channel, again until it worked.
 //! - **Cancelling** ([`Engine::cancel_mandate`]): the account page and the mini program, at any
 //!   time; the time paid stays.
@@ -44,7 +46,7 @@ use gono_server_core::{
     email, hooks,
     mandates::{self, EndReason, Mandate, NewMandate, Placed, Signed, State as MandateState},
     orders::{self, Kind, NewOrder, Order, Status},
-    products::Product,
+    products::{Product, Products},
     quotes,
     receipts::{self, Applied},
     sales::Sale,
@@ -1335,16 +1337,68 @@ pub async fn channel_label(plugins: &Plugins, channel: &str, lang: Lang) -> Stri
     channel.to_owned()
 }
 
+/// The mandate of account `user_id` for `product` at the reminder before the end of its time
+/// paid (`paid_until`). A price that went up since the account consented is noticed here, not
+/// only when the renewal order is placed: the mandate waits for the account's consent from now
+/// on (D28), so the reminder asks for it instead of quoting the old price.
+async fn mandate_at_reminder(
+    db: &Pool,
+    products: &Products,
+    user_id: i64,
+    product: &str,
+    paid_until: i64,
+    now: i64,
+) -> Result<Option<Mandate>, Error> {
+    let Some(mandate) = mandates::current(db, user_id, product).await? else {
+        return Ok(None);
+    };
+    if mandate.state == MandateState::Active
+        && mandate.renewal_order_id.is_none()
+        && let Some(price) = mandates::renewal_price(
+            db,
+            products,
+            user_id,
+            product,
+            &mandate.plan,
+            &mandate.currency,
+            now,
+        )
+        .await?
+        && price > mandate.price
+        && mandates::ask_consent(db, mandate.id, price, paid_until.max(now), now).await?
+    {
+        tracing::info!(
+            mandate = mandate.id,
+            price,
+            "a mandate's price went up; it waits for the account's consent"
+        );
+        return mandates::current(db, user_id, product).await;
+    }
+    Ok(Some(mandate))
+}
+
 /// The reminder before the end of `renewal`'s time paid when `user_id` renews it
 /// automatically: what is charged and through which channel, or the request to accept a
-/// higher price. `None` without a signed mandate: the usual reminder then.
+/// higher price ([`mandate_at_reminder`]). `None` without a signed mandate: the usual reminder
+/// then.
 pub async fn reminder(
     db: &Pool,
+    products: &Products,
     plugins: &Plugins,
     renewal: &mail::Renewal<'_>,
     user_id: i64,
+    now: i64,
 ) -> Result<Option<mail::Composed>, Error> {
-    let Some(mandate) = mandates::current(db, user_id, &renewal.product.slug).await? else {
+    let Some(mandate) = mandate_at_reminder(
+        db,
+        products,
+        user_id,
+        &renewal.product.slug,
+        renewal.paid_until,
+        now,
+    )
+    .await?
+    else {
         return Ok(None);
     };
     if let Some(new_price) = mandate.new_price {
@@ -1364,8 +1418,8 @@ pub async fn reminder(
 
 /// The mini program's reminder before the end of the time paid (`paid_until`) of `product`
 /// when account `user_id` renews it automatically: what is charged and through which channel,
-/// or the request to accept a higher price. Nothing without a signed mandate, or for a WeChat
-/// that did not subscribe to it.
+/// or the request to accept a higher price ([`mandate_at_reminder`]). Nothing without a signed
+/// mandate, or for a WeChat that did not subscribe to it.
 pub async fn remind_mini_program(
     engine: &Engine,
     user_id: i64,
@@ -1373,7 +1427,16 @@ pub async fn remind_mini_program(
     paid_until: i64,
     now: i64,
 ) -> Result<(), Error> {
-    let Some(mandate) = mandates::current(&engine.db, user_id, product).await? else {
+    let Some(mandate) = mandate_at_reminder(
+        &engine.db,
+        &engine.products,
+        user_id,
+        product,
+        paid_until,
+        now,
+    )
+    .await?
+    else {
         return Ok(());
     };
     let (message, values) = match mandate.new_price {

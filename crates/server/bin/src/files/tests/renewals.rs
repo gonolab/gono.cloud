@@ -1006,21 +1006,18 @@ async fn a_price_never_accepted_ends_the_mandate_with_the_time_paid() {
     );
 }
 
-#[tokio::test]
-async fn the_reminder_before_a_renewal_says_what_is_charged() {
+/// Grants alice a month 27 days before `now`: it ends 1 to 4 days from now, within the
+/// reminder's lead.
+async fn month_ending_soon(f: &Fixture, now: i64) {
     use gono_server_core::{
         audit::Actor,
         entitlements::{self, NewGrant, Source},
     };
 
-    let (f, _, mailer) = renewing().await;
-    let user_id = alice(&f).await;
-    let now = db::unix_now();
-    // A month granted 27 days ago ends 1 to 4 days from now.
     entitlements::grant(
         &f.state.db,
         &f.state.products,
-        user_id,
+        alice(f).await,
         &NewGrant::of(
             f.state.products.find("example-app").unwrap(),
             f.state.products.plan("example-app", "month").unwrap().1,
@@ -1031,9 +1028,11 @@ async fn the_reminder_before_a_renewal_says_what_is_charged() {
     )
     .await
     .unwrap();
-    signed(&f, "month", 1000).await;
-    alice_subscribes(&f, 1).await;
-    let janitor = Janitor {
+}
+
+/// A janitor that sends the renewal reminders through `mailer`.
+fn reminding(f: &Fixture, mailer: &Arc<MemoryMailer>) -> Janitor {
+    Janitor {
         db: f.state.db.clone(),
         uploads: f.state.uploads.clone(),
         s3: None,
@@ -1048,7 +1047,17 @@ async fn the_reminder_before_a_renewal_says_what_is_charged() {
         }),
         quota: None,
         deletions: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn the_reminder_before_a_renewal_says_what_is_charged() {
+    let (f, _, mailer) = renewing().await;
+    let now = db::unix_now();
+    month_ending_soon(&f, now).await;
+    signed(&f, "month", 1000).await;
+    alice_subscribes(&f, 1).await;
+    let janitor = reminding(&f, &mailer);
     janitor.run_once().await;
     let sent = mails(&mailer, 1).await;
     assert_eq!(sent.len(), 1, "{sent:?}");
@@ -1093,6 +1102,41 @@ async fn the_reminder_before_a_renewal_says_what_is_charged() {
     without_mail.run_once().await;
     assert_eq!(queued(&f).await[0].0, Message::RenewalReminder);
     assert_eq!(mailer.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn the_reminder_asks_for_consent_to_a_higher_price() {
+    let (f, signer, mailer) = renewing().await;
+    let now = db::unix_now();
+    month_ending_soon(&f, now).await;
+    // Consented to ¥8; the month costs ¥10 now. The reminder comes before the renewal order.
+    let active = signed(&f, "month", 800).await;
+    alice_subscribes(&f, 1).await;
+    reminding(&f, &mailer).run_once().await;
+    let waiting = mandate(&f, active.id).await;
+    assert_eq!(waiting.state, MandateState::AwaitingConsent);
+    assert_eq!(waiting.new_price, Some(1000));
+    let sent = mails(&mailer, 1).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0]
+            .subject
+            .ends_with(" / Example App: accept the new price to keep renewing"),
+        "{}",
+        sent[0].subject
+    );
+    let told = queued(&f).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, Message::RenewalPrice);
+    assert_eq!(told[0].1["amount"], 800);
+    assert_eq!(told[0].1["new_amount"], 1000);
+    // The renewal job charges nothing until the account accepts.
+    renewer(&f).run_once().await;
+    assert!(signer.noticed().is_empty());
+    assert_eq!(
+        mandate(&f, active.id).await.state,
+        MandateState::AwaitingConsent
+    );
 }
 
 #[tokio::test]

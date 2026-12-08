@@ -1816,7 +1816,9 @@ its `channels` charges.
   mail, and the time paid runs out. Mails need `[mail]` and an address on the account.
 - **A higher price** (a changed list price, an offer that ended) is never charged without the
   account's consent: auto-renewal waits, mails the account, and shows the new price with
-  "Accept the new price" on the purchase page and in the mini program. Without acceptance it
+  "Accept the new price" on the purchase page and in the mini program. The reminder 5 days
+  before the end already checks the price, so it asks for the consent instead of quoting the
+  old price. Without acceptance it
   ends when the time paid ends, with a mail. A lower price is simply charged. A plan no longer
   sold in the currency ends auto-renewal.
 - **Cancelling.** "Cancel auto-renewal" on the purchase page or in the mini program ends it at
