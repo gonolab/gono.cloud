@@ -410,6 +410,77 @@ require_two_factor` is true; during development it defaults to false ("Remote ac
   account is locked until the window passes. The account page shows its user when the password
   was right but the code was not, and when a recovery code was used.
 
+## Quotas
+
+Every account has one storage quota for everything it stores: the web file UI, WebDAV and the
+Nextcloud apps, S3 objects, and unfinished uploads (the chunks of Nextcloud uploads and the
+parts of S3 multipart uploads). Folders and empty files take no room. There are no quotas until
+the configuration gives some:
+
+```toml
+[quota]
+# What an account may store when no plan gives it more. Default: none (unlimited).
+default = "10 GB"
+# Days an account over its quota stays read-only before a cleanup may delete. Default: 365.
+grace_days = 365
+
+[products.my-drive.tiers.s200]
+rank = 2
+quota = "200 GB"   # while a plan of this tier runs
+```
+
+- **The quota of an account** is the largest `quota` of the tiers its plans run now, or
+  `default` when that is larger or no plan gives one; without either it is unlimited. A quota
+  an admin gives the account (its page in the admin UI, or `gono quota set alice "500 GB"`)
+  wins over both, larger or smaller; `gono quota set alice none` takes it away. Sizes are
+  written `"200 GB"` (powers of 1000) or `"50 GiB"` (powers of 1024).
+  [templates/storage-plans](../templates/storage-plans/) sells storage this way.
+- **Writes that do not fit are refused before their data is kept**: `507 Insufficient Storage`
+  for WebDAV and the Nextcloud apps, `QuotaExceeded` with `403` for S3, and a message in the web
+  file UI. A size announced up front (`Content-Length`, `OC-Total-Length`) is checked at once; a
+  body is cut off as soon as it passes what is left. Replacing a file frees what it held, so a
+  file can be updated close to the quota. Finishing an upload whose chunks or parts were counted
+  already always succeeds. Uploads running at the same time are each checked against what is
+  stored, so together they may pass the quota by what they carry.
+- **Reading, downloading, moving and deleting always work.** An account over its quota (after a
+  plan lapsed, a move to a smaller tier, or a smaller quota of its own) is read-only: it can
+  store nothing, not even a folder, until it fits again.
+- **What clients see.** WebDAV `PROPFIND` reports `quota-used-bytes` and
+  `quota-available-bytes` (the lesser of what the quota leaves and the server's free space),
+  the Nextcloud apps their quota, the web file UI and the account page what is stored of what
+  quota, the account API and the mini program the same ([account-api.md](account-api.md),
+  [wechat-miniprogram.md](wechat-miniprogram.md)).
+- **Grace periods.** Every ten minutes the server looks at what accounts store. An account over
+  its quota starts a grace period of `grace_days`; so does one that stores files while the file
+  services a plan gave it lapsed and no admin switched one on. It is told by mail (`[smtp]`)
+  when the grace period starts, after 30 and 90 days, then every 30 days, and 30, 7 and 1 days
+  before it ends; a notice missed while mail was off is not sent late, only the latest due one.
+  The account page and the mini program show the grace period without mail. It ends when the
+  account fits again, by a renewal, a larger plan or deleting files.
+- **Nothing is deleted on its own.** After a grace period ended, `gono quota cleanup` lists, for
+  every such account, what is beyond its quota: its unfinished uploads, then its files, least
+  recently modified first, until it fits (all of them when its file services lapsed). Only
+  with `--yes` does it delete them, for good: there is no trash. A file written after the list
+  was made stays. Each account cleaned up is audited as `quota.cleaned` (files, uploads and
+  bytes) and told by mail. Folders stay, emptied or not.
+
+```sh
+gono quota show                      # the accounts in a grace period, and when it ends
+gono quota show alice                # what alice stores, her quota and where it comes from
+gono quota set alice "1 TB"          # a quota of her own; `none` takes it away
+gono quota cleanup --dry-run         # what a cleanup would delete
+gono quota cleanup --account alice --yes
+gono quota recount                   # rebuild what accounts store (see below)
+```
+
+The admin UI shows the same on each account's page, where its own quota is set, and lists the
+accounts in a grace period under "Over quota" on the accounts page.
+
+What an account stores is kept with its files' metadata, in the same transaction as every write
+and delete, and `rescan` sets it from the disk. `gono quota recount` rebuilds it from the
+metadata and re-reads the chunks of unfinished Nextcloud uploads; run it after restoring the
+database from a backup. Both may run while the server runs.
+
 ## Service management
 
 ```sh
@@ -1186,7 +1257,8 @@ name = "Example Remote"
   slug the configuration does not name is remote.
 - **Tiers** are what an entitlement unlocks: seats (the product's when unset) and features,
   which licence tokens carry for the product to check. A higher `rank` is an upgrade. A product
-  without tiers has one, `default`. `quota` and `services` are read and kept for later releases.
+  without tiers has one, `default`. `quota` is the storage quota the tier gives while it runs
+  ([Quotas](#quotas)); `services` is read and kept for later releases.
 - **Plans** are what a grant adds: `months` (calendar months) or `days` of a tier. Their IDs
   (`a-z`, `0-9` and `-`, at most 32 characters) are what the admin UI, the CLI, activation codes
   and orders name; their names are made from their length ("Monthly", "7 days") unless `name`
@@ -1669,7 +1741,8 @@ matter: `rescan` reconciles the metadata with the files after a restore.
    replaced database. A `-wal` file from the same backup (a copy taken with the server stopped)
    belongs next to it. A MySQL dump goes into an empty database (see above).
 4. Reconcile the metadata with the restored files, as the service user:
-   `sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml rescan --all`.
+   `sudo -u gono-cloud gono-cloud --config /etc/gono-cloud/config.toml rescan --all`, then
+   `quota recount` the same way, for what the chunks of unfinished uploads hold.
 5. Start the service: `sudo systemctl start gono-cloud`.
 
 Clients notice changed ETags and synchronize. Devices keep their app passwords as long as the
@@ -1689,7 +1762,8 @@ gono rescan --all --checksums         # also compute the MD5s that are missing
 ```
 
 `rescan` adds metadata for new files and folders, removes it for missing ones, gives changed
-files new ETags, recomputes folder sizes and renames names that are not Unicode NFC to NFC. It
+files new ETags, recomputes folder sizes and what the account stores ([Quotas](#quotas)), and
+renames names that are not Unicode NFC to NFC. It
 may run while the server runs; connected clients learn about the changes through notify_push
 within a few seconds, others at their next poll.
 

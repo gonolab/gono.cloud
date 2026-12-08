@@ -84,7 +84,11 @@ The account as the device's product sees it: what the app shows on its account s
     "expires_at": 1767484800,
     "renew_after": 1765497600
   },
-  "licences_offered": true
+  "licences_offered": true,
+  "storage": {
+    "used": 5368709120, "uploads": 104857600, "quota": 53687091200,
+    "read_only": false, "grace_ends_at": null
+  }
 }
 ```
 
@@ -96,6 +100,7 @@ The account as the device's product sees it: what the app shows on its account s
 | `devices` | The account's registered devices of the product (not signed out, not revoked), this one included. `licensed_until` is set while the device holds a seat |
 | `licence` | This device's latest token while it has not expired, else `null`. An app that lost its stored token gets it back here without taking a seat |
 | `licences_offered` | Whether the server issues licences (`[licence]`) |
+| `storage` | What the account stores of its storage quota (`docs/deployment.md`, "Quotas"), in bytes: `used` counts its files and, while it has a quota, its unfinished uploads, of which `uploads`; `quota` is `null` when it is unlimited. `read_only` is `true` while it is over its quota. `grace_ends_at` is when its grace period ends, after which its files may be deleted: while it is over its quota, or its file services lapsed with files left; `null` without one. Servers before 3.4 leave `storage` out |
 
 ### 2.2 `POST /gono/v1/licence`
 

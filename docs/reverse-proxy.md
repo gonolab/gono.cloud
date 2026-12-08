@@ -173,7 +173,9 @@ Notes:
   too; otherwise every request appears to come from it, and one client's failed logins slow
   everybody down.
 - **`client_max_body_size 0`** disables the limit. To keep one, set it to at least the largest
-  file anyone uploads in a single `PUT`.
+  file anyone uploads in a single `PUT`. Storage quotas need no limit here: Gono Cloud refuses
+  an upload that does not fit the account's quota with `507` as soon as its size is known
+  ([Quotas](deployment.md#quotas)).
 - **HTTP/2** to the clients is fine; nginx speaks HTTP/1.1 to Gono Cloud. WebSockets over the
   HTTP/2 connection fall back to HTTP/1.1 automatically in today's clients.
 - nginx does not need to rewrite `Destination` headers (`COPY`, `MOVE`): Gono Cloud only uses

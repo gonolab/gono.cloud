@@ -276,7 +276,12 @@ The session's account. `Authorization: Bearer <session>`.
       },
       "seats": { "taken": 2, "limit": 5 }
     }
-  ]
+  ],
+  "storage": {
+    "used": 5473566720, "files": 5368709120, "uploads": 104857600, "quota": 53687091200,
+    "source": { "kind": "tier", "product": "my-drive", "tier": "s50" },
+    "read_only": false, "grace": null
+  }
 }
 ```
 
@@ -315,6 +320,17 @@ The session's account. `Authorization: Bearer <session>`.
   or not; [Products](#get-gonov1wechatproductsproduct) has the devices. `POST account` answers
   it too; the `account` of the answers that hand over a session (`session`, `bind`, `signup`,
   `account/restore`) leaves it out.
+- `storage` is what the account stores of its storage quota (`docs/deployment.md`, "Quotas"),
+  in bytes: `used` is `files` plus `uploads` (its unfinished uploads, counted while it has a
+  quota). `quota` is `null` when it is unlimited; `source` says where it comes from: `admin`
+  (one an admin gave the account), `tier` (the largest of the tiers it runs, with `product`
+  and `tier`), `default` (the server's), `null` when unlimited. `read_only` is `true` while it
+  is over its quota: it can still read, move and delete, but store nothing. `grace` is its
+  grace period, `null` without one: `reason` `quota` (over its quota) or `service` (its file
+  services lapsed while it stores files), `since` and `ends_at` (UNIX seconds), and `ended`,
+  after which its files may be deleted. Show it as the account page does, for example
+  "已用 5.1 GB，共 50 GB", and while `grace` is set, that the account should renew or delete
+  files before `ends_at`. Like `products`, the answers that hand over a session leave it out.
 - Each use extends the session ([Sessions](#sessions)).
 - Errors: `not_signed_in` (no `Authorization` header, not a bearer token, or no such session:
   logged out, ended by unbinding, by disabling or deleting the account, or by a newer session),
