@@ -92,8 +92,6 @@ pub enum Source {
     Trial,
     /// The product's plugin: `commerce.grant`, or text `redeem-foreign` accepted (D10).
     Plugin,
-    /// A purchase in a store (a store-style payment channel).
-    Store,
 }
 
 impl Source {
@@ -105,7 +103,6 @@ impl Source {
             Self::Order => "order",
             Self::Trial => "trial",
             Self::Plugin => "plugin",
-            Self::Store => "store",
         }
     }
 }
