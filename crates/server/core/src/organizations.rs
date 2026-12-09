@@ -1522,8 +1522,12 @@ pub async fn trim(pool: &Pool, products: &Products, now: i64) -> Result<usize> {
         let Some(organization) = get(pool, org_id).await? else {
             continue;
         };
+        // A lapsed entitlement's assignments stay, to count again when it is renewed: its
+        // add-on seats ended with its period, so its seats say nothing of them.
         let Some(entitlement) =
-            entitlements::get(pool, products, organization.holder_id, &product, now).await?
+            entitlements::get(pool, products, organization.holder_id, &product, now)
+                .await?
+                .filter(|entitlement| entitlement.is_active(now, 0))
         else {
             continue;
         };

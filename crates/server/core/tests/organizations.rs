@@ -652,6 +652,50 @@ async fn seats_beyond_a_smaller_tier_are_freed() {
 }
 
 #[tokio::test]
+async fn a_lapsed_organization_keeps_the_assignments_of_its_add_on_seats() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let acme = organizations::create(&pool, "Acme", alice, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut members = vec![alice];
+    for name in ["bob", "carol", "dave", "erin"] {
+        let member = user(&pool, name).await;
+        join(&pool, acme.id, member, NOW).await;
+        members.push(member);
+    }
+    // Three seats of the team month and two add-on seats until its end.
+    grant(&pool, &TEAM, acme.holder_id, "team", "team-month").await;
+    let ends = add_months(NOW, 1);
+    sqlx::query(
+        "UPDATE entitlements SET extra_seats = 2, extra_seats_until = ? WHERE user_id = ? \
+         AND product = 'team'",
+    )
+    .bind(ends)
+    .bind(acme.holder_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (at, member) in (NOW..).zip(&members) {
+        organizations::assign(&pool, &TEAM, acme.id, "team", *member, &by(), at)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    // Lapsed with its add-on seats: the five assignments stay, to count again when it is
+    // renewed with them.
+    assert_eq!(organizations::trim(&pool, &TEAM, ends).await.unwrap(), 0);
+    assert_eq!(
+        organizations::assignments(&pool, acme.id)
+            .await
+            .unwrap()
+            .len(),
+        5
+    );
+}
+
+#[tokio::test]
 async fn deleting_the_payer_waits_and_dissolving_settles() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;
