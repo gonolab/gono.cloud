@@ -3939,13 +3939,31 @@ async fn the_mini_program_signs_checks_and_cancels_auto_renewal() {
         json!({ "plan": "try-pro", "converts_to": "pro-month", "days": 14, "price": 3000 })
     );
 
+    // Nothing is signed before the user agreed to the terms.
+    let unagreed = mini
+        .act(
+            "POST",
+            RENEWAL,
+            &session,
+            &json!({ "plan": "month", "channel": "sign-pay" }),
+        )
+        .await;
+    assert_eq!(unagreed.status, StatusCode::CONFLICT, "{}", unagreed.json());
+    assert_eq!(unagreed.json()["error"], "agree");
+    assert!(
+        mandates::live(&f.state.db, alice(&f).await.id, "example-app")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     // Pay the first month and sign at once.
     let signing = mini
         .act(
             "POST",
             RENEWAL,
             &session,
-            &json!({ "plan": "month", "channel": "sign-pay" }),
+            &json!({ "plan": "month", "channel": "sign-pay", "agree": true }),
         )
         .await;
     assert_eq!(signing.status, StatusCode::CREATED, "{}", signing.json());
@@ -3965,7 +3983,7 @@ async fn the_mini_program_signs_checks_and_cancels_auto_renewal() {
             "POST",
             RENEWAL,
             &session,
-            &json!({ "plan": "nothing", "channel": "sign-pay" }),
+            &json!({ "plan": "nothing", "channel": "sign-pay", "agree": true }),
         )
         .await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.json());
@@ -4049,7 +4067,7 @@ async fn the_mini_program_signs_checks_and_cancels_auto_renewal() {
             "POST",
             RENEWAL,
             &session,
-            &json!({ "plan": "pro-month", "channel": "sign-pay", "trial": "try-pro" }),
+            &json!({ "plan": "pro-month", "channel": "sign-pay", "trial": "try-pro", "agree": true }),
         )
         .await;
     assert_eq!(trial.status, StatusCode::CREATED, "{}", trial.json());

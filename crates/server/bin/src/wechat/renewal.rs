@@ -5,7 +5,7 @@
 //! | Request | What it does |
 //! |---|---|
 //! | `GET /gono/v1/wechat/products/<product>/renewal?currency=&organization=` | The account's auto-renewal of the product, the channels that sign it, and the trial that needs it. |
-//! | `POST /gono/v1/wechat/products/<product>/renewal` `{plan, currency, coupon, channel, trial, organization}` | Starts signing: the first period's order (none for a trial) and the call the mini program makes. |
+//! | `POST /gono/v1/wechat/products/<product>/renewal` `{plan, currency, coupon, channel, trial, organization, agree}` | Starts signing, once the user agreed to the terms: the first period's order (none for a trial) and the call the mini program makes. |
 //! | `POST /gono/v1/wechat/products/<product>/renewal/check` `{mandate}` | Asks the channel whether it was signed (after the call). |
 //! | `POST /gono/v1/wechat/products/<product>/renewal/cancel` `{mandate}` | Cancels it; the time paid stays. |
 //! | `POST /gono/v1/wechat/products/<product>/renewal/accept` `{mandate}` | Accepts its higher price. |
@@ -196,17 +196,22 @@ struct SignRequest {
     /// For the organization the account pays for.
     #[serde(default)]
     organization: bool,
+    /// The user ticked the box under the terms of auto-renewal, as the web's checkout asks
+    /// (`renew_agree`).
+    #[serde(default)]
+    agree: bool,
 }
 
 /// `POST /gono/v1/wechat/products/<product>/renewal` `{plan, currency, coupon, channel,
-/// trial}`: starts auto-renewal of `plan` through `channel` (one of `channels`). The first
+/// trial, organization, agree}`: once the user agreed to the terms (`agree: true`), starts
+/// auto-renewal of `plan` through `channel` (one of `channels`). The first
 /// period is ordered at its quote (`coupon` counts for it only) and paid while signing; with
 /// `trial` (the trial that needs auto-renewal, `plan` the plan it converts to) nothing is paid
 /// and signing starts the trial. `201 {renewal, order, call}`: `call` is what the channel asks
 /// the mini program to do (for WeChat Pay `{"requestPayment": {...}}` to pay and sign at once,
-/// or `{"navigateToMiniProgram": {...}}` to sign); then [`check`]. `409` with `renewing`,
-/// `free_first`, `trial_used`, `no_trial` or a checkout's refusals, `403 refused`, `503
-/// channel_unavailable`.
+/// or `{"navigateToMiniProgram": {...}}` to sign); then [`check`]. `409` with `agree` (not
+/// agreed), `renewing`, `free_first`, `trial_used`, `no_trial` or a checkout's refusals, `403
+/// refused`, `503 channel_unavailable`.
 pub async fn sign(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -222,6 +227,10 @@ pub async fn sign(
         Ok(request) => request,
         Err(response) => return *response,
     };
+    // D28: nothing is signed before the user agreed to the terms the mini program shows.
+    if !request.agree {
+        return error(StatusCode::CONFLICT, "agree");
+    }
     let Some(on_sale) = crate::files::account::purchase::on_sale(&state, &slug) else {
         return error(StatusCode::NOT_FOUND, "not_found");
     };

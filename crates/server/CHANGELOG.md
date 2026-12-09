@@ -470,7 +470,8 @@ a MySQL database with `mysqldump` before upgrading**.
   with its `product`), the admin UI and `gono-cloud mandates` work as for auto-renewal; a bill
   whose charge had not started goes back to its page, and one whose charge the channel took up
   waits for the channel's answer. The mini program's `billing/autopay` takes `agree` (`409
-  agree` without it), as the Billing tab's box.
+  agree` without it), as the Billing tab's box; so does its `products/<product>/renewal`, as
+  the checkout's box of auto-renewal.
 - **Organizations renew and try** (`docs/deployment.md`, "Auto-renewal" and "Organizations"):
   the payer signs auto-renewal of an organization's plan on the Organization tab's checkout or
   in the mini program (`organization` on `renewal`). Each period's price includes the add-on

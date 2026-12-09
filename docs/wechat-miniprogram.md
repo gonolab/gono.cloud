@@ -845,7 +845,8 @@ upgrade's plan: `plan` changes, and a higher price of that plan waits for consen
 way, with the `renewal_price` message.
 
 **`POST /gono/v1/wechat/products/<product>/renewal`**
-`{"plan", "currency", "coupon", "channel", "trial", "organization"}`: starts auto-renewal of `plan` through
+`{"plan", "currency", "coupon", "channel", "trial", "organization", "agree"}`: once the user
+ticked the box under the terms above (`"agree": true`), starts auto-renewal of `plan` through
 `channel`. The first period is ordered at its quote (`coupon` counts for it only) and paid
 while signing; with `trial` (the trial's plan, `plan` the plan it converts to) nothing is paid
 and signing starts the trial. `201 {"renewal", "order", "call"}`: `order` the first period's
@@ -853,7 +854,7 @@ and signing starts the trial. `201 {"renewal", "order", "call"}`: `order` the fi
 `{"requestPayment": {...}}` (pass it to `wx.requestPayment`, which pays and signs at once) or
 `{"navigateToMiniProgram": {...}}` (pass it to `wx.navigateToMiniProgram`, WeChat's signing
 mini program). Then call `renewal/check` (and `orders/<id>/check` for the order) until it is
-`active`. `409` with `renewing` (on already), `free_first` (the first period costs nothing:
+`active`. `409` with `agree` (not agreed), `renewing` (on already), `free_first` (the first period costs nothing:
 buy it once instead), `trial_used`, `no_trial`, or a checkout's refusals; `403 refused` (the
 product's plugin), `403 not_payer` (`organization` for an account that pays for none), `503
 channel_unavailable`.
@@ -1366,7 +1367,7 @@ are limited like `bind`.
 | `no_trial` | 404, 409 | `products/<product>/trial` (404) and `renewal` (409): the plan is not a free trial on offer (for `renewal`, one that needs auto-renewal). |
 | `renewing`, `free_first` | 409 | `products/<product>/renewal`: the account renews the product automatically already; the first period costs nothing (a coupon), so it is bought once instead. `billing/autopay`: `renewing`, automatic payment of bills is on already. |
 | `not_postpaid`, `cap` | 409 | `billing/autopay`: the account is not postpaid; the cap is left out without a postpaid cap, not above zero, or above the postpaid cap. |
-| `agree` | 409 | `billing/autopay`: the user did not agree to `consent` (`agree` is not `true`). |
+| `agree` | 409 | `products/<product>/renewal`: the user did not agree to the terms of auto-renewal; `billing/autopay`: to `consent` (`agree` is not `true`). |
 | `not_awaiting` | 409 | `products/<product>/renewal/accept`: the auto-renewal waits for no consent to a price. |
 | `refused` | 403, 422 | `products/<product>/trial` and `products/<product>/orders` (403): the product's plugin refused it; a store receipt (422): its channel's plugin refused it (`reason`, `message`). |
 | `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*`, `not_for_organizations` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)); `not_for_organizations` for a purchase with `organization=true` of a product not sold to organizations, or of credits or codes. |
