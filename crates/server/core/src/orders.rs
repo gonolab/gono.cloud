@@ -880,14 +880,14 @@ pub async fn fulfil(
     // A mandate of a lower plan follows the upgrade, at the price kept just now (D50).
     let mandate = match (order.kind, &entitlement) {
         (Kind::Upgrade, Some(entitlement)) => {
-            crate::mandates::follow_upgrade_in(
-                &mut tx,
-                products,
-                &order,
-                entitlement.paid_until,
-                now,
-            )
-            .await?
+            // A perpetual licence's time paid is its update period (D44), which a mandate of
+            // its updates renews from.
+            let until = if plan.is_some_and(|plan| plan.is_perpetual()) {
+                entitlement.updates_end()
+            } else {
+                entitlement.paid_until
+            };
+            crate::mandates::follow_upgrade_in(&mut tx, products, &order, until, now).await?
         }
         _ => None,
     };

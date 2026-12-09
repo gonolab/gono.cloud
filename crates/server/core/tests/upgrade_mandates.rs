@@ -106,11 +106,18 @@ business = "50"
 name = "Tool"
 class = "licence-only"
 
-[products.tool.tiers.standard]
+[products.tool.tiers.lite]
 rank = 1
 
-[products.tool.tiers.pro]
+[products.tool.tiers.standard]
 rank = 2
+
+[products.tool.tiers.pro]
+rank = 3
+
+[products.tool.plans.lite-year]
+tier = "lite"
+months = 12
 
 [products.tool.plans.standard]
 kind = "perpetual"
@@ -123,6 +130,7 @@ tier = "pro"
 updates_months = 12
 
 [products.tool.sale.prices.CNY]
+lite-year = "40"
 standard = "300"
 pro = "500"
 
@@ -535,6 +543,54 @@ async fn a_perpetual_upgrade_moves_a_mandate_of_the_lower_licence() {
     assert_eq!((moved.id, from.as_str()), (mandate.id, "standard"));
     assert_eq!(moved.plan, "pro");
     assert_eq!((moved.price, moved.new_price), (6_800, Some(12_800)));
+}
+
+#[tokio::test]
+async fn a_moved_mandate_of_a_licence_waits_for_consent_until_its_updates_end() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let erin = user(&pool, "erin").await;
+    buy(
+        &pool,
+        &products,
+        erin,
+        ("tool", Kind::Plan, "standard"),
+        "CNY",
+        NOW,
+    )
+    .await;
+    // A year of the lower tier runs after the licence's update period.
+    let (_, lite, _) = buy(
+        &pool,
+        &products,
+        erin,
+        ("tool", Kind::Plan, "lite-year"),
+        "CNY",
+        NOW,
+    )
+    .await;
+    assert!(lite.updates_end() < lite.paid_until, "{lite:?}");
+    signed(&pool, erin, "tool", "standard", 6_800, NOW).await;
+    let (_, pro, followed) = buy(
+        &pool,
+        &products,
+        erin,
+        ("tool", Kind::Upgrade, "pro"),
+        "CNY",
+        NOW + DAY,
+    )
+    .await;
+    let Some(Followed::Consent { mandate: moved, .. }) = followed else {
+        panic!("{followed:?}");
+    };
+    assert!(pro.updates_end() < pro.paid_until, "{pro:?}");
+    assert_eq!(moved.next_at, Some(pro.updates_end()));
+    assert_eq!(
+        mandates::renews_from(&pool, &products, &moved, NOW + DAY)
+            .await
+            .unwrap(),
+        pro.updates_end()
+    );
 }
 
 #[tokio::test]

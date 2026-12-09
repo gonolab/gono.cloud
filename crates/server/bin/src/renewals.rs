@@ -968,14 +968,7 @@ impl Engine {
             .await?
             .filter(|mandate| mandate.pays == Pays::Plan)
         {
-            let until = mandates::paid_until(
-                &self.db,
-                &self.products,
-                mandate.user_id,
-                &mandate.product,
-                now,
-            )
-            .await?;
+            let until = mandates::renews_from(&self.db, &self.products, &mandate, now).await?;
             self.tell_mini_program(
                 &mandate,
                 Message::RenewalCharged,
@@ -1027,15 +1020,9 @@ impl Engine {
             mail::send_later(&mailer, to, message, "a mandate that followed an upgrade");
         }
         if let Some(new_price) = mandate.new_price {
-            let until = mandates::paid_until(
-                &self.db,
-                &self.products,
-                mandate.user_id,
-                &mandate.product,
-                now,
-            )
-            .await
-            .unwrap_or(now);
+            let until = mandates::renews_from(&self.db, &self.products, mandate, now)
+                .await
+                .unwrap_or(now);
             self.tell_mini_program(
                 mandate,
                 Message::RenewalPrice,
@@ -1155,15 +1142,9 @@ impl Engine {
                 mail::send_later(&mailer, to, message, "an auto-renewal's end");
             }
         }
-        let until = mandates::paid_until(
-            &self.db,
-            &self.products,
-            mandate.user_id,
-            &mandate.product,
-            now,
-        )
-        .await
-        .unwrap_or(now);
+        let until = mandates::renews_from(&self.db, &self.products, mandate, now)
+            .await
+            .unwrap_or(now);
         self.tell_mini_program(
             mandate,
             Message::RenewalEnded,
@@ -1238,15 +1219,9 @@ impl Engine {
         let (username, to) = users::addressee(&self.db, to).await.ok()??;
         let to = to?;
         let product = self.products.find(&mandate.product)?.clone();
-        let paid_until = mandates::paid_until(
-            &self.db,
-            &self.products,
-            mandate.user_id,
-            &mandate.product,
-            now,
-        )
-        .await
-        .ok()?;
+        let paid_until = mandates::renews_from(&self.db, &self.products, mandate, now)
+            .await
+            .ok()?;
         let organization = organizations::of_holder(&self.db, mandate.user_id)
             .await
             .ok()?
@@ -1801,15 +1776,9 @@ impl Renewer {
             );
             mail::send_later(&mailer, to, message, "a price to accept");
         }
-        let until = mandates::paid_until(
-            &engine.db,
-            &engine.products,
-            mandate.user_id,
-            &mandate.product,
-            now,
-        )
-        .await
-        .unwrap_or(now);
+        let until = mandates::renews_from(&engine.db, &engine.products, mandate, now)
+            .await
+            .unwrap_or(now);
         engine
             .tell_mini_program(
                 mandate,
