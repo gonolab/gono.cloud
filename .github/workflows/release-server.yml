@@ -132,7 +132,7 @@ jobs:
         run: |
           rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal --target "${TARGET}"
           rustup default "${RUST_TOOLCHAIN}"
-          rustup target add wasm32-wasip2  # the builtin plugins (crates/plugins)
+          rustup target add wasm32-wasip2  # the plugins (crates/plugins, templates/*/plugin)
           rustc --version
 
       # cargo-zigbuild compiles the C parts (SQLite, mimalloc) with zig's musl toolchain and links

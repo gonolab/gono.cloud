@@ -58,6 +58,10 @@ other's way.
 │                           the users' trees; access keys, ACLs, multipart uploads)
 ├── wit/                    The WIT package gono:commerce of plugins (worlds `product` and
 │                           `payment`)
+├── templates/              Product templates T1 to T6 to copy (templates/README.md): a sample
+│                           configuration, pages and an optional product plugin each. The
+│                           plugins (templates/*/plugin) are workspace members, which the
+│                           server's build also compiles for wasm32-wasip2 for the host's tests
 ├── packaging/
 │   └── server/             Release archive contents (systemd unit, README), the
 │                           install script, the packing script and the install test
