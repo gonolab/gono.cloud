@@ -217,11 +217,11 @@ pub async fn run(config_path: &Path, command: MandatesCommand) -> anyhow::Result
                     );
                 } else {
                     println!(
-                        "Cancelled mandate {} of {}, at the payment channel {} too. The time \
-                         already paid stays.",
+                        "Cancelled mandate {} of {}, at the payment channel {} too. {}",
                         ended.id,
                         account_name(&pool, ended.user_id).await?,
-                        ended.channel
+                        ended.channel,
+                        what_stays(ended.pays)
                     );
                 }
                 Ok(())
@@ -235,6 +235,14 @@ pub async fn run(config_path: &Path, command: MandatesCommand) -> anyhow::Result
 
 /// The mandate named `given`: its number in the database (`12`) or the one its channel knows
 /// (`M…`).
+/// What a cancelled mandate leaves, by what it paid.
+fn what_stays(pays: Pays) -> &'static str {
+    match pays {
+        Pays::Plan => "The time already paid stays.",
+        Pays::Bills => "Bills already paid stay paid; later bills are paid on their pages.",
+    }
+}
+
 async fn find(pool: &db::Pool, given: &str) -> anyhow::Result<Mandate> {
     let found = match given.parse::<i64>() {
         Ok(id) => mandates::get(pool, id).await?,
@@ -292,4 +300,16 @@ async fn account_name(pool: &db::Pool, user_id: i64) -> anyhow::Result<String> {
     Ok(users::by_id(pool, user_id)
         .await?
         .map_or_else(|| "(deleted)".to_owned(), |user| user.username.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_mandate_of_bills_keeps_no_time() {
+        assert_eq!(what_stays(Pays::Plan), "The time already paid stays.");
+        assert!(!what_stays(Pays::Bills).contains("time"));
+        assert!(what_stays(Pays::Bills).contains("later bills are paid on their pages"));
+    }
 }
