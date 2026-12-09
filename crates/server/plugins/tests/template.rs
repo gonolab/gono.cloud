@@ -53,6 +53,7 @@ impl Commerce for FakeCommerce {
                 trial: false,
                 perpetual: false,
                 updates_until: None,
+                licence_tier: None,
             }),
             2 => Some(Entitlement {
                 plan: "pro-year".into(),
@@ -64,6 +65,7 @@ impl Commerce for FakeCommerce {
                 trial: false,
                 perpetual: false,
                 updates_until: None,
+                licence_tier: None,
             }),
             _ => None,
         })

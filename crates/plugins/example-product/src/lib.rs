@@ -225,6 +225,7 @@ impl Product for Example {
                         "tier": entitlement.as_ref().map(|e| e.tier.clone()),
                         "paid_until": entitlement.as_ref().map(|e| e.paid_until),
                         "updates_until": entitlement.as_ref().and_then(|e| e.updates_until),
+                        "licence_tier": entitlement.as_ref().and_then(|e| e.licence_tier.clone()),
                         "organization": organization,
                         "storage": storage,
                     }),

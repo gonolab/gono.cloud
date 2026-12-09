@@ -86,6 +86,7 @@ pub fn entitlement(plan: &str, tier: &str, paid_until: i64) -> Entitlement {
         trial: false,
         perpetual: false,
         updates_until: None,
+        licence_tier: None,
     }
 }
 

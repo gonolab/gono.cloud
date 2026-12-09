@@ -25,6 +25,7 @@ fn licence(tier: &str, updates_until: i64, paid_until: i64) -> Entitlement {
     Entitlement {
         perpetual: true,
         updates_until: Some(updates_until),
+        licence_tier: Some(tier.into()),
         ..entitlement(tier, tier, paid_until)
     }
 }
@@ -94,8 +95,19 @@ async fn renewing_on_time_and_buying_in_the_launch_add_months() {
     assert_eq!(months(1, "pro", GrantSource::Order).await, launch);
     assert_eq!(months(2, "standard", GrantSource::Order).await, launch);
     assert_eq!(months(3, "pro", GrantSource::Order).await, launch);
-    // A Pro trial runs: the entitlement shows the trial, so buying Pro is no renewal.
+    // A Pro trial runs over the Standard licence: buying Pro is an upgrade, buying Standard
+    // renews the licence (`licence-tier`).
     assert_eq!(months(4, "pro", GrantSource::Order).await, launch);
+    assert_eq!(
+        months(4, "standard", GrantSource::Order).await,
+        (
+            20,
+            Some(
+                "renewed before the updates ended: 2 more months; launch offer: 6 more months"
+                    .into()
+            )
+        )
+    );
     // The Pro updates ended: the Standard time after them does not make it on time.
     assert_eq!(months(5, "pro", GrantSource::Order).await, launch);
     // Codes, trials and admins give what the plan says.

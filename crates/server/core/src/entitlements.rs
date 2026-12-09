@@ -150,6 +150,9 @@ pub struct Entitlement {
     /// releases are covered: the end of the last time of its tier or a higher one, which is
     /// `paid_until` unless time of a lower tier (a subscription) runs after it.
     pub updates_until: Option<i64>,
+    /// Of a perpetual licence: its own tier, which `tier` names only while no time of that tier
+    /// or a higher one runs (such as a higher tier's trial).
+    pub licence_tier: Option<String>,
     /// The services of the server it grants now (template T3): those of the tier whose period
     /// runs and of the product ([`crate::service_grants`]); none while no period runs.
     pub services: Services,
@@ -285,6 +288,7 @@ impl EntitlementRow {
             updated_at: self.updated_at,
             perpetual: licence.is_some(),
             updates_until,
+            licence_tier: licence.map(|(licence_tier, _)| licence_tier),
             services,
         }
     }

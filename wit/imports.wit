@@ -347,6 +347,9 @@ interface commerce {
         /// one counts (a renewal of the updates, a subscription of such a tier); time of a
         /// lower tier does not. None without a licence.
         updates-until: option<timestamp>,
+        /// Of a perpetual licence: its own tier, which `tier` names only while no time of that
+        /// tier or a higher one runs (such as a higher tier's trial). None without a licence.
+        licence-tier: option<string>,
     }
 
     enum order-status {

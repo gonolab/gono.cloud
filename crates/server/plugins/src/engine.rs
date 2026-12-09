@@ -561,6 +561,7 @@ fn entitlement(entitlement: &entitlements::Entitlement) -> Entitlement {
         seats: seats_u32(entitlement.seats),
         perpetual: entitlement.perpetual,
         updates_until: entitlement.updates_until,
+        licence_tier: entitlement.licence_tier.clone(),
     }
 }
 

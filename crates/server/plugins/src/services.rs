@@ -414,6 +414,8 @@ pub struct Entitlement {
     pub seats: u32,
     pub perpetual: bool,
     pub updates_until: Option<Timestamp>,
+    /// Of a perpetual licence: its own tier, whatever tier runs now.
+    pub licence_tier: Option<String>,
 }
 
 /// The state of an order.

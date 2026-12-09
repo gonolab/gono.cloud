@@ -175,6 +175,7 @@ async fn commerce_tells_the_tiers_ahead_and_a_licences_update_time() {
             seats: large.seats,
             perpetual: false,
             updates_until: None,
+            licence_tier: None,
         }
     );
     // A lower tier waits for the higher one's end.
@@ -192,4 +193,5 @@ async fn commerce_tells_the_tiers_ahead_and_a_licences_update_time() {
     assert!(licence.perpetual);
     assert_eq!(licence.tier, "large");
     assert_eq!(licence.updates_until, Some(add_months(now, 12)));
+    assert_eq!(licence.licence_tier.as_deref(), Some("large"));
 }

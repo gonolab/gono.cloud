@@ -62,18 +62,13 @@ fn load() -> Settings {
 }
 
 /// Whether a licence of `tier` bought at `now` renews the updates of the licence the account
-/// holds (its `entitlement` before the grant): a perpetual licence of the same tier whose update
-/// time (`updates-until`) runs until after now. Time of a lower tier, such as a subscription
-/// beside the licence, lengthens its paid time but not its update time.
-///
-/// The entitlement names the tier that runs now, which is the licence's unless time of a higher
-/// tier runs, such as a free trial: a holder in such a trial is not seen as renewing. A product
-/// that also sold periods of a higher tier would compare with the tier the licence holds,
-/// which the entitlement does not name then.
+/// holds (its `entitlement` before the grant): a perpetual licence of the same tier
+/// (`licence-tier`, whatever tier runs now, such as a higher tier's free trial) whose update time
+/// (`updates-until`) runs until after now. Time of a lower tier, such as a subscription beside
+/// the licence, lengthens its paid time but not its update time.
 pub fn renews_early(entitlement: &Entitlement, tier: &str, now: i64) -> bool {
     entitlement.perpetual
-        && !entitlement.trial
-        && entitlement.tier == tier
+        && entitlement.licence_tier.as_deref() == Some(tier)
         && entitlement
             .updates_until
             .is_some_and(|updates_until| updates_until > now)
@@ -149,6 +144,7 @@ mod tests {
             seats: 3,
             perpetual: true,
             updates_until: Some(updates_until),
+            licence_tier: Some("standard".into()),
         }
     }
 
@@ -162,6 +158,7 @@ mod tests {
         let subscription = Entitlement {
             perpetual: false,
             updates_until: None,
+            licence_tier: None,
             ..licence(NOW + 1)
         };
         assert!(!renews_early(&subscription, "standard", NOW));
@@ -172,7 +169,8 @@ mod tests {
             ..licence(NOW - 1)
         };
         assert!(!renews_early(&beside, "standard", NOW));
-        // A trial of Pro runs over the Standard licence.
+        // A trial of Pro runs over the Standard licence: buying Pro is an upgrade, buying
+        // Standard renews the licence.
         let trial = Entitlement {
             plan: "trial".into(),
             tier: "pro".into(),
@@ -180,6 +178,7 @@ mod tests {
             ..licence(NOW + 1)
         };
         assert!(!renews_early(&trial, "pro", NOW));
+        assert!(renews_early(&trial, "standard", NOW));
     }
 
     #[test]

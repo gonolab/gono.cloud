@@ -543,6 +543,7 @@ fn entitlement(entitlement: services::Entitlement) -> commerce::Entitlement {
         seats: entitlement.seats,
         perpetual: entitlement.perpetual,
         updates_until: entitlement.updates_until,
+        licence_tier: entitlement.licence_tier,
     }
 }
 

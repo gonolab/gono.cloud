@@ -629,6 +629,7 @@ impl Commerce for FakeCommerce {
             trial: false,
             perpetual: false,
             updates_until: None,
+            licence_tier: None,
         }))
     }
 
@@ -932,6 +933,7 @@ async fn the_example_product_answers_every_hook() {
             "tier": "pro",
             "paid_until": NOW + 86400,
             "updates_until": null,
+            "licence_tier": null,
             "organization": "Acme",
             "storage": {"used": 2_000_000_000_u64, "quota": 5_000_000_000_u64, "read_only": false},
         })
