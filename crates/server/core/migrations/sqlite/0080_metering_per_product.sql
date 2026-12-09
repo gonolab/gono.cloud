@@ -5,8 +5,8 @@
 -- Each product with meters meters the usage of the services it grants and is paid for on its
 -- own: an account has a billing account (currency, balance, postpaid terms, free tier) per
 -- product, a ledger and monthly bills per product. Rows written before this migration name no
--- product (''): the server gives them to its first product with meters, by slug, when it
--- starts (`metering::keep_services`); before, one product at most had meters.
+-- product ('') and stay so: only development databases have them, since no release before
+-- 4.0.0 metered usage.
 
 -- What each account used of each product, meter and hour, as each instance counted it.
 CREATE TABLE usage_counters_next (

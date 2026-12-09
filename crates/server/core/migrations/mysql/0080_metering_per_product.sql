@@ -1,6 +1,5 @@
 -- Several products may meter usage: the MySQL twin of `../sqlite/0080_metering_per_product.sql`,
--- which explains the change. Rows written before it name no product (''), until the server
--- gives them to its first product with meters when it starts.
+-- which explains the change. Rows written before it name no product ('') and stay so.
 
 ALTER TABLE usage_counters
     ADD COLUMN product VARCHAR(32) NOT NULL DEFAULT '' AFTER user_id,
