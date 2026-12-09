@@ -360,6 +360,34 @@ async fn a_licence_is_reminded_of_the_end_of_its_updates_then_of_the_lower_time(
 }
 
 #[tokio::test]
+async fn licences_whose_updates_run_on_do_not_hold_back_an_update_end() {
+    let (_dir, pool) = fixture().await;
+    // Renewed updates: the first period ends in a year, the updates a year later.
+    let mut renewed = Vec::new();
+    for name in ["carol", "dave", "erin"] {
+        let id = user(&pool, name).await;
+        grant(&pool, id, "standard", NOW).await;
+        grant(&pool, id, "standard", NOW + DAY).await;
+        renewed.push(id);
+    }
+    // Alice's updates end in a year, before her month of the lower tier.
+    let alice = user(&pool, "alice").await;
+    grant(&pool, alice, "pro", NOW).await;
+    grant(&pool, alice, "standard-month", NOW).await;
+    assert!(renewed.iter().all(|id| *id < alice));
+
+    let updates = add_months(NOW, 12);
+    let found = sales::due_reminders(&pool, &REGISTRY, &[PRODUCT], updates - DAY, 2)
+        .await
+        .unwrap();
+    let told: Vec<_> = found
+        .iter()
+        .map(|due| (due.user_id, due.paid_until, due.perpetual))
+        .collect();
+    assert_eq!(told, [(alice, updates, true)]);
+}
+
+#[tokio::test]
 async fn a_lower_subscription_beside_a_licence_gives_no_update_time() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;

@@ -582,25 +582,63 @@ pub async fn due_reminders(
         .fetch_all(pool)
         .await?;
     // Perpetual licences whose update period may end soon, before time of a lower tier does:
-    // a period ends soon and before the entitlement's end, and nothing since was told.
+    // a period ends soon and before the entitlement's end, and nothing since was told. The query
+    // also matches a period the updates run on past (a renewal), which only the entitlement
+    // tells apart: the matches are paged through until `limit` are due, so that such false
+    // matches cannot hold back the licences after them.
     let updates = format!(
         "{select} WHERE e.product IN ({marks}) AND e.perpetual_tier IS NOT NULL \
-         AND u.enabled = 1 AND EXISTS (SELECT 1 FROM entitlement_periods p \
+         AND u.enabled = 1 AND (e.user_id > ? OR (e.user_id = ? AND e.product > ?)) \
+         AND EXISTS (SELECT 1 FROM entitlement_periods p \
           WHERE p.user_id = e.user_id AND p.product = e.product AND p.ends_at > ? \
           AND p.ends_at <= ? AND p.ends_at < e.paid_until \
           AND (e.reminded_until IS NULL OR e.reminded_until < p.ends_at)) \
-         ORDER BY e.user_id LIMIT ?"
+         ORDER BY e.user_id, e.product LIMIT ?"
     );
-    let mut query = sqlx::query_as::<_, DueRow>(sqlx::AssertSqlSafe(updates));
-    for slug in slugs {
-        query = query.bind(*slug);
+    let mut licences = Vec::new();
+    let mut after = (i64::MIN, String::new());
+    while i64::try_from(licences.len()).unwrap_or(i64::MAX) < limit {
+        let mut query = sqlx::query_as::<_, DueRow>(sqlx::AssertSqlSafe(updates.as_str()));
+        for slug in slugs {
+            query = query.bind(*slug);
+        }
+        let page = query
+            .bind(after.0)
+            .bind(after.0)
+            .bind(after.1.as_str())
+            .bind(now)
+            .bind(window)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?;
+        let last_page = i64::try_from(page.len()).unwrap_or(i64::MAX) < limit;
+        for row in page {
+            after = (row.user_id, row.product.0.clone());
+            let Some(entitlement) =
+                crate::entitlements::get(pool, products, row.user_id, &row.product, now).await?
+            else {
+                continue;
+            };
+            let end = entitlement.updates_end();
+            if end < row.paid_until
+                && ends_soon(end, now)
+                && row.reminded_until.is_none_or(|told| told < end)
+            {
+                licences.push(Due {
+                    user_id: row.user_id,
+                    username: row.username.0,
+                    email: row.email.map(|email| email.0),
+                    product: row.product.0,
+                    paid_until: end,
+                    trial: false,
+                    perpetual: true,
+                });
+            }
+        }
+        if last_page {
+            break;
+        }
     }
-    let licences = query
-        .bind(now)
-        .bind(window)
-        .bind(limit)
-        .fetch_all(pool)
-        .await?;
 
     let mut due = Vec::with_capacity(rows.len() + licences.len());
     for row in rows {
@@ -621,28 +659,7 @@ pub async fn due_reminders(
             perpetual,
         });
     }
-    for row in licences {
-        let Some(entitlement) =
-            crate::entitlements::get(pool, products, row.user_id, &row.product, now).await?
-        else {
-            continue;
-        };
-        let end = entitlement.updates_end();
-        if end < row.paid_until
-            && ends_soon(end, now)
-            && row.reminded_until.is_none_or(|told| told < end)
-        {
-            due.push(Due {
-                user_id: row.user_id,
-                username: row.username.0,
-                email: row.email.map(|email| email.0),
-                product: row.product.0,
-                paid_until: end,
-                trial: false,
-                perpetual: true,
-            });
-        }
-    }
+    due.extend(licences);
     due.sort_unstable_by_key(|due| (due.paid_until, due.user_id));
     due.truncate(usize::try_from(limit).unwrap_or(0));
     Ok(due)
