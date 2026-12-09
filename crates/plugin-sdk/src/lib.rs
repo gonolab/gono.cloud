@@ -11,7 +11,8 @@
 //! crate-type = ["cdylib"]
 //!
 //! [dependencies]
-//! gono-plugin-sdk = { version = "3", features = ["product"] }   # or "payment"
+//! # The tag of the server release the plugin is for; `features`: "payment" or "product".
+//! gono-plugin-sdk = { git = "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }
 //! ```
 //!
 //! ```ignore

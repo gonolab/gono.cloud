@@ -38,9 +38,12 @@ perpetual-licence/
   licence when it ends.
 - **Refunds.** A full refund of the order that made the licence takes the licence back; refunding
   a renewal takes back only its update time.
-- **Reminders.** 5 days before the update period ends the account gets "updates end soon" by mail
-  (and the event `entitlement-ending`); at its end the event `entitlement-lapsed`, which for a
-  perpetual licence means the update period ended, not the licence.
+- **Reminders.** 5 days before the update period ends the account gets "updates end soon" by mail:
+  the updates end, the licence stays. Time of a lower tier that runs after the update period (a
+  subscription beside the licence) is told of again 5 days before it ends, as the end of a
+  subscription. Plugins hear `entitlement-ending` and `entitlement-lapsed` at the end of the time
+  paid: the end of the update period (the updates end there, not the licence), or the end of
+  that lower tier's time when it runs longer.
 
 ## In the app
 
@@ -70,9 +73,9 @@ Both add up, and the audit log notes each grant they lengthened. The plugin keep
 account's entitlement tells whether a purchase renews the licence it holds: a perpetual licence
 (`perpetual`) of the tier bought whose update time (`updates-until`) still runs. Time of a lower
 tier never lengthens the update time, so a subscription beside the licence does not make a late
-renewal an early one. The entitlement names the tier that runs now, which is the licence's
-unless time of a higher tier runs, such as a trial of Pro: a holder that buys Pro during that
-trial is not taken for renewing.
+renewal an early one. The licence's tier is the entitlement's `licence-tier`, whatever tier
+runs now: during a trial of Pro, a Standard holder that buys Standard renews early, and one that
+buys Pro upgrades.
 
 To use it, build it and check what it exports:
 
@@ -101,11 +104,27 @@ services in `crates/server/plugins/tests/templates/`.
    `[licence]` to sign the tokens.
 4. Add the tables of `gono-cloud.toml` to the server's configuration and the pages to
    `[pages] dir`. `gono-cloud config check` shows the plans as "perpetual, 12 months of updates".
-5. To use the plugin, rename its crate in `plugin/Cargo.toml` and give it the SDK of the server's
-   release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
-   "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
-   `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. Change its
-   rules where your product differs.
+5. To use the plugin, give it a `plugin/Cargo.toml` of its own, under your crate's name. The one
+   here takes its version, edition, dependencies and lints from this repository's workspace,
+   which a copy does not have; the SDK is not on crates.io and comes from the server's release:
+
+   ```toml
+   [package]
+   name = "my-tool"
+   version = "0.1.0"
+   edition = "2024"
+
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   # The tag of the server release the plugin is for.
+   gono-plugin-sdk = { git = "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }
+   serde = { version = "1", features = ["derive"] }
+   serde_json = "1"
+   ```
+
+   Change its rules where your product differs.
 
 For fields of your own in the licence tokens or a webhook of every event, the plugin of
 [subscription-licence](../subscription-licence/) (T1) shows how; its hooks combine with this one's

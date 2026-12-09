@@ -45,8 +45,9 @@ metered-usage/
 - **Postpaid bills**: an admin lets an account pay afterwards (the user page of the admin UI),
   with an optional cap a month. Its usage goes on a bill per month, issued when the month ends
   (`bill-issued`, a mail) and due `[billing] due_days` later; a reminder goes out a day before.
-  A bill not paid by then is overdue (`bill-overdue`): the account falls to its free tier until
-  it is paid. Usage beyond the cap is not billed, and the account falls to its free tier for the
+  A bill not paid by then is overdue (`bill-overdue`): the product's metered services fall to
+  their free tier until it is paid, for the accounts that billing account pays for; what a plan
+  or an admin's switch grants stays. Usage beyond the cap is not billed, and the account falls to its free tier for the
   rest of the month. Bills are paid like orders, on the account's billing page or in the mini
   program.
 - **Refunds**: refunding a top-up takes its credits back (the balance may go below zero); a full
@@ -88,7 +89,7 @@ address of the operator's as well, off until its setting is set in `[products.my
 | Setting | What it does |
 | --- | --- |
 | `alert_url` | Where the alerts go: an `https://` URL whose host is in the product's `http_hosts`. Each is signed with HMAC-SHA256 under the product's key `alerts` when it has one (`X-Gono-Signature`, hex; `X-Gono-Event` is its `id`). |
-| `alert_kinds` | The kinds posted, such as `["bill.overdue"]`; all three without it. |
+| `alert_kinds` | The kinds posted, by the names of the alert's `kind`: `credits.low`, `bill.issued` and `bill.overdue`, such as `["bill.overdue"]`; all three without it. An event's name such as `bill-overdue` matches none, and nothing is posted. |
 | `alert_language` | The language of `text`: `en` (the default) or `zh`. |
 
 An alert's body:
@@ -138,11 +139,27 @@ natively (`cargo test`); the server's repository loads the built component with 
    is needed for the notices of credits and bills.
 5. Add the tables of `gono-cloud.toml` to the server's configuration and the pages to
    `[pages] dir`. `gono-cloud config check` shows the product and its meters.
-6. To use the plugin, rename its crate in `plugin/Cargo.toml` and give it the SDK of the server's
-   release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
-   "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
-   `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. Change the
-   alerts where your operations differ.
+6. To use the plugin, give it a `plugin/Cargo.toml` of its own, under your crate's name. The one
+   here takes its version, edition, dependencies and lints from this repository's workspace,
+   which a copy does not have; the SDK is not on crates.io and comes from the server's release:
+
+   ```toml
+   [package]
+   name = "my-cloud"
+   version = "0.1.0"
+   edition = "2024"
+
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   # The tag of the server release the plugin is for.
+   gono-plugin-sdk = { git = "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }
+   serde = { version = "1", features = ["derive"] }
+   serde_json = "1"
+   ```
+
+   Change the alerts where your operations differ.
 
 For every event of the product, not only the billing ones, the plugin of
 [subscription-licence](../subscription-licence/) (T1) shows a webhook; its hooks combine with this

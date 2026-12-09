@@ -8,8 +8,9 @@
 //!   `bill-issued` and `bill-overdue` of the product are posted there as JSON: the facts, the
 //!   account as `accounts.get` names it (an organization's bills are its holder's, named
 //!   `org-<id>-...` with the organization's name for display), and a line of `text` for people,
-//!   in `alert_language` (`en`, the default, or `zh`). `alert_kinds` limits the kinds posted,
-//!   such as `["bill.overdue"]`. Posts are signed with HMAC-SHA256 under the key `alerts` when the
+//!   in `alert_language` (`en`, the default, or `zh`). `alert_kinds` limits the kinds posted, by
+//!   the names of the alert's `kind` (`credits.low`, `bill.issued`, `bill.overdue`), such as
+//!   `["bill.overdue"]`. Posts are signed with HMAC-SHA256 under the key `alerts` when the
 //!   product has one (`X-Gono-Signature`, hex), so the receiver (an operations system, or a small
 //!   relay into a team chat) knows they are the server's. Settings hold no secrets, so a chat
 //!   robot whose URL carries its key is reached through such a relay, not named here.

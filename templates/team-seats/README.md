@@ -88,13 +88,29 @@ Copy the `.wasm` next to the configuration (`plugins/my-team.wasm`), and uncomme
 in `gono-cloud.toml`; leave out `http_hosts`, `keys` and `directory_url` if only `seat_claims` is
 wanted.
 
-To make the crate yours, rename it in `plugin/Cargo.toml` and give it the SDK of the server's
-release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
-"https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`, `serde`
-and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. `gono-cloud config
-check` shows the plugin, its hooks and its host; `gono-cloud plugin reload` (or SIGHUP) loads a
-new build without a restart. The plugin's tests run natively (`cargo test`); the server's
-repository loads the built component with fake services in
+To make the crate yours, give it a `plugin/Cargo.toml` of its own, under your crate's name. The
+one here takes its version, edition, dependencies and lints from this repository's workspace,
+which a copy does not have; the SDK is not on crates.io and comes from the server's release:
+
+```toml
+[package]
+name = "my-team"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The tag of the server release the plugin is for.
+gono-plugin-sdk = { git = "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+```
+
+`gono-cloud config check` shows the plugin, its hooks and its host; `gono-cloud plugin reload` (or
+SIGHUP) loads a new build without a restart. The plugin's tests run natively (`cargo test`); the
+server's repository loads the built component with fake services in
 `crates/server/plugins/tests/templates/`.
 
 ## Making it yours

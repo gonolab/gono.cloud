@@ -3,19 +3,24 @@
 An app sells its paid features for a period: plans by the month or the year, of one or more tiers,
 on a number of devices at once. Buyers pay on the account pages (or in the WeChat mini program),
 redeem activation codes, try the product for free once, and the app checks its licence token
-offline. The engine does all of that from the configuration; the plugin adds what such a product
-usually wants on top.
+offline. The engine does all of that from the configuration; an optional plugin adds what such a
+product usually wants on top.
 
 ```text
 subscription-licence/
   gono-cloud.toml        # the tables to add to the server's configuration
   pages/my-app/          # its public pages ([pages]): home, how to cancel, purchase text, footer
-  plugin/                # the product plugin (Rust, wasm32-wasip2)
+  plugin/                # an optional product plugin (Rust, wasm32-wasip2)
 ```
 
 ## What the plugin adds
 
-Every part is off until its setting is set in `[products.<slug>.settings]`:
+The plugin in `plugin/` is optional. Without it the template works as described above, and the
+licence tokens carry the engine's fields only: no limit on paying ahead, no first-order bonus, no
+webhook, and no licence page or status endpoint. To go without it, leave out `plugin`,
+`plugin_sha256`, `http_hosts`, `keys` and the `[products.my-app.settings]` tables of
+`gono-cloud.toml`: they are for a product with a plugin. With it, every part is off until its
+setting is set in `[products.<slug>.settings]`:
 
 | Setting | Hook | What it does |
 | --- | --- | --- |
@@ -57,10 +62,25 @@ tells.
 
 1. Copy the directory out of the repository and rename the product: `my-app` in
    `gono-cloud.toml`, the folder `pages/my-app` and the links in its pages.
-2. Rename the crate in `plugin/Cargo.toml`, and give it the SDK of the server's release instead of
-   the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
-   "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
-   `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys.
+2. Give the plugin a `plugin/Cargo.toml` of its own, under your crate's name. The one here takes
+   its version, edition, dependencies and lints from this repository's workspace, which a copy
+   does not have; the SDK is not on crates.io and comes from the server's release:
+
+   ```toml
+   [package]
+   name = "my-app"
+   version = "0.1.0"
+   edition = "2024"
+
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   # The tag of the server release the plugin is for.
+   gono-plugin-sdk = { git = "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }
+   serde = { version = "1", features = ["derive"] }
+   serde_json = "1"
+   ```
 3. Change the plugin where your product differs: its texts, its page, another rule in `may_buy`,
    a hook more (`redeem` and `redeem-foreign` keep their defaults here; the example product in
    `crates/plugins/example-product` has partner codes). The server calls only the hooks listed

@@ -92,11 +92,27 @@ repository loads the built component with fake services in
    grace periods.
 5. Add the tables of `gono-cloud.toml` to the server's configuration and the pages to
    `[pages] dir`. `gono-cloud config check` shows the quota settings and the product.
-6. To use the plugin, rename its crate in `plugin/Cargo.toml` and give it the SDK of the server's
-   release instead of the workspace's (the SDK is not on crates.io): `gono-plugin-sdk = { git =
-   "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }`,
-   `serde` and `serde_json` by version, and drop `[lints]` and the `.workspace` keys. Give
-   `sizes_gb` your tiers' sizes.
+6. To use the plugin, give it a `plugin/Cargo.toml` of its own, under your crate's name. The one
+   here takes its version, edition, dependencies and lints from this repository's workspace,
+   which a copy does not have; the SDK is not on crates.io and comes from the server's release:
+
+   ```toml
+   [package]
+   name = "my-drive"
+   version = "0.1.0"
+   edition = "2024"
+
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   # The tag of the server release the plugin is for.
+   gono-plugin-sdk = { git = "https://github.com/gonolab/gono.cloud", tag = "server-vX.Y.Z", features = ["product"] }
+   serde = { version = "1", features = ["derive"] }
+   serde_json = "1"
+   ```
+
+   Give `sizes_gb` your tiers' sizes.
 
 For more rules (a webhook of every event, a first-order bonus), the plugin of
 [subscription-licence](../subscription-licence/) (T1) shows how; its hooks combine with this one's

@@ -3,8 +3,8 @@
 # [payments.*]) is the server's own: config.example.toml. `gono-cloud config check` shows what the
 # server makes of it, the meters included.
 
-# How long an issued bill may wait for its payment before the account falls to its free tier, and
-# how long the books of deleted accounts (orders, credits ledger, bills) are kept.
+# How long an issued bill may wait for its payment before the metered services fall to their free
+# tier, and how long the books of deleted accounts (orders, credits ledger, bills) are kept.
 [billing]
 due_days = 7
 retention_years = 10
@@ -30,7 +30,7 @@ services = ["files", "webdav", "s3", "relay"]
 # The plugin's settings: alerts of billing events for the operator.
 # [products.my-cloud.settings]
 # alert_url = "https://ops.example.com/gono/billing-alerts"
-# alert_kinds = ["bill.overdue"]    # credits.low and bill.issued too without it
+# alert_kinds = ["bill.overdue"]    # credits.low, bill.issued or bill.overdue; all three without it
 # alert_language = "zh"
 
 # A monthly plan for those who use the cloud every month: it includes an allowance of each meter
