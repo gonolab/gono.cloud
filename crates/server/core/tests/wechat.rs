@@ -1368,6 +1368,7 @@ async fn renewal_messages_are_queued_for_the_wechat_that_subscribed() {
         Message::RenewalFailed,
         Message::RenewalPrice,
         Message::RenewalEnded,
+        Message::RenewalChanged,
     ];
     let accepted: Vec<(Message, &str)> = renewals.iter().map(|message| (*message, "tR")).collect();
     wechat::subscribe(&pool, identity, &accepted, NOW)

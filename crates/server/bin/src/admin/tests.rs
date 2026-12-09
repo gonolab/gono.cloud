@@ -3530,3 +3530,59 @@ months = 1
         "{audited:?}"
     );
 }
+
+#[tokio::test]
+async fn admins_grant_no_credits_plan_as_time() {
+    let mut f = fixture().await;
+    offer_products(&mut f).await;
+    f.state.products = Arc::new(
+        gono_server_core::products::Products::from_toml(&format!(
+            "{SELLING}
+[products.example-app.plans.credits-50]
+credits = true
+
+[products.example-app.meters.relay_bytes]
+unit = \"1 GB\"
+prices.CNY = \"0.80\"
+",
+            SELLING = SELLING.replace(
+                "class = \"licence-only\"\n",
+                "class = \"licence-only\"\nservices = [\"relay\"]\n",
+            )
+        ))
+        .unwrap(),
+    );
+    let grant = path("/users/alice/entitlements/example-app/grant");
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.root().await;
+
+    // Credits are bought, not granted as time: the form offers the plans of time only.
+    let page = browser.get(&path("/users/alice")).await;
+    assert!(
+        page.body.contains(r#"<option value="month">"#),
+        "{}",
+        page.body
+    );
+    assert!(
+        !page.body.contains(r#"value="credits-50""#),
+        "{}",
+        page.body
+    );
+    let refused = browser
+        .post(&grant, &[("csrf", &csrf), ("plan", "credits-50")])
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.body.contains("Choose a plan"), "{}", refused.body);
+    assert!(
+        gono_server_core::entitlements::get(
+            &f.state.db,
+            &f.state.products,
+            f.alice,
+            "example-app",
+            db::unix_now()
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+}

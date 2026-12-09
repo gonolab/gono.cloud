@@ -1911,6 +1911,9 @@ name = "Drive"
 class = "licence-only"
 services = ["files", "webdav", "s3"]
 
+[products.drive.plans.month]
+months = 1
+
 [products.drive.plans.credits-50]
 credits = true
 
@@ -1938,6 +1941,23 @@ prices.USD = "1"
 "#,
     );
     std::fs::write(instance.config(), config).unwrap();
+
+    // Credits are bought, not granted as time.
+    let refused = run(&mut instance.command(&[
+        "user",
+        "entitlement",
+        "admin",
+        "--product",
+        "drive",
+        "--grant",
+        "credits-50",
+    ]));
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused.stderr).contains("drive has no plan \"credits-50\"; its plans are month"),
+        "{}",
+        text(&refused.stderr)
+    );
 
     assert!(shown(&["user", "billing", "admin"]).contains("admin has no billing account."));
     let created = shown(&["org", "create", "Acme", "--payer", "admin"]);

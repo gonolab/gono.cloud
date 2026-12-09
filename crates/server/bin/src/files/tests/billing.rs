@@ -24,13 +24,12 @@ use super::{
 
 const GB: u64 = 1_000_000_000;
 
-/// [`REGISTRY`] with meters that grant the web files and the relay, a credits plan and the
-/// channel `fake-pay`.
+/// [`REGISTRY`] with meters that grant the web files and the relay, a credits plan, which
+/// names no tier of the product's tiers (a top-up grants no time), and the channel `fake-pay`.
 pub(super) fn registry() -> String {
     format!(
         "{}
 [products.example-app.plans.credits-50]
-tier = \"basic\"
 credits = true
 name = \"Credits ¥50\"
 
