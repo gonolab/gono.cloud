@@ -385,8 +385,9 @@ a MySQL database with `mysqldump` before upgrading**.
   bought now" (or a note beside a perpetual plan among others), and the mini program's quotes
   of a perpetual plan carry `updates_until`.
 - `export_product!(Plugin, hooks: [...])` of the plugin SDK, and the optional `hooks` export of
-  the `product` world: a plugin says which hooks it implements, and the server calls only
-  those and queues events only for one that implements `on-event`. `gono-cloud plugin check`
+  the `product` world: a plugin names the hooks it implements, and the server calls only
+  those and queues events only for one that implements `on-event`; a name that is no hook of
+  the server refuses the plugin. `gono-cloud plugin check`
   prints the hooks. Plugins without the export load as before.
 - **Organizations** (`docs/deployment.md`, "Organizations"): an organization has a name, one
   payer and members who accepted an invitation (a code or a link, for one person, valid 7
@@ -447,8 +448,9 @@ a MySQL database with `mysqldump` before upgrading**.
   (`may-buy`, with the tiers' sizes in its settings); T5 posts signed alerts of low credits and of
   bills for the operator (`on-event`); T6 may sell to organizations only (`may-buy`,
   `organizations_only`), names the organization in the tokens of members with a seat
-  (`licence-claims`, from the seat events) and posts a signed directory of members and seats for
-  the app's server (`on-event`). Each README says what its template does without it.
+  (`licence-claims`, from the organization the server tells it) and posts a signed directory of
+  members and seats for the app's server (`on-event`). Each README says what its template does
+  without it.
 - Migration 55: `organizations`, `organization_members`, `organization_invitations` and
   `organization_seats`.
 - Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
@@ -520,6 +522,23 @@ a MySQL database with `mysqldump` before upgrading**.
   top-up, up to the credits bought, in the top-up's ledger entry with its note; audited as
   `credits.bonus`. A refund of the top-up takes the bonus back with the credits, in proportion
   for part of the price.
+- **The WIT is complete and frozen** (`gono:commerce@1.0.0`, `docs/plugins.md`, "Versions"):
+  purchases, grants, `order-paid` and `commerce.order` say what an order buys (`order-kind`:
+  `plan`, `upgrade`, `seats`, `codes`, `credits`, `bill`) and how many (`quantity`);
+  `commerce.order` tells what its refunds gave back (`refunded`) and when it was paid
+  (`paid-at`); `licence-claims` is told the entitlement the token licenses, an organization's
+  through a seat with the organization (`licence`); a `store-purchase` may name the account
+  the store's data names (`account`), which the server uses for a notification of a
+  subscription that no receipt named an account for; a `mandate` has its `period`; the payer's
+  openid is `payer.platform-id`; `hooks.implemented` lists hook names; events the WIT has no
+  case for, and clients, order kinds and grant sources of later servers, come as `other`; the
+  grant source `store`, which no grant had, is gone. Later servers add interfaces and
+  functions only.
+- A product plugin's `commerce.grant` refuses a credits plan (`invalid`), and its `revoke` of
+  an upgrade tells the account that its auto-renewal moved back, by mail and the mini program's
+  `renewal_changed`, as an admin's refund does.
+- The plugin store holds 100 000 keys per plugin that have not expired, up from 10 000;
+  `docs/plugins.md` says to give marks of handled events an expiry.
 
 ### Changed
 
