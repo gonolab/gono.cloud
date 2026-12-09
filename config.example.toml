@@ -233,6 +233,8 @@ allowed_endpoints = []
 # organizations = false           # sold to organizations, whose seats count members (docs/deployment.md,
 #                                 # "Organizations"; templates/team-seats). Default: false
 # member_devices = 5              # devices of each member with a seat, 1 to 50. Default: 5
+# services = ["relay"]            # opened while a plan of any tier runs, and while its metered
+#                                 # usage is paid for; its meters count these services' usage
 # The product's plugin (docs/plugins.md): a component file, pinned by its SHA-256
 # (`gono-cloud plugin check <file>` prints it). templates/subscription-licence is one to copy.
 # plugin = "plugins/example-app.wasm"
@@ -272,6 +274,8 @@ allowed_endpoints = []
 # channels = ["wechat-pay"]       # payment channels ([payments.<id>]) that take its orders
 # [products.example-app.sale.prices.CNY]
 # pro-year = "198.80"
+# pro-licence = "298.00"
+# credits-50 = "50.00"            # a top-up adds what it costs to the credits
 # [products.example-app.sale.offer]
 # starts = 2027-01-01T00:00:00+08:00
 # ends = 2027-04-01T00:00:00+08:00
@@ -286,6 +290,9 @@ allowed_endpoints = []
 # tier = "pro"
 # days = 7
 # trial = true                    # free, once per account and product; has no price
+# trial_mandate = true            # starts once auto-renewal of converts_to is signed, at a
+#                                 # channel of the sale that signs mandates. Default: false
+# converts_to = "pro-year"        # the period plan it turns into, and renews as, when it ends
 #
 # [products.example-app.coupons.spring]
 # A coupon typed at checkout as its name. Batches of random ones: `gono-cloud coupons create`.
@@ -298,26 +305,32 @@ allowed_endpoints = []
 # [products.example-app.meters.relay_bytes]
 # Metered usage, charged hourly to prepaid credits or to a monthly bill (docs/deployment.md,
 # "Metered usage"). A product with meters needs a sale, whose currencies price them, and meters
-# the usage of the services it grants: several products may have meters, each for services of
-# its own, paid for on its own. The meters: relay_bytes (full-rate relaying), download_bytes
-# (S3, direct links, WebDAV and the file UI), storage_gb_days (sampled hourly, in GB-days) and
-# requests (S3, WebDAV, direct links and the file UI).
+# the usage of the services it grants (its own `services`, not its tiers'): several products
+# may have meters, each for services of its own. Each is paid for on its own: an account has a
+# billing account per product with meters, in one currency, with its own credits and bills. The
+# meters: relay_bytes (full-rate relaying), download_bytes (S3, direct links, WebDAV and the
+# file UI), storage_gb_days (sampled hourly, in GB-days) and requests (S3, WebDAV, direct links
+# and the file UI).
 # unit = "1 GB"                   # what a price is for; for requests a number like 10000;
 #                                 # for storage a size stored for days, like "1 GB-day"
 # included = "10 GB"              # free each month with an active plan; storage: "300 GB-days"
 # prices.CNY = "0.80"
 #
 # [products.example-app.plans.credits-50]
-# credits = true                  # a top-up: its price is added to the account's credits
-# (with credits-50 = "50.00" in [products.example-app.sale.prices.CNY])
+# credits = true                  # a top-up of the account's credits of this product, which
+#                                 # pay for its usage only
+# tier = "pro"                    # a tier of the product, though a top-up gives no time of it
 
 # [billing]
 # How long the orders of deleted accounts, with their refunds and coupon uses, are kept without
 # the account, after their last change: 1 to 30 years. Also their credits ledger and bills.
 # Default: 10
 # retention_years = 10
-# How many days an issued bill of metered usage may wait for its payment before the account
-# falls to its free tier: 1 to 90. Default: 7
+# How many days an issued bill of metered usage may wait for its payment: 1 to 90. Until an
+# overdue bill is paid, its product's metered services fall to their free tier, and only for the
+# accounts whose usage that billing account pays: its own account while that pays for itself, a
+# postpaid organization's members while the organization pays. Services that an entitlement, a
+# seat or an admin's switch grants stay. Default: 7
 # due_days = 7
 
 [s3]
@@ -527,13 +540,16 @@ key_file = "two-factor.key"
 # currencies = ["CNY"]
 # The only hosts the plugin may send HTTPS requests to.
 # http_hosts = ["api.mch.weixin.qq.com"]
-# Handed to the plugin as JSON. No secrets: those are key files. `papay` turns on auto-renewal
-# (委托代扣, docs/plugins.md, "Auto-renewal") for a merchant that has it: plan_id is the
-# template's ID (模板ID); bills_plan_id, optional, a template of non-fixed amounts (非固定金额)
-# for automatic payment of bills (docs/deployment.md, "Automatic payment of bills"); sign_type
-# how API v2 requests are signed ("HMAC-SHA256", the default, or "MD5"). Leave papay out
-# without 委托代扣.
-# settings = { mchid = "1900000000", serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1", appid = "wx0000000000000000", platform_key_id = "PUB_KEY_ID_0000000000000000000000000000", papay = { plan_id = "12535", bills_plan_id = "12536", sign_type = "HMAC-SHA256" } }
+# Handed to the plugin as JSON. No secrets: those are key files. appid is what browsers pay
+# through (a 公众号, 网站应用 or app bound to the merchant); mini_program_appid, the mini
+# program's AppID ([wechat] app_id), lets the mini program pay (JSAPI); h5 = true, for a
+# merchant with H5 payments (H5 支付), sends phones' browsers to WeChat's page instead of the QR
+# code. `papay` turns on auto-renewal (委托代扣, docs/plugins.md, "Auto-renewal") for a merchant
+# that has it: plan_id is the template's ID (模板ID); bills_plan_id, optional, a template of
+# non-fixed amounts (非固定金额) for automatic payment of bills (docs/deployment.md, "Automatic
+# payment of bills"); sign_type how API v2 requests are signed ("HMAC-SHA256", the default, or
+# "MD5"). Leave papay out without 委托代扣.
+# settings = { mchid = "1900000000", serial_no = "5157F09EFDC096DE15EBE81A47057A7232F1B8E1", appid = "wx0000000000000000", mini_program_appid = "wx1111111111111111", platform_key_id = "PUB_KEY_ID_0000000000000000000000000000", h5 = true, papay = { plan_id = "12535", bills_plan_id = "12536", sign_type = "HMAC-SHA256" } }
 # Key files by name (relative paths start in this file's directory); the plugin names them and
 # never sees their bytes. Keep them 0600 or 0640. api-v2 (the API v2 key, a file of its 32
 # characters) only with papay.
@@ -547,7 +563,7 @@ key_file = "two-factor.key"
 # plugin_sha256 = "9f2c..."      # what gono-cloud plugin check prints
 # currencies = ["CNY"]
 # [payments.example-store.skus]
-# "example.pro.month" = { product = "example-app", plan = "pro-month" }
+# "example.pro.year" = { product = "example-app", plan = "pro-year" }
 
 # [pages]
 # Public pages of the products, Markdown files written by the operator: /products/<slug>/<page>,
