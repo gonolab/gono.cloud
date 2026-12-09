@@ -22,8 +22,10 @@ pub const MAX_KEY_BYTES: usize = 255;
 /// The largest value, in bytes.
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 
-/// The most keys (that have not expired) a plugin holds.
-pub const MAX_KEYS: i64 = 10_000;
+/// The most keys (that have not expired) a plugin holds: room for a mark of every event a busy
+/// product hears within the weeks such marks live, besides the plugin's own data. Each new key
+/// counts the owner's keys in its write transaction, which keeps this bounded.
+pub const MAX_KEYS: i64 = 100_000;
 
 /// The most keys [`list_keys`] returns at once.
 pub const MAX_LIST: u32 = 1000;

@@ -197,7 +197,7 @@ async fn limits_hold() {
 async fn a_full_store_refuses_new_keys_but_not_changes() {
     let (_dir, pool) = fixture().await;
     let owner = plugin_store::owner("product", "example");
-    // Fill the store directly: 10 000 single puts would make the test slow.
+    // Fill the store directly: as many single puts would make the test slow.
     let mut tx = db::begin_immediate(&pool).await.unwrap();
     for chunk in (0..plugin_store::MAX_KEYS).collect::<Vec<_>>().chunks(500) {
         let mut sql = String::from(
