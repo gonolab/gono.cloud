@@ -1278,18 +1278,35 @@ pub enum Placed {
     Higher(i64),
     /// The plan is no longer sold in the mandate's currency.
     NotSold,
-    /// The mandate is not active, or charges a period already.
+    /// The mandate is not active, or charges a period already: its renewal order, or one it
+    /// let go whose charge the channel may still take ([`place_renewal`]).
     NotActive,
 }
 
 /// Places the order of the next period of active mandate `id` at what its account pays now
 /// ([`renewal_price`]), open for [`RENEWAL_ORDER_SECS`]; the mandate charges it.
+///
+/// Nothing while an order of the mandate that the channel was asked to charge is still pending
+/// ([`Placed::NotActive`]): a renewal order it let go as it moved to another plan (an upgrade
+/// it followed, or a full refund of one that moved it back) or waited for consent. The channel
+/// may still take that charge, and a new order would charge the period twice; the payment
+/// watcher settles it, and the next period is placed afterwards.
 pub async fn place_renewal(pool: &Pool, products: &Products, id: i64, now: i64) -> Result<Placed> {
     let mut tx = db::begin_immediate(pool).await?;
     let Some(mandate) = get_in(&mut tx, id).await? else {
         return Ok(Placed::NotActive);
     };
     if mandate.state != State::Active || mandate.renewal_order_id.is_some() {
+        return Ok(Placed::NotActive);
+    }
+    let charging: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM orders WHERE mandate_id = ? AND status = 'pending' \
+         AND pay_method IS NOT NULL LIMIT 1",
+    )
+    .bind(mandate.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if charging.is_some() {
         return Ok(Placed::NotActive);
     }
     let ask = Ask {

@@ -3,9 +3,10 @@
 //! the mandate to the upgrade's plan, at its price when that is not above the consented one,
 //! waiting for consent when it is, ending when the plan is not sold in the mandate's currency;
 //! a renewal of the lower plan waiting for its charge is closed, one whose charge is under way
-//! waits for its channel's answer; a full refund of the upgrade moves the mandate back, two
-//! upgrades refunded latest first each to the plan before it; an organization's price includes its add-on seats; a perpetual
-//! upgrade moves a mandate of the lower perpetual plan.
+//! waits for its channel's answer, and the next period waits for it too; a full refund of the
+//! upgrade moves the mandate back, two upgrades refunded latest first each to the plan before
+//! it; an organization's price includes its add-on seats; a perpetual upgrade moves a mandate
+//! of the lower perpetual plan.
 
 use gono_server_core::{
     Username,
@@ -729,4 +730,99 @@ async fn a_renewal_whose_charge_is_under_way_waits_for_its_channel_when_the_mand
             .iter()
             .any(|due| due.id == renewal.id)
     );
+}
+
+/// A renewal order that a mandate let go while its charge was under way, as it followed an
+/// upgrade or a full refund moved it back, may still be paid: the next period of the plan the
+/// mandate renews now is not placed until the channel settled that charge, or it would charge
+/// the period twice.
+#[tokio::test]
+async fn a_charge_let_go_holds_the_next_renewal_until_it_is_settled() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let alice = user(&pool, "alice").await;
+    let (_, basic, _) = buy(
+        &pool,
+        &products,
+        alice,
+        ("app", Kind::Plan, "month"),
+        "CNY",
+        NOW,
+    )
+    .await;
+    // Consented to 50 yuan: Pro's 30 needs no new consent.
+    let mandate = signed(&pool, alice, "app", "month", 5_000, NOW).await;
+    let renew_at = basic.paid_until - mandates::RENEW_LEAD_SECS;
+    let Placed::Order(month) = mandates::place_renewal(&pool, &products, mandate.id, renew_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no renewal order");
+    };
+    assert!(
+        orders::set_payment(&pool, month.id, "mandate", None, renew_at + 10)
+            .await
+            .unwrap()
+    );
+
+    // The upgrade moves the mandate to Pro, and lets the month's charge go on.
+    let at = renew_at + 60;
+    let (upgrade, _, followed) = buy(
+        &pool,
+        &products,
+        alice,
+        ("app", Kind::Upgrade, "pro-month"),
+        "CNY",
+        at,
+    )
+    .await;
+    let Some(Followed::Moved { mandate: moved, .. }) = followed else {
+        panic!("{followed:?}");
+    };
+    assert_eq!((moved.state, moved.renewal_order_id), (State::Active, None));
+    assert_eq!(
+        mandates::place_renewal(&pool, &products, mandate.id, at + 60)
+            .await
+            .unwrap(),
+        Placed::NotActive
+    );
+    // The channel did not take it: Pro's period is placed.
+    assert!(orders::close(&pool, month.id, at + 120).await.unwrap());
+    let Placed::Order(pro) = mandates::place_renewal(&pool, &products, mandate.id, at + 180)
+        .await
+        .unwrap()
+    else {
+        panic!("no renewal order of Pro");
+    };
+    assert_eq!(pro.plan, "pro-month");
+    assert!(
+        orders::set_payment(&pool, pro.id, "mandate", None, at + 190)
+            .await
+            .unwrap()
+    );
+
+    // A full refund of the upgrade moves the mandate back to the month while Pro's charge is
+    // under way: the month waits for it too.
+    refund_in_full(&pool, &products, &upgrade, at + 240).await;
+    let back = get(&pool, mandate.id).await;
+    assert_eq!(
+        (back.plan.as_str(), back.state, back.renewal_order_id),
+        ("month", State::Active, None)
+    );
+    let pending = orders::get(&pool, pro.id).await.unwrap().unwrap();
+    assert_eq!(pending.status, Status::Pending);
+    assert_eq!(
+        mandates::place_renewal(&pool, &products, mandate.id, at + 300)
+            .await
+            .unwrap(),
+        Placed::NotActive
+    );
+    assert!(orders::close(&pool, pro.id, at + 360).await.unwrap());
+    let Placed::Order(again) = mandates::place_renewal(&pool, &products, mandate.id, at + 420)
+        .await
+        .unwrap()
+    else {
+        panic!("no renewal order of the month");
+    };
+    assert_eq!(again.plan, "month");
 }

@@ -1551,7 +1551,11 @@ impl Renewer {
                 }
                 Ok(())
             }
-            Placed::NotActive => Ok(()),
+            // A charge it let go may still be taken: looked at again as a charge under way,
+            // once the payment watcher had time to settle it.
+            Placed::NotActive => {
+                mandates::schedule(db, mandate.id, now + CHARGE_WAIT_SECS, now).await
+            }
         }
     }
 
