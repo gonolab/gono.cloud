@@ -719,7 +719,7 @@ async fn migration_75_opens_the_history_of_assigned_seats() {
 }
 
 #[tokio::test]
-async fn migration_80_keeps_the_books_of_metered_usage_for_the_metered_product() {
+async fn migration_80_keeps_the_books_of_metered_usage() {
     let dir = tempfile::tempdir().unwrap();
     let config = db::testing::config(dir.path()).await;
     let pool = db::connect(&config, OpenMode::CreateIfMissing)
@@ -791,7 +791,9 @@ async fn migration_80_keeps_the_books_of_metered_usage_for_the_metered_product()
             .unwrap();
     assert_eq!((balance, postpaid.0), (500, true));
 
-    // When the server starts, the first product with meters takes them over.
+    // When the server starts, it writes the services metered usage grants. The rows of before
+    // stay as they are: only development databases have them, since no release before 4.0.0
+    // metered usage.
     let products_config = gono_server_core::products::Products::from_toml(
         r#"
 [products.zz-relay]
@@ -823,11 +825,7 @@ prices.CNY = "0.10"
     gono_server_core::metering::keep_services(&pool, &products_config)
         .await
         .unwrap();
-    let named: Vec<_> = tables
-        .iter()
-        .map(|table| (*table, vec!["drive".to_owned()]))
-        .collect();
-    assert_eq!(products(&pool).await, named);
+    assert_eq!(products(&pool).await, unnamed);
     let services: Vec<(Text, Text)> =
         sqlx::query_as("SELECT product, service FROM metered_services ORDER BY product, service")
             .fetch_all(&pool)

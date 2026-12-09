@@ -472,9 +472,6 @@ pub fn offset_of(product: &Product) -> i64 {
 /// `metered_services`: each product with meters and its own `services`, with direct connections
 /// when they include the relay. The server does it when it starts, after the migrations, so that
 /// every check reads the configuration it runs with.
-///
-/// The books of metered usage written before several products could meter it (migration 0080)
-/// name no product; the first product with meters, by slug, takes them over here.
 pub async fn keep_services(pool: &Pool, products: &Products) -> Result<()> {
     let mut tx = db::begin_immediate(pool).await?;
     sqlx::query("DELETE FROM metered_services")
@@ -490,22 +487,6 @@ pub async fn keep_services(pool: &Pool, products: &Products) -> Result<()> {
                 .bind(service.as_str())
                 .execute(&mut *tx)
                 .await?;
-        }
-    }
-    if let Some(product) = products.metered().next() {
-        for table in [
-            "billing_accounts",
-            "credit_entries",
-            "bills",
-            "usage_charges",
-            "usage_counters",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {table} SET product = ? WHERE product = ''"
-            )))
-            .bind(&product.slug)
-            .execute(&mut *tx)
-            .await?;
         }
     }
     tx.commit().await?;
