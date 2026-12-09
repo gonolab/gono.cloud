@@ -27,7 +27,8 @@ interface product-types {
         plan: string,
         /// The paid order's id.
         order: s64,
-        /// The credits it buys: the plan's list price, in the currency of the account's credits.
+        /// The credits it buys: the plan's list price, in the order's currency. A top-up in
+        /// another currency than the account's credits adds nothing, and its bonus neither.
         credits: money,
         /// What the buyer paid: less than `credits` with a coupon.
         paid: money,

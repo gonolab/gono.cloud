@@ -77,11 +77,11 @@ webhook = "keys/example-app/webhook.key"
 | Field | |
 | --- | --- |
 | `plugin` | `builtin:<name>`, or the path of a `.wasm` file (relative to the configuration file). |
-| `plugin_sha256` | Required for a file, refused for a builtin: the file's SHA-256 in hex. A file whose hash differs is not loaded, so replacing it takes a change of the configuration too. A built-in plugin is not pinned (kept as built): it is part of the binary, so checking the binary's release checks it, and upgrading the server upgrades it. |
+| `plugin_sha256` | Required for a file, refused for a builtin: the file's SHA-256 in hex. A file whose hash differs is not loaded, so replacing it takes a change of the configuration too. A built-in plugin is not pinned: it is part of the binary, so checking the binary's release checks it, and upgrading the server upgrades it. |
 | `currencies` | The ISO 4217 codes the channel charges. |
 | `http_hosts` | The only hosts the plugin may send requests to: `host`, or `host:port` for a port other than 443. Empty: no requests. |
 | `settings` | A table handed to the plugin as JSON (`context.settings`). No secrets: anyone who can read the log of `config check` sees them. |
-| `keys` | Key files by name, relative to the configuration file. The server reads them; the plugin passes the name to `crypto` and never sees the bytes. Keep them `0600` or `0640`: the server warns about files every user can read, and not about files its group may read, since `0640` owned by root with the service's group is the documented setup (kept as built). |
+| `keys` | Key files by name, relative to the configuration file. The server reads them; the plugin passes the name to `crypto` and never sees the bytes. Keep them `0600` or `0640`: the server warns about files every user can read, and not about files its group may read, since `0640` owned by root with the service's group is the documented setup. |
 | `skus` | Store channels: each store product id and the product and plan it buys. |
 | `wechat` | `true` lets the plugin use the `wechat` import (the mini program's virtual payment); needs `[wechat]`. |
 | `allow_grant` | Products: `true` lets the plugin grant, set seats and revoke through `commerce`. Default `false`. A `redeem-foreign` answer grants without it ([Product plugins in the engine](#product-plugins-in-the-engine)). |
@@ -141,7 +141,7 @@ api-v3 = "keys/wechatpay/api-v3.key"
 | `mchid` | The merchant number (商户号). |
 | `serial_no` | The serial number of the merchant's API certificate (商户 API 证书序列号), in hex. |
 | `appid` | The AppID that Native and H5 payments are made for: a 公众号, 网站应用 or app bound to the merchant. Without it, browsers get no WeChat Pay method. |
-| `mini_program_appid` | The mini program's AppID (`[wechat] appid`), bound to the merchant. Without it, the mini program gets no method. |
+| `mini_program_appid` | The mini program's AppID (`[wechat] app_id`), bound to the merchant. Without it, the mini program gets no method. |
 | `platform_key_id` | The ID of WeChat Pay's public key (`PUB_KEY_ID_...`, 微信支付公钥模式). Leave it out for merchants that verify with platform certificates (平台证书模式): the plugin then fetches them from `/v3/certificates`, checks their signature, and keeps them for 12 hours in its store. |
 | `h5` | `true` when the merchant has H5 payments (H5 支付): phones' browsers get WeChat's page instead of the QR code. |
 
@@ -525,9 +525,9 @@ change its grant as `adjust-grant` may, which is asked after it. **`redeem-forei
 for text that is no code of the engine: the plugin of the device's product when an app
 redeems, otherwise each plugin that exports it in the order of the product slugs, until one
 answers. Its grant must be a plan of its own product; the engine grants it with the source
-`plugin` and the plugin's reference, cut to its first 64 characters. It needs no `allow_grant`
-(kept as built): an account typed the code, and choosing the plugin for the product is the
-operator's opt-in to the codes it accepts; `allow_grant` is for grants nobody asked for, through
+`plugin` and the plugin's reference, cut to its first 64 characters. It needs no `allow_grant`:
+an account typed the code, and choosing the plugin for the product is the operator's opt-in to
+the codes it accepts; `allow_grant` is for grants nobody asked for, through
 `commerce`. A plugin keeps the codes it accepted in `store` (`store.add`) so that each is used
 once. A refusal is shown as `code_refused` (`account-api.md`).
 
@@ -539,8 +539,8 @@ the bonus's `amount` with the credits in the same ledger entry, so the balance, 
 credits bought, and the `note` (at most 200 characters without control characters) is kept with
 the entry for the account and admins to read. A bonus is recorded in the audit log
 (`credits.bonus`, actor `plugin`). It is part of the balance like the rest: spent on usage,
-forfeited when the account is deleted (D19), and taken back by a refund of the top-up with the
-credits it came with, in proportion for a refund of part of the price (D20). A top-up in
+forfeited when the account is deleted, and taken back by a refund of the top-up with the
+credits it came with, in proportion for a refund of part of the price. A top-up in
 another currency than the account's adds nothing (an admin sees it), so it gets no bonus either.
 
 **`commerce`** reads the product's entitlements and orders (newest first; `number` is the order's
@@ -550,7 +550,8 @@ is a trial, the seats, and the tier that follows when another one does (`next-ti
 `tier-until`, when the current one gives way, such as a smaller tier bought to run after a larger
 one). Of a perpetual licence (`perpetual`) it gives the end of the update period
 (`updates-until`): the end of the last time of the licence's tier or a higher one, which time of
-a lower tier (a subscription beside the licence) never lengthens. With
+a lower tier (a subscription beside the licence) never lengthens; and the licence's own tier
+(`licence-tier`), which `tier` names only while no time of that tier or a higher one runs. With
 `allow_grant`, `grant` grants a plan as an admin would, `set-seats` sets the base seats of an
 entitlement (1 to 50; devices that hold a seat keep it) and `revoke` takes back what a paid order
 granted, as a full refund without money does. Each is recorded in the account's audit log with the
@@ -614,16 +615,16 @@ plugins; a product without such a plugin gets none, and none are kept for it:
 | `order-paid` | an order of the product was paid |
 | `order-refunded` | it was refunded, in full or in part |
 | `entitlement-granted` | any grant, with `paid-until` and seats afterwards |
-| `entitlement-ending` | the time paid ends within the renewal reminder's window (5 days), once per end; of a perpetual licence, its update period |
-| `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it; of a perpetual licence the update period ended, and the licence stays |
+| `entitlement-ending` | the time paid ends within the renewal reminder's window (5 days), once per end; of a perpetual licence, its update period, or the time of a lower tier that runs after it |
+| `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it; of a perpetual licence the update period ended (or the time of a lower tier after it), and the licence stays |
 | `device-registered`, `device-removed` | a device of the product joined or left the account |
 | `account-deleting`, `account-deleted` | the account asked to be deleted, or was (to every listening product) |
 | `mandate-created` | an auto-renewal of the product was signed, or automatic payment of bills (to the product with meters whose bills it pays, with `plan` `bills`) |
-| `mandate-cancelled` | a signed auto-renewal ended (cancelled by the account, at the channel, by the deletion of the account, or by the server) |
-| `mandate-charge-failed` | a renewal charge failed, with the channel's reason |
+| `mandate-cancelled` | a signed auto-renewal or automatic payment of bills ended (cancelled by the account, at the channel, by the deletion of the account, or by the server; `plan` `bills` for bills) |
+| `mandate-charge-failed` | a renewal charge, or the charge of a bill through automatic payment (`plan` `bills`), failed, with the channel's reason |
 | `credits-low` | the account's prepaid credits of the product run low (below a fifth of its last top-up), once until the next top-up; to the product with meters whose credits they are (`balance`) |
 | `bill-issued` | a monthly bill of metered usage was issued (`number`, `amount`, `due-at`); to the product with meters whose bill it is |
-| `bill-overdue` | it was not paid by its due date, and the account fell to its free tier (`number`, `amount`) |
+| `bill-overdue` | it was not paid by its due date (`number`, `amount`): the product's metered services fall to their free tier for the accounts whose usage that billing account pays (the account itself, or an organization's members); other products and entitlements keep theirs |
 | `member-joined` | an account joined an organization holding the product (`invited`: with an invitation; `payer`: made its payer) |
 | `member-left` | a member left such an organization (`left`, `removed` by the payer or an admin, `dissolved`) |
 | `seat-assigned` | a member got a seat of the product (`assigned`), or a seat still assigned gives the product again after the organization renewed (`renewed`) |
@@ -684,7 +685,7 @@ repository as T1's is (`crates/server/plugins/tests/templates/`).
 
 | Template | Hooks | What the sample plugin adds |
 | --- | --- | --- |
-| T2 | `adjust-grant` | More months of updates for a holder that renews its licence's tier while its updates run (by the entitlement's tier and `updates-until`), and for licences, renewals and upgrades paid during a launch. |
+| T2 | `adjust-grant` | More months of updates for a holder that renews its licence's tier while its updates run (by `licence-tier` and `updates-until`), and for licences, renewals and upgrades paid during a launch. |
 | T3 | `may-buy` | No membership bought or tried without a verified email address, since the notices of a lapse and of the files' cleanup go by mail. |
 | T4 | `may-buy` | A smaller tier than the one running only in the last days of that tier's time (`tier-until`), with the tiers' sizes in its settings. |
 | T5 | `on-event` | Signed alerts of `credits-low`, `bill-issued` and `bill-overdue` for the operator, with a line of text for a team chat. |
@@ -695,16 +696,14 @@ own credits and bills; an organization's grants and events carry its holder's ac
 members' and seats' events the member's ("Organizations" in [Events](#events)). A plugin of a
 perpetual product sees the licence in its grants (`adjust-grant` gets the plan, whose kind the
 configuration says, with the update period as its months) and in its events:
-`entitlement-ending` and `entitlement-lapsed` then tell of the update period, never of the
-licence. An upgrade of a licence to a higher tier is an order of kind `upgrade` of the higher
+`entitlement-ending` and `entitlement-lapsed` then tell of the end of the time paid: the update
+period, or the time of a lower tier that runs after it, never of the licence. An upgrade of a licence to a higher tier is an order of kind `upgrade` of the higher
 plan, priced by the difference of the two plans' list prices: `may-buy` sees that amount, and
 `adjust-grant` may change the new licence's update period as for any purchase.
 
 What the hooks do not see, so the samples work around it: the configuration's tier ranks and
-quotas (T4 keeps the tiers' sizes in its settings), and the tier of a perpetual licence while
-time of a higher tier runs, when the entitlement names that tier (T2 does not take a holder in a
-trial of a higher tier for renewing). A top-up of credits is no grant, so `adjust-grant` never
-sees it; `top-up-bonus` may add to it.
+quotas (T4 keeps the tiers' sizes in its settings). A top-up of credits is no grant, so
+`adjust-grant` never sees it; `top-up-bonus` may add to it.
 
 ## Imports and limits
 
@@ -828,9 +827,9 @@ takes the money, and the server takes the store's receipts. Such a plugin export
 says `supports().receipts`, offers no methods, and leaves `create`, `query`, `close` and
 `refund` unsupported. `[payments.<id>.skus]` maps the store's product ids to a product and
 plan ([deployment.md](deployment.md#store-channels)); the plugin returns the store's ids as
-they are. A purchase is always an order of kind `plan` of the SKU's plan, never an upgrade
-(kept as built): the store charged its own price, so the server credits no time against it,
-and a SKU of a higher tier runs at once with the lower tier's time after it.
+they are. A purchase is always an order of kind `plan` of the SKU's plan, never an upgrade:
+the store charged its own price, so the server credits no time against it, and a SKU of a
+higher tier runs at once with the lower tier's time after it.
 
 `crates/plugins/example-store` is one to start from. It speaks to a made-up store whose API
 has the usual shape: the app sends its receipt, the plugin asks the store to verify it, the
