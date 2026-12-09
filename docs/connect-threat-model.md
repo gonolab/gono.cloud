@@ -1,6 +1,6 @@
 # Gono Connect: Threat Model
 
-- Status: draft for review. This is Phase 0 of `plan/remote-connect-iroh.md`.
+- Status: draft for review. This is Phase 0 of the remote-connect plan.
 - Covers: [connect-protocol.md](connect-protocol.md), the control protocol (version 1). Section
   numbers in the form "protocol 8.5" point into it.
 - Reviewers: gono-cloud, and a product team's network engineers (NE).

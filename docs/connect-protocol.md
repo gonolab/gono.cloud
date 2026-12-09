@@ -1,7 +1,7 @@
 # Gono Connect: Control Protocol
 
 - Status: reviewed by a product team's network engineers (NE) on 2026-11-16; the changes from that
-  review are in (threat model 9). This is Phase 0 of `plan/remote-connect-iroh.md`. Part 2b
+  review are in (threat model 9). This is Phase 0 of the remote-connect plan. Part 2b
   implements it: the server side is in `crates/server/connect`, the device side in
   `crates/client/connect` (`gono-connect`), with discovery and registration (3 and 4) in
   `crates/client/account` (`gono-account`, which needs no iroh), and the wire types are in
