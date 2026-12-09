@@ -10,6 +10,21 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-09
+
+A commerce engine with WebAssembly plugins: the server no longer knows products of its own.
+Products, their tiers, plans, prices and sales come from `[products.<slug>]` in the
+configuration; product plugins add rules and events (`docs/plugins.md`, WIT
+`gono:commerce@1.0.0`); payment channels are plugins too, WeChat Pay and Alipay built in. With
+them come upgrades, coupons and trials, auto-renewal, perpetual licences, storage quotas,
+metered usage paid with credits or on monthly bills, organizations with seats, and six templates
+to copy, each with a sample configuration, pages and an optional plugin (`templates/`). There
+is no upgrade path for the configuration: `[sales.<product>]` and the built-in products are
+gone, so declare in `[products.<slug>]` every product whose licences, entitlements, codes or
+orders the database holds, or `serve` refuses to start and names them. Migrations 8 to 102
+apply when the server starts, and a 3.x server cannot start on the migrated database: **back up
+a MySQL database with `mysqldump` before upgrading**.
+
 ### Added
 
 - **Products from the configuration** (`[products.<slug>]`, `docs/deployment.md`, "Products"):
@@ -1322,7 +1337,8 @@ their tags stay as they are.
 - Documentation: deployment (`docs/deployment.md`), reverse proxies (`docs/reverse-proxy.md`),
   v1 scope and the mobile test checklist.
 
-[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v3.3.0...HEAD
+[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v4.0.0...HEAD
+[4.0.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.3.0...server-v4.0.0
 [3.3.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.1...server-v3.3.0
 [3.2.1]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.0...server-v3.2.1
 [3.2.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.1.0...server-v3.2.0

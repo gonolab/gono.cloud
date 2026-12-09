@@ -4,7 +4,7 @@ Gono Cloud is a self-hosted WebDAV file server compatible with Nextcloud clients
 
 ## Status
 
-Version 3.3.0 is the current release of the rewrite on top of
+Version 4.0.0 is the current release of the rewrite on top of
 [dav-server-rs](https://github.com/messense/dav-server-rs), which 1.0.0 began; see the
 [changelog](crates/server/CHANGELOG.md) and [`docs/v1-scope.md`](docs/v1-scope.md). Nextcloud
 clients can use it: users and app passwords, WebDAV under `/remote.php/dav/files/<user>/` with
@@ -17,7 +17,11 @@ two-step verification of web sign-ins, sign-in with Google, GitHub and a WeChat 
 ([`docs/wechat-miniprogram.md`](docs/wechat-miniprogram.md)), password resets by mail, services
 that administrators turn on per account, a relay and remote access for Gono devices
 ([`docs/connect-protocol.md`](docs/connect-protocol.md)), entitlements, activation codes and offline-checked
-licence tokens for licence-only products ([`docs/account-api.md`](docs/account-api.md)), and `gono-cloud rescan` for files changed directly in the data directory. The desktop client is tested with `nextcloudcmd` in CI; the mobile apps with
+licence tokens for licence-only products ([`docs/account-api.md`](docs/account-api.md)), a commerce
+engine whose products, plans and prices come from the configuration, with payments, auto-renewal,
+storage quotas, metered usage with credits and bills, and organizations with seats, extended by
+WebAssembly plugins ([`docs/plugins.md`](docs/plugins.md)) and templates to copy
+([`templates/`](templates/)), and `gono-cloud rescan` for files changed directly in the data directory. The desktop client is tested with `nextcloudcmd` in CI; the mobile apps with
 [`docs/mobile-checklist.md`](docs/mobile-checklist.md).
 
 ## Quick start
