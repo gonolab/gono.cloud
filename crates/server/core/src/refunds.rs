@@ -499,6 +499,7 @@ async fn take_back_in(
         }
         Kind::Seats => {
             restore_seats_in(tx, order, now).await?;
+            crate::mandates::seats_changed_in(tx, order.user_id, &order.product, now).await?;
             Ok(Ok((0, None)))
         }
         Kind::Codes => {

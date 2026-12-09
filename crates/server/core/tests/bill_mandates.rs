@@ -1125,3 +1125,158 @@ async fn a_bill_paid_on_its_page_is_not_collected_meanwhile() {
         [issued.id]
     );
 }
+
+/// Buys `quantity` add-on seats of the `team` product for organization holder `holder` at
+/// `at`, paid at once.
+async fn buy_seats(
+    pool: &Pool,
+    products: &Products,
+    holder: i64,
+    quantity: i64,
+    at: i64,
+) -> orders::Order {
+    let order = orders::create(
+        pool,
+        products,
+        &orders::NewOrder {
+            user_id: holder,
+            product: "team",
+            kind: orders::Kind::Seats,
+            plan: "",
+            quantity,
+            currency: "CNY",
+            coupon: None,
+            channel: CHANNEL,
+        },
+        at,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    orders::fulfil(
+        pool,
+        products,
+        order.id,
+        &format!("T-seats-{}", order.id),
+        None,
+        at,
+    )
+    .await
+    .unwrap();
+    orders::get(pool, order.id).await.unwrap().unwrap()
+}
+
+/// A `team-month` organization of `carol`, granted at `NOW`: its holder and when it ends.
+async fn team(pool: &Pool, products: &Products, carol: i64) -> (i64, i64) {
+    let org = organizations::create(pool, "Acme", carol, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    let (product, plan) = products.plan("team", "team-month").unwrap();
+    let (entitlement, _) = entitlements::grant(
+        pool,
+        products,
+        org.holder_id,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        NOW,
+    )
+    .await
+    .unwrap();
+    (org.holder_id, entitlement.paid_until)
+}
+
+#[tokio::test]
+async fn a_seat_change_places_an_organizations_waiting_renewal_again() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let carol = user(&pool, "carol").await;
+    let (holder, ends) = team(&pool, &products, carol).await;
+    let mandate = signed(&pool, holder, Pays::Plan, "team", "team-month", 16_000, NOW).await;
+    let renew_at = ends - mandates::RENEW_LEAD_SECS;
+    let Placed::Order(first) = mandates::place_renewal(&pool, &products, mandate.id, renew_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!((first.seats, first.amount), (0, 10_000));
+
+    // Two seats bought while the renewal waits for its charge: it is closed, and placed again
+    // with them.
+    let at = renew_at + 60;
+    let two = buy_seats(&pool, &products, holder, 2, at).await;
+    let closed = orders::get(&pool, first.id).await.unwrap().unwrap();
+    assert_eq!(closed.status, Status::Closed);
+    let waiting = get(&pool, mandate.id).await;
+    assert_eq!(
+        (waiting.renewal_order_id, waiting.next_at),
+        (None, Some(at))
+    );
+    let Placed::Order(second) = mandates::place_renewal(&pool, &products, mandate.id, at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!((second.seats, second.amount), (2, 16_000));
+
+    // A third seat makes it dearer than consented to: consent first (D28).
+    let at = at + 60;
+    let third = buy_seats(&pool, &products, holder, 1, at).await;
+    let closed = orders::get(&pool, second.id).await.unwrap().unwrap();
+    assert_eq!(closed.status, Status::Closed);
+    assert_eq!(
+        mandates::place_renewal(&pool, &products, mandate.id, at)
+            .await
+            .unwrap(),
+        Placed::Higher(19_000)
+    );
+
+    // Refunding seats places it again too.
+    let at = at + 60;
+    for order in [&third, &two] {
+        refunds::refund(
+            &pool,
+            &products,
+            &NewRefund {
+                order_id: order.id,
+                amount: order.amount,
+                effect: Effect::Full,
+                reason: "test",
+                actor: Actor::Admin,
+                admin: None,
+                channel_ref: None,
+                client_ip: None,
+            },
+            at,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if order.id == third.id {
+            let Placed::Order(placed) = mandates::place_renewal(&pool, &products, mandate.id, at)
+                .await
+                .unwrap()
+            else {
+                panic!("no order");
+            };
+            assert_eq!((placed.seats, placed.amount), (2, 16_000));
+        }
+    }
+    let Placed::Order(last) = mandates::place_renewal(&pool, &products, mandate.id, at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!((last.seats, last.amount), (0, 10_000));
+
+    // A charge under way is left to its channel.
+    orders::set_payment(&pool, last.id, "mandate", None, at + 10)
+        .await
+        .unwrap();
+    buy_seats(&pool, &products, holder, 1, at + 60).await;
+    let pending = orders::get(&pool, last.id).await.unwrap().unwrap();
+    assert_eq!(pending.status, Status::Pending);
+    assert_eq!(get(&pool, mandate.id).await.renewal_order_id, Some(last.id));
+}

@@ -840,7 +840,12 @@ pub async fn fulfil(
                 .await?;
             Some(entitlement)
         }
-        (Kind::Seats, _) => Some(add_seats_in(&mut tx, products, &mut order, now).await?),
+        (Kind::Seats, _) => {
+            let entitlement = add_seats_in(&mut tx, products, &mut order, now).await?;
+            // A renewal placed before counts the seats held then (D43).
+            crate::mandates::seats_changed_in(&mut tx, order.user_id, &order.product, now).await?;
+            Some(entitlement)
+        }
         (Kind::Codes, Some(plan)) => {
             let name = format!("order-{}", order.id);
             let size = u32::try_from(order.quantity)

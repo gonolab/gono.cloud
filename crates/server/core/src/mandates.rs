@@ -1760,6 +1760,53 @@ pub(crate) async fn move_back_in(
     }))
 }
 
+/// Lets the renewal job price again the next period of an organization's plan mandate of
+/// `product`, inside `tx`, after the add-on seats of its holder `user_id` changed (an order of
+/// seats paid or refunded, D43): a renewal order placed before, priced with the seats held then,
+/// whose charge has not started is closed, and the job places it again now with the seats held
+/// now; a higher price asks for the payer's consent first (D28). A charge under way is left to
+/// finish. Returns whether a renewal was placed again.
+pub(crate) async fn seats_changed_in(
+    tx: &mut Tx,
+    user_id: i64,
+    product: &str,
+    now: i64,
+) -> Result<bool> {
+    if !crate::organizations::is_holder_in(tx, user_id).await? {
+        return Ok(false);
+    }
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT m.id, o.id FROM payment_mandates m JOIN orders o ON o.id = m.renewal_order_id \
+         WHERE m.user_id = ? AND m.product = ? AND m.kind = 'plan' AND m.state = 'active' \
+         AND o.status = 'pending' AND o.pay_method IS NULL",
+    )
+    .bind(user_id)
+    .bind(product)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((id, order)) = row else {
+        return Ok(false);
+    };
+    let_go_in(tx, order, now).await?;
+    sqlx::query(
+        "UPDATE payment_mandates SET renewal_order_id = NULL, next_at = ?, updated_at = ? \
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    audit::record_in(
+        tx,
+        &Record::new(user_id, "mandate.renewal_replaced", Actor::Server)
+            .details(serde_json::json!({ "mandate": id, "product": product, "order": order })),
+        now,
+    )
+    .await?;
+    Ok(true)
+}
+
 /// The add-on seats a renewal of `plan` of `product` renews for account `user_id` now: see
 /// [`renewal_seats_in`].
 pub async fn renewal_seats(
