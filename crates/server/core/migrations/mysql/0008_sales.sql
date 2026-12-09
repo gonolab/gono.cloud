@@ -1,5 +1,6 @@
--- Sales of licence-only products: the twin of `../sqlite/0008_sales.sql`, whose comments
--- explain the columns. Booleans are INT 0/1, as everywhere in this schema.
+-- Sales of licence-only products (`[products.<slug>.sale]`): the twin of
+-- `../sqlite/0008_sales.sql`, whose comments explain the columns. Booleans are INT 0/1, as
+-- everywhere in this schema.
 
 ALTER TABLE orders ADD COLUMN offer INT NOT NULL DEFAULT 0 CHECK (offer IN (0, 1));
 

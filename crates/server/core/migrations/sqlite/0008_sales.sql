@@ -1,7 +1,7 @@
--- Sales of licence-only products (`crates/server/core/src/sales.rs`, `[sales.<product>]`).
--- `../mysql/0008_sales.sql` is its MySQL twin.
+-- Sales of licence-only products (`crates/server/core/src/sales.rs`,
+-- `[products.<slug>.sale]`). `../mysql/0008_sales.sql` is its MySQL twin.
 
--- Whether the amount of an order is a launch offer price (`[sales.<product>.offer]`): paying
+-- Whether the amount of an order is a launch offer price (`[products.<slug>.sale.offer]`): paying
 -- the order locks that price for the account and the plan (`price_locks`).
 ALTER TABLE orders ADD COLUMN offer INTEGER NOT NULL DEFAULT 0 CHECK (offer IN (0, 1));
 
