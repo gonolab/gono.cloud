@@ -673,6 +673,51 @@ pub async fn billed_to_in(conn: &mut AnyConnection, user_id: i64, product: &str)
         .unwrap_or(user_id))
 }
 
+/// Records inside `tx` that the metered usage of `members` of `organization` is no longer paid
+/// by it from `now` (`postpaid_membership_ends`): of `product`, or of every product it pays
+/// afterwards. File services its metering opened for them and nothing opens now start the grace
+/// period of D18 ([`crate::quota`]).
+pub(crate) async fn postpaid_ended_in(
+    tx: &mut Tx,
+    organization: &Organization,
+    members: &[i64],
+    product: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    let products: Vec<Text> = match product {
+        Some(product) => vec![Text(product.to_owned())],
+        None => {
+            sqlx::query_scalar(
+                "SELECT product FROM billing_accounts WHERE user_id = ? AND postpaid = 1 \
+                 ORDER BY product",
+            )
+            .bind(organization.holder_id)
+            .fetch_all(&mut **tx)
+            .await?
+        }
+    };
+    for product in &products {
+        for member in members {
+            sqlx::query("DELETE FROM postpaid_membership_ends WHERE user_id = ? AND product = ?")
+                .bind(member)
+                .bind(&product.0)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO postpaid_membership_ends (user_id, product, org_id, ended_at) \
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(member)
+            .bind(&product.0)
+            .bind(organization.id)
+            .bind(now)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes `kind` on account `user_id`, about `organization`, by `by`.
 async fn audit_in(
     tx: &mut Tx,
@@ -1266,6 +1311,7 @@ pub async fn leave(
     for product in &seats {
         end_seat_in(&mut tx, &organization, product, user_id, end, now, now).await?;
     }
+    postpaid_ended_in(&mut tx, &organization, &[user_id], None, now).await?;
     let event = Event::MemberLeft {
         organization: org_id,
         name: organization.name.clone(),
@@ -1344,6 +1390,7 @@ pub async fn dissolve(
     for user_id in &member_ids {
         queue_membership_in(&mut tx, &organization, *user_id, &event, now).await?;
     }
+    postpaid_ended_in(&mut tx, &organization, &member_ids, None, now).await?;
     let members = i64::try_from(member_ids.len()).unwrap_or(i64::MAX);
     sqlx::query("DELETE FROM organizations WHERE id = ?")
         .bind(org_id)

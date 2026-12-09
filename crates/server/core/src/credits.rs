@@ -910,6 +910,25 @@ pub async fn set_postpaid(
     .execute(&mut *tx)
     .await?;
     refresh_in(&mut tx, user_id, product, now).await?;
+    if account.postpaid
+        && !postpaid
+        && let Some(organization) = crate::organizations::of_holder_in(&mut tx, user_id).await?
+    {
+        // Its members pay their usage of the product themselves from now.
+        let members: Vec<i64> =
+            sqlx::query_scalar("SELECT user_id FROM organization_members WHERE org_id = ?")
+                .bind(organization.id)
+                .fetch_all(&mut *tx)
+                .await?;
+        crate::organizations::postpaid_ended_in(
+            &mut tx,
+            &organization,
+            &members,
+            Some(product),
+            now,
+        )
+        .await?;
+    }
     audit::record_in(
         &mut tx,
         &by.record(

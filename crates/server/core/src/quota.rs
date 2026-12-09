@@ -965,7 +965,9 @@ async fn closed_services(
         // grant (`service_grants`, funded metered usage) opens one.
         // A tier of its own ran before; or one of an organization whose seat it holds; or a
         // seat it held ended (D41, the history of seats): taken back, it left, its
-        // organization's entitlement ended or the organization was dissolved.
+        // organization's entitlement ended or the organization was dissolved; or a postpaid
+        // organization stopped paying its metered usage of a product (it left, the organization
+        // was dissolved or is no longer postpaid), whose services are the product's own.
         let closed_now = format!(
             "NOT {} AND NOT {} AND NOT {}",
             crate::services::effective!("files"),
@@ -983,10 +985,13 @@ async fn closed_services(
              AND p.ends_at <= ? AND {closed_now} \
              UNION SELECT DISTINCT h.user_id, h.product, h.tier \
              FROM organization_seat_history h JOIN users u ON u.id = h.user_id \
-             WHERE h.user_id IN ({placeholders}) AND h.ended_at <= ? AND {closed_now}"
+             WHERE h.user_id IN ({placeholders}) AND h.ended_at <= ? AND {closed_now} \
+             UNION SELECT DISTINCT pe.user_id, pe.product, '' \
+             FROM postpaid_membership_ends pe JOIN users u ON u.id = pe.user_id \
+             WHERE pe.user_id IN ({placeholders}) AND pe.ended_at <= ? AND {closed_now}"
         );
         let mut query = sqlx::query_as::<_, (i64, Text, Text)>(sqlx::AssertSqlSafe(sql));
-        for _ in 0..3 {
+        for _ in 0..4 {
             for user in chunk {
                 query = query.bind(user);
             }

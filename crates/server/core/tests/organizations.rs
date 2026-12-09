@@ -1516,6 +1516,204 @@ async fn seat_services_lapse_into_a_grace_period() {
     assert_eq!(review(taken + 8).await.cleared, 1);
 }
 
+/// Stores a file of 10 bytes for `user_id`, as the web files do.
+async fn store_a_file(pool: &Pool, user_id: i64) {
+    let store = MetaStore::new(pool.clone());
+    let root = DiskStat {
+        is_dir: true,
+        mtime_ns: 1,
+        size: 0,
+    };
+    store
+        .adopt(user_id, &[(RelPath::root(), root)])
+        .await
+        .unwrap();
+    let file = DiskStat {
+        is_dir: false,
+        mtime_ns: 2,
+        size: 10,
+    };
+    store
+        .record_write(user_id, &RelPath::parse("a").unwrap(), file, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn files_a_postpaid_organization_paid_for_lapse_into_a_grace_period() {
+    let (_dir, pool) = fixture().await;
+    let products = Arc::new(METERED.clone());
+    metering::keep_services(&pool, &products).await.unwrap();
+    let quotas = Quotas::new(
+        pool.clone(),
+        Arc::clone(&products),
+        QuotaConfig {
+            default: None,
+            grace_days: 365,
+        },
+    );
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let carol = user(&pool, "carol").await;
+    let acme = organizations::create(&pool, "Acme", alice, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    join(&pool, acme.id, bob, NOW).await;
+    join(&pool, acme.id, carol, NOW).await;
+    credits::set_currency(
+        &pool,
+        acme.holder_id,
+        "metered",
+        "CNY",
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    credits::set_postpaid(
+        &pool,
+        acme.holder_id,
+        "metered",
+        true,
+        None,
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // Bob and Carol store files through the services the organization's metering opens.
+    assert_eq!(services(&pool, bob).await, Services::ALL);
+    store_a_file(&pool, bob).await;
+    store_a_file(&pool, carol).await;
+    let review = |at: i64| {
+        let quotas = quotas.clone();
+        async move { quota::review(&quotas, at, 100).await.unwrap() }
+    };
+    let grace = |user_id: i64, at: i64| {
+        let quotas = quotas.clone();
+        async move {
+            quotas
+                .status(user_id, at)
+                .await
+                .unwrap()
+                .grace
+                .map(|grace| grace.reason)
+        }
+    };
+    assert_eq!(review(NOW + 1).await.started, 0);
+
+    // Bob leaves: his files wait for the grace period.
+    let left = NOW + HOUR;
+    organizations::leave(&pool, acme.id, bob, &by(), false, left)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(services(&pool, bob).await, Services::NONE);
+    assert_eq!(review(left + 1).await.started, 1);
+    assert_eq!(grace(bob, left + 1).await, Some(Reason::Service));
+    assert_eq!(grace(carol, left + 1).await, None);
+
+    // The organization no longer pays its members' metered usage: Carol's wait too.
+    let stopped = left + HOUR;
+    credits::set_postpaid(
+        &pool,
+        acme.holder_id,
+        "metered",
+        false,
+        None,
+        Actor::Admin.into(),
+        stopped,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(review(stopped + 1).await.started, 1);
+    assert_eq!(grace(carol, stopped + 1).await, Some(Reason::Service));
+
+    // Bob's own postpaid account opens the services again: his grace ends.
+    credits::set_currency(&pool, bob, "metered", "CNY", Actor::Admin.into(), stopped)
+        .await
+        .unwrap()
+        .unwrap();
+    credits::set_postpaid(
+        &pool,
+        bob,
+        "metered",
+        true,
+        None,
+        Actor::Admin.into(),
+        stopped + 2,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(review(stopped + 3).await.cleared, 1);
+    assert_eq!(grace(bob, stopped + 3).await, None);
+}
+
+#[tokio::test]
+async fn dissolving_a_postpaid_organization_starts_its_members_grace() {
+    let (_dir, pool) = fixture().await;
+    let products = Arc::new(METERED.clone());
+    metering::keep_services(&pool, &products).await.unwrap();
+    let quotas = Quotas::new(
+        pool.clone(),
+        Arc::clone(&products),
+        QuotaConfig {
+            default: None,
+            grace_days: 365,
+        },
+    );
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let acme = organizations::create(&pool, "Acme", alice, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    join(&pool, acme.id, bob, NOW).await;
+    credits::set_currency(
+        &pool,
+        acme.holder_id,
+        "metered",
+        "CNY",
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    credits::set_postpaid(
+        &pool,
+        acme.holder_id,
+        "metered",
+        true,
+        None,
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    store_a_file(&pool, bob).await;
+    let at = NOW + HOUR;
+    organizations::dissolve(&pool, acme.id, &by(), at)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(services(&pool, bob).await, Services::NONE);
+    let reviewed = quota::review(&quotas, at + 1, 100).await.unwrap();
+    assert!(
+        reviewed
+            .notices
+            .iter()
+            .any(|notice| notice.user_id == bob && notice.grace.reason == Reason::Service),
+        "{reviewed:?}"
+    );
+}
+
 #[test]
 fn the_team_seats_template_is_valid() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
