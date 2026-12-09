@@ -47,9 +47,11 @@ The metadata (accounts, app passwords, file ids, ETags, locks) is kept in SQLite
 in, or in MySQL 5.7.44 or later, chosen in the configuration
 ([choosing the database](docs/deployment.md#choosing-the-database)).
 
-To build from source instead (Rust 1.100 or newer):
+To build from source instead (Rust 1.100 or newer, with the `wasm32-wasip2` target for the
+built-in payment plugins, which the build compiles and embeds):
 
 ```sh
+rustup target add wasm32-wasip2
 cargo build --release --locked
 target/release/gono-cloud --help
 ```

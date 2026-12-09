@@ -348,7 +348,7 @@ The session's account. `Authorization: Bearer <session>`.
   `ends_at`, when the stretch of time that grants it ends (UNIX seconds). Show it beside each
   service, for example "由我的会员提供，至 2028-01-01". A service an admin switched on as well
   stays open after `ends_at`. Like `products`, the answers that hand over a session leave it
-  out; servers before 3.4 too.
+  out; servers before 4.0 too.
 - `storage` is what the account stores of its storage quota (`docs/deployment.md`, "Quotas"),
   in bytes: `used` is `files` plus `uploads` (its unfinished uploads, counted while it has a
   quota). `quota` is `null` when it is unlimited; `source` says where it comes from: `admin`

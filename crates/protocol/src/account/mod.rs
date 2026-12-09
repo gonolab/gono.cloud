@@ -73,7 +73,7 @@ pub struct AccountInfo {
     /// Whether the server issues licences (it has a licence key). Without one,
     /// `POST /gono/v1/licence` answers `404 not_offered`.
     pub licences_offered: bool,
-    /// What the account stores and its quota. Servers before 3.4 leave it out.
+    /// What the account stores and its quota. Servers before 4.0 leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<Storage>,
 }
@@ -110,7 +110,7 @@ pub struct Entitlement {
     /// server's grace period after it) has not passed.
     pub active: bool,
     /// Until when `tier` runs, UNIX seconds: `paid_until`, or earlier when a lower tier's time
-    /// follows. Servers before 3.4 leave it out.
+    /// follows. Servers before 4.0 leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_until: Option<i64>,
     /// The tier that runs after `tier_until`, if another does.

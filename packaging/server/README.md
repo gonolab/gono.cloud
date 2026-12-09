@@ -26,11 +26,15 @@ The Linux binaries use musl instead of glibc. Two differences between them were 
 not affect the server:
 
 - **Name resolution.** musl's resolver handles search domains and large DNS responses
-  differently from glibc's. The server resolves no names at all: it makes no outbound
-  connections, `server.bind` is an address literal, `server.trusted_proxies` are addresses and
-  CIDR blocks, and `server.base_url` is only used to build URLs. If outbound connections are
-  ever added, use a resolver written in Rust (such as hickory-resolver) instead of
-  `getaddrinfo`.
+  differently from glibc's. What the server listens on needs none: `server.bind` is an address
+  literal, `server.trusted_proxies` are addresses and CIDR blocks, and `server.base_url` is only
+  used to build URLs. Its outbound connections resolve their host names through musl's
+  `getaddrinfo`: a MySQL server in `[db] url`, the mail server of `[smtp]`, the sign-in
+  providers of `[oauth.*]` and WeChat's API (`[wechat]`), and the HTTPS requests of payment and
+  product plugins to their `http_hosts`. These are fully qualified names of public services or
+  of the operator's own hosts, with small answers; give `[db]` and `[smtp]` fully qualified
+  names or addresses rather than names that rely on the search domains of
+  `/etc/resolv.conf`.
 - **Thread stacks.** musl's default thread stack is about 128 KiB, glibc's 8 MiB. The server
   starts every thread through Rust's standard library or tokio, which set the stack size
   explicitly (2 MiB), and the main thread's stack comes from the kernel (`ulimit -s`). The

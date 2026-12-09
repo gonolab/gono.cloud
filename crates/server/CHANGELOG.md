@@ -31,6 +31,11 @@ stops the old server. Migrations 8 to 102 then apply when the server starts, and
 cannot start on the migrated database, nor with `[products]` in its configuration: **back up a
 MySQL database with `mysqldump`, and the configuration, before upgrading**.
 
+The built-in payment channels, WeChat Pay (with 委托代扣) and Alipay, are tested against
+fixtures made with test keys only, not against the live channels: try each one with a real
+merchant account (a small payment, its refund and, for 委托代扣, a signing and its cancellation)
+before offering it to buyers.
+
 ### Added
 
 - **Products from the configuration** (`[products.<slug>]`, `docs/deployment.md`, "Products"):
@@ -55,6 +60,8 @@ MySQL database with `mysqldump`, and the configuration, before upgrading**.
   configuration no longer has waits for it.
 - Licence tokens carry the tier of their plan and its features (`docs/account-api.md`, 5.1), and
   an entitlement of the account API its tier; the client's verifier has `Licence::has_feature`.
+  `gono-protocol`'s `Entitlement.tier` is required, so a client built with this version reads
+  the account API of 4.0 servers only.
 - Prices of licence-only products (`[products.<slug>.sale]`): list prices for each plan sold, in
   one or more currencies, and a launch offer with lower prices between two dates. An account
   that pays a plan below its list price keeps that price for the plan and currency for good,
@@ -135,8 +142,9 @@ MySQL database with `mysqldump`, and the configuration, before upgrading**.
   credit and coupon.
 - **Refunds**: the admin UI's Sales tab lists every order and refunds one on its page, as
   `gono-cloud orders list|show|refund` does: in full (what the order gave is taken back;
-  refunding an upgrade gives the lower tier's time back), keeping the time, or shortening it in
-  proportion. An order paid through a channel is refunded through it; "only record"
+  refunding an upgrade gives the lower tier's time back; an order whose time a later paid
+  upgrade took over is refused, before the channel is asked), keeping the time, or shortening
+  it in proportion. An order paid through a channel is refunded through it; "only record"
   (`--record-only`) records money given back some other way.
 - The purchase page takes a coupon (`?coupon=`), offers the upgrades and the free trial, and
   says what an add-on seat costs. The products tab lists the account's orders, and
@@ -151,10 +159,11 @@ MySQL database with `mysqldump`, and the configuration, before upgrading**.
   names the ways to pay and offers the currencies the sale's channels charge; each plan,
   upgrade, add-on seats and codes to give lead to a checkout page that says, above the pay
   button, what is bought, its price, until when it runs, the 30 minutes the order waits for its
-  payment and where the refund rules are, with an unticked box to agree to the terms of sale.
-  A payment is a single one unless the buyer chooses auto-renewal. The methods fit the client: QR
-  codes (drawn by the server) and the channels' pages in browsers, `wx.requestPayment` in the
-  mini program. An order that costs nothing is paid at once, without a channel.
+  payment and where the refund rules are, with an unticked box to agree to the terms of sale
+  that `terms_url` of `[products.<slug>.sale]` links. A payment is a single one unless the buyer
+  chooses auto-renewal. The methods fit the client: QR codes (drawn by the server) and the
+  channels' pages in browsers, `wx.requestPayment` in the mini program. An order that costs
+  nothing is paid at once, without a channel.
 - The order's page shows the QR code while the order waits, asks the channel at "I have paid"
   and when the buyer comes back from a channel's page, cancels the order at the channel too,
   and turns to "Paid" by itself.
@@ -182,7 +191,9 @@ MySQL database with `mysqldump`, and the configuration, before upgrading**.
 - `gono_plugin_sdk::time` formats and reads RFC 3339 and plain times at an offset, and
   `form::encode_value` encodes one value of a form.
 - `[billing] retention_years` (10 by default, 1 to 30): how long the orders of deleted
-  accounts, with their refunds and coupon uses, are kept after their last change.
+  accounts, with their refunds and coupon uses, and their credits ledgers and bills are kept
+  after their last change, without the account; `gono-cloud config check` shows `[billing]`
+  and the meters.
 - Migration 20: `entitlement_periods`, `trials_used`, `coupons`, `coupon_uses` and `refunds`;
   orders gain their kind, quantity, prices, credit, coupon and end; grants their length and
   what revoked or shortened them; entitlements their add-on seats; codes bought to give their
@@ -465,7 +476,7 @@ MySQL database with `mysqldump`, and the configuration, before upgrading**.
   the app's server (`on-event`). Each README says what its template does without it.
 - Migration 55: `organizations`, `organization_members`, `organization_invitations` and
   `organization_seats`.
-- Migration 60: the five renewal messages in `mp_subscriptions` and `mp_messages`.
+- Migration 60: the six renewal messages in `mp_subscriptions` and `mp_messages`.
 - Migration 75: `organization_seat_history`, opened for every seat assigned when it runs.
 - Migration 80: the books of metered usage name their product (`usage_counters`,
   `billing_accounts`, `credit_entries`, `bills`, `usage_charges`, and `metered_services` per
@@ -542,22 +553,17 @@ MySQL database with `mysqldump`, and the configuration, before upgrading**.
   retention_years` instead of three years.
 - The server knows no products of its own: their names, classes, seats and plans come from
   `[products.<slug>]`.
-- A full refund of an order whose time a later paid upgrade took over is refused before
-  anything is asked of a payment channel, not only when it is recorded.
-- A tier's `quota` is the storage quota of the accounts that run it, no longer only read.
 - The usage of the web file UI and of WebDAV and the Nextcloud apps is read from
   `storage_usage` instead of summing the account's files on every request.
-- `[billing] retention_years` also keeps the credits ledgers and bills of deleted accounts,
-  without the account; `gono-cloud config check` shows `[billing]` and the meters.
 - The services an account may use are its switches **or** what it is granted (an entitlement's
   services or funded metered usage), read by every check through one expression; an admin's
   switch always holds. The admin UI and `gono-cloud user services` show and change the switches
   alone; the account page, the account API and the mini program show the services the account
   may use now.
-- An auto-renewal that an admin cancels mails the account, like the other ends it did not
-  choose.
-- `builtin:test`, the test payment plugin, is no longer built into the server: only the
-  plugin host's tests embed it (the feature `builtin-test` of `gono-server-plugins`).
+- The systemd unit no longer sets `MemoryDenyWriteExecute=yes`: plugins, the built-in payment
+  channels too, are compiled to executable memory, which it forbids. The install script
+  replaces the unit; a drop-in of your own in `/etc/systemd/system/gono-cloud.service.d` must
+  not set it again.
 
 ## [3.3.0] - 2026-12-07
 

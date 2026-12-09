@@ -2089,7 +2089,8 @@ plugin_sha256 = "9f2c..."
 currencies = ["CNY"]
 http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
 [payments.huawei-iap.skus]
-"example.pro.month" = { product = "example-app", plan = "month" }
+"example.basic.month" = { product = "example-app", plan = "basic-month" }
+"example.pro.year" = { product = "example-app", plan = "pro-year" }
 ```
 
 - **Receipts.** The account's device (with its app password) or the mini program (with its
