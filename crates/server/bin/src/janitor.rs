@@ -447,7 +447,15 @@ impl Janitor {
             .filter(|product| product.sale.is_some())
             .map(|product| product.slug.as_str())
             .collect();
-        let due = match sales::due_reminders(&self.db, &products, now, REMINDERS_PER_PASS).await {
+        let due = match sales::due_reminders(
+            &self.db,
+            &reminders.products,
+            &products,
+            now,
+            REMINDERS_PER_PASS,
+        )
+        .await
+        {
             Ok(due) => due,
             Err(err) => {
                 tracing::warn!(error = %err, "cannot look for subscriptions that end soon");

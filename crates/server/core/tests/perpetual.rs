@@ -19,6 +19,7 @@ use gono_server_core::{
     products::{PlanKind, Products},
     quotes::{self, Ask, Basis, Quote, Refusal},
     refunds::{self, Effect, NewRefund},
+    sales,
     users::{self, NewUser},
 };
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -310,6 +311,52 @@ async fn a_subscription_above_the_licence_falls_back_to_it() {
     let held = current(&pool, alice, much_later).await;
     assert_eq!((held.tier.as_str(), held.plan.as_str()), ("pro", "pro"));
     assert_eq!(held.seats, 4);
+}
+
+#[tokio::test]
+async fn a_licence_is_reminded_of_the_end_of_its_updates_then_of_the_lower_time() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    grant(&pool, alice, "pro", NOW).await;
+    let (both, _) = grant(&pool, alice, "standard-month", NOW).await;
+    grant(&pool, bob, "standard", NOW).await;
+    let updates = add_months(NOW, 12);
+    assert_eq!(both.updates_end(), updates);
+    let due = |at: i64| {
+        let pool = pool.clone();
+        async move {
+            sales::due_reminders(&pool, &REGISTRY, &[PRODUCT], at, 10)
+                .await
+                .unwrap()
+        }
+    };
+
+    // Each licence's update period ends after a year: told as such, not as a lapse.
+    let found = due(updates - DAY).await;
+    let told: Vec<_> = found
+        .iter()
+        .map(|due| (due.user_id, due.paid_until, due.perpetual, due.trial))
+        .collect();
+    assert_eq!(
+        told,
+        [(alice, updates, true, false), (bob, updates, true, false)]
+    );
+    for due in &found {
+        assert!(sales::reminded(&pool, due).await.unwrap());
+    }
+    assert!(due(updates - DAY).await.is_empty());
+
+    // Alice's month of the lower tier ends a month later: told as a subscription's end.
+    let month = add_months(updates, 1);
+    let found = due(month - DAY).await;
+    let told: Vec<_> = found
+        .iter()
+        .map(|due| (due.user_id, due.paid_until, due.perpetual))
+        .collect();
+    assert_eq!(told, [(alice, month, false)]);
+    assert!(sales::reminded(&pool, &found[0]).await.unwrap());
+    assert!(due(month - DAY).await.is_empty());
 }
 
 #[tokio::test]

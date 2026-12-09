@@ -489,7 +489,7 @@ async fn trials_are_given_once_per_account_and_product() {
         Err(Refusal::NotSold)
     );
     // The reminder before the end tells of a trial.
-    let due = sales::due_reminders(&pool, &[PRODUCT], NOW + 3 * DAY, 10)
+    let due = sales::due_reminders(&pool, &REGISTRY, &[PRODUCT], NOW + 3 * DAY, 10)
         .await
         .unwrap();
     assert_eq!(due.len(), 1);
@@ -505,7 +505,7 @@ async fn trials_are_given_once_per_account_and_product() {
     let after = after.unwrap();
     assert!(after.trial);
     assert_eq!(after.paid_until, add_months(NOW + 7 * DAY, 1));
-    let due = sales::due_reminders(&pool, &[PRODUCT], after.paid_until - DAY, 10)
+    let due = sales::due_reminders(&pool, &REGISTRY, &[PRODUCT], after.paid_until - DAY, 10)
         .await
         .unwrap();
     assert!(!due[0].trial);

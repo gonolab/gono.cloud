@@ -12,9 +12,10 @@
 //!   `price_locks`); a lock is never changed afterwards, and goes only with a full refund of
 //!   the order that set it.
 //! - **Reminders.** An account is told [`REMIND_SECS`] before its subscription of a product on
-//!   sale ends, once per end, a free trial's end too: [`due_reminders`] finds the entitlements
-//!   to tell, [`reminded`] records that the end was told (`entitlements.reminded_until`). A
-//!   grant moves the end, and the new end is told in its turn.
+//!   sale ends, once per end, a free trial's end and a perpetual licence's end of updates too:
+//!   [`due_reminders`] finds the entitlements to tell, [`reminded`] records that the end was
+//!   told (`entitlements.reminded_until`). A grant moves the end, and the new end is told in its
+//!   turn.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +30,7 @@ use crate::{
     db::{self, Pool},
     error::Result,
     orders::Order,
-    products::{self, Class, Product},
+    products::{self, Class, Product, Products},
 };
 
 /// How long before its paid-up date an account is reminded that a subscription ends: 5 days,
@@ -537,66 +538,131 @@ struct DueRow {
     paid_until: i64,
     trials: i64,
     perpetual: Option<db::Text>,
+    reminded_until: Option<i64>,
 }
 
-/// The entitlements to `products` that end soon ([`ends_soon`]) and whose account is enabled
-/// and was not reminded of that end: at most `limit`, the soonest first. An organization's
-/// ([`crate::organizations`]) are told to its payer: `username` and `email` are the payer's.
+/// The entitlements to the products `slugs` of `products` that end soon ([`ends_soon`]) and
+/// whose account is enabled and was not reminded of that end: at most `limit`, the soonest
+/// first. An organization's ([`crate::organizations`]) are told to its payer: `username` and
+/// `email` are the payer's. A perpetual licence ends nothing but its update period
+/// ([`crate::entitlements::Entitlement::updates_end`]), told as such; time of a lower tier that
+/// runs after it ends at the entitlement's end, told as a subscription's.
 pub async fn due_reminders(
     pool: &Pool,
-    products: &[&str],
+    products: &Products,
+    slugs: &[&str],
     now: i64,
     limit: i64,
 ) -> Result<Vec<Due>> {
-    if products.is_empty() {
+    if slugs.is_empty() {
         return Ok(Vec::new());
     }
-    let marks = vec!["?"; products.len()].join(", ");
-    let sql = format!(
-        "SELECT e.user_id, u.username, u.email, e.product, e.paid_until, \
+    let marks = vec!["?"; slugs.len()].join(", ");
+    let select = "SELECT e.user_id, u.username, u.email, e.product, e.paid_until, \
          (SELECT COUNT(*) FROM entitlement_periods p WHERE p.user_id = e.user_id \
           AND p.product = e.product AND p.ends_at = e.paid_until AND p.source = 'trial') \
-         AS trials, e.perpetual_tier AS perpetual \
+         AS trials, e.perpetual_tier AS perpetual, e.reminded_until \
          FROM entitlements e JOIN users u ON u.id = COALESCE((SELECT o.payer_id \
-          FROM organizations o WHERE o.holder_id = e.user_id), e.user_id) \
-         WHERE e.product IN ({marks}) AND e.paid_until > ? AND e.paid_until <= ? \
+          FROM organizations o WHERE o.holder_id = e.user_id), e.user_id)";
+    let window = now + REMIND_SECS;
+    // The ends of entitlements.
+    let ends = format!(
+        "{select} WHERE e.product IN ({marks}) AND e.paid_until > ? AND e.paid_until <= ? \
          AND u.enabled = 1 AND (e.reminded_until IS NULL OR e.reminded_until <> e.paid_until) \
          ORDER BY e.paid_until, e.user_id LIMIT ?"
     );
-    let mut query = sqlx::query_as::<_, DueRow>(sqlx::AssertSqlSafe(sql));
-    for product in products {
-        query = query.bind(*product);
+    let mut query = sqlx::query_as::<_, DueRow>(sqlx::AssertSqlSafe(ends));
+    for slug in slugs {
+        query = query.bind(*slug);
     }
     let rows = query
         .bind(now)
-        .bind(now + REMIND_SECS)
+        .bind(window)
         .bind(limit)
         .fetch_all(pool)
         .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| Due {
+    // Perpetual licences whose update period may end soon, before time of a lower tier does:
+    // a period ends soon and before the entitlement's end, and nothing since was told.
+    let updates = format!(
+        "{select} WHERE e.product IN ({marks}) AND e.perpetual_tier IS NOT NULL \
+         AND u.enabled = 1 AND EXISTS (SELECT 1 FROM entitlement_periods p \
+          WHERE p.user_id = e.user_id AND p.product = e.product AND p.ends_at > ? \
+          AND p.ends_at <= ? AND p.ends_at < e.paid_until \
+          AND (e.reminded_until IS NULL OR e.reminded_until < p.ends_at)) \
+         ORDER BY e.user_id LIMIT ?"
+    );
+    let mut query = sqlx::query_as::<_, DueRow>(sqlx::AssertSqlSafe(updates));
+    for slug in slugs {
+        query = query.bind(*slug);
+    }
+    let licences = query
+        .bind(now)
+        .bind(window)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+
+    let mut due = Vec::with_capacity(rows.len() + licences.len());
+    for row in rows {
+        // A licence's end is its update period's, unless time of a lower tier runs after it.
+        let perpetual = match row.perpetual {
+            Some(_) => crate::entitlements::get(pool, products, row.user_id, &row.product, now)
+                .await?
+                .is_none_or(|entitlement| entitlement.updates_end() >= row.paid_until),
+            None => false,
+        };
+        due.push(Due {
             user_id: row.user_id,
             username: row.username.0,
             email: row.email.map(|email| email.0),
             product: row.product.0,
             paid_until: row.paid_until,
-            trial: row.trials > 0,
-            perpetual: row.perpetual.is_some(),
-        })
-        .collect())
+            trial: !perpetual && row.trials > 0,
+            perpetual,
+        });
+    }
+    for row in licences {
+        let Some(entitlement) =
+            crate::entitlements::get(pool, products, row.user_id, &row.product, now).await?
+        else {
+            continue;
+        };
+        let end = entitlement.updates_end();
+        if end < row.paid_until
+            && ends_soon(end, now)
+            && row.reminded_until.is_none_or(|told| told < end)
+        {
+            due.push(Due {
+                user_id: row.user_id,
+                username: row.username.0,
+                email: row.email.map(|email| email.0),
+                product: row.product.0,
+                paid_until: end,
+                trial: false,
+                perpetual: true,
+            });
+        }
+    }
+    due.sort_unstable_by_key(|due| (due.paid_until, due.user_id));
+    due.truncate(usize::try_from(limit).unwrap_or(0));
+    Ok(due)
 }
 
 /// Records that `due`'s account was told of its end. Returns `false` if the end moved
-/// meanwhile (a grant): the new end is told in its turn.
+/// meanwhile (a grant): the new end is told in its turn. The end of a licence's update period
+/// before its entitlement's end is recorded unless a later end was told.
 pub async fn reminded(pool: &Pool, due: &Due) -> Result<bool> {
     let mut tx = db::begin_immediate(pool).await?;
     let changed = sqlx::query(
-        "UPDATE entitlements SET reminded_until = paid_until \
-         WHERE user_id = ? AND product = ? AND paid_until = ?",
+        "UPDATE entitlements SET reminded_until = ? WHERE user_id = ? AND product = ? \
+         AND (paid_until = ? OR (perpetual_tier IS NOT NULL AND paid_until > ? \
+         AND (reminded_until IS NULL OR reminded_until < ?)))",
     )
+    .bind(due.paid_until)
     .bind(due.user_id)
     .bind(due.product.as_str())
+    .bind(due.paid_until)
+    .bind(due.paid_until)
     .bind(due.paid_until)
     .execute(&mut *tx)
     .await?

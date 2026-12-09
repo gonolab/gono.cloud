@@ -425,12 +425,12 @@ async fn each_end_of_a_subscription_is_reminded_of_once() {
         .await
         .unwrap();
     assert!(
-        sales::due_reminders(&pool, &[], NOW, 10)
+        sales::due_reminders(&pool, &registry, &[], NOW, 10)
             .await
             .unwrap()
             .is_empty()
     );
-    let due = sales::due_reminders(&pool, &["example-app"], NOW, 10)
+    let due = sales::due_reminders(&pool, &registry, &["example-app"], NOW, 10)
         .await
         .unwrap();
     assert_eq!(due.len(), 1);
@@ -445,7 +445,7 @@ async fn each_end_of_a_subscription_is_reminded_of_once() {
 
     assert!(sales::reminded(&pool, &due[0]).await.unwrap());
     assert!(
-        sales::due_reminders(&pool, &["example-app"], NOW, 10)
+        sales::due_reminders(&pool, &registry, &["example-app"], NOW, 10)
             .await
             .unwrap()
             .is_empty()
@@ -456,19 +456,19 @@ async fn each_end_of_a_subscription_is_reminded_of_once() {
         .unwrap();
     assert!(!sales::reminded(&pool, &due[0]).await.unwrap());
     let later = add_months(NOW + 4 * DAY, 1) - 3 * DAY;
-    let due = sales::due_reminders(&pool, &["example-app"], later, 10)
+    let due = sales::due_reminders(&pool, &registry, &["example-app"], later, 10)
         .await
         .unwrap();
     let users: Vec<i64> = due.iter().map(|due| due.user_id).collect();
     assert_eq!(users, [alice]);
     // Bob's end, 10 days after NOW, is due from 5 days before it; not once it passed.
-    let due = sales::due_reminders(&pool, &["example-app"], NOW + 5 * DAY, 10)
+    let due = sales::due_reminders(&pool, &registry, &["example-app"], NOW + 5 * DAY, 10)
         .await
         .unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].user_id, bob);
     assert!(
-        sales::due_reminders(&pool, &["example-app"], NOW + 10 * DAY, 10)
+        sales::due_reminders(&pool, &registry, &["example-app"], NOW + 10 * DAY, 10)
             .await
             .unwrap()
             .is_empty()
