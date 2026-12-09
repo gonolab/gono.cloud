@@ -264,11 +264,12 @@ compatible within a major version: released clients keep working with newer serv
   entitlement never lapses; its tokens carry `perpetual` and `updates_until` and expire with the
   token lifetime only, and the client's verifier has `Licence::covers_release`. Buying the plan
   again renews the updates at `[products.<slug>.sale.renewal_prices]` (shown as "Renew
-  updates"), auto-renewal too; the update reminder mail says the updates end. Time of the
+  updates"), auto-renewal too; the update reminder mail says the updates end, before the update
+  period ends (a subscription of a lower tier after it is reminded of in its turn). Time of the
   licence's tier or a higher one is update time; a subscription of a lower tier is not and runs
   after the update period (`updates_until` may be before `paid_until`), and auto-renewal of the
-  perpetual plan renews when the updates end. A full refund of
-  the order that made the licence takes it back. The purchase page, the products tab, the admin
+  perpetual plan renews when the updates end. A full refund of the order that made the licence
+  takes it back. The purchase page, the products tab, the admin
   UI, the CLI, the account API (`perpetual`, `updates_until`) and the mini program (`perpetual`
   and `renewal` in quotes) show it.
 - **Perpetual upgrades** (`docs/deployment.md`, "Upgrading a perpetual licence"): the holder of
@@ -302,7 +303,10 @@ compatible within a major version: released clients keep working with newer serv
   the Nextcloud apps, the web file UI and S3) are counted per account by every instance,
   written every minute and charged by the hour at the prices of the product that meters them,
   with an allowance each month while a plan of it runs. Fractions of a minor unit carry over.
-- **Several products with meters** (D45): each meters the usage of the services it grants and
+  An hour is charged to whoever pays for the account's usage when it is charged (a member who
+  joins or leaves a postpaid organization may move about an hour to the other side), and
+  storage is sampled only while its usage is paid for.
+- **Several products with meters**: each meters the usage of the services it grants and
   is paid for on its own, with a billing account (currency, credits, postpaid terms, cap), a
   ledger and monthly bills per account and product; an overdue bill takes only its product's
   services to their free tier. `config check` refuses two products with meters that grant the
@@ -316,18 +320,22 @@ compatible within a major version: released clients keep working with newer serv
   days (`"1 GB-day"`, `"300 GB-days"`, an allowance a month like the other meters), and the
   bills and the billing tab show GB-days.
 - **Prepaid credits**: plans with `credits = true` are top-ups that add their list price to the
-  account's credits, in one currency per account. While they last, the account may use the
-  metered product's `services` without an admin's switch. Usage spends them; when they run low
-  the account is told once (`credits.low`, a mail), and once spent its metered services fall to
-  their free tier (direct connections with the relay's limited rate; the file services closed
-  with the grace period of storage quotas, reason `unfunded`) until a top-up. Refunding a top-up
-  takes its credits back.
+  account's credits of the product, in one currency per account and product. While they last,
+  the account may use the metered product's `services` without an admin's switch. Usage spends
+  them; when they run low the account is told once (`credits.low`, a mail), and once spent its
+  metered services fall to their free tier (direct connections with the relay's limited rate;
+  the file services closed with the grace period of storage quotas, reason `unfunded`) until a
+  top-up. Refunding a top-up takes its credits back.
 - **Postpaid bills**: an admin lets an account pay afterwards, with an optional cap a month,
   which grants the metered services like credits. Its usage goes on a monthly bill, issued when
   the month ends (`bill.issued`, a mail), reminded a day before it is due and overdue
-  `[billing] due_days` (7) later (`bill.overdue`), when the account falls to its free tier until
-  it pays, whatever else grants it services. Bills are paid as orders through the payment
-  channels. An unpaid bill stops the account's deletion; deleting it forfeits its credits.
+  `[billing] due_days` (7) later (`bill.overdue`), when the product's metered services fall to
+  their free tier, until it is paid, for the accounts whose usage that billing account pays: the
+  account itself, or a postpaid organization's members; what entitlements, seats, other
+  products and an admin's switches grant stays. A month whose bill reached the cap leaves the
+  account at its free tier until the next month, which lifts it. Bills are paid as orders
+  through the payment channels. An unpaid bill stops the account's deletion; deleting it
+  forfeits its credits.
 - The billing tab of the account page (`/account/billing`): credits or postpaid terms, this
   month's usage and prices by meter, bills with their pages and payment, and the ledger. The
   purchase page lists the top-ups with the plans. The mini program has `GET billing`,
@@ -430,8 +438,7 @@ compatible within a major version: released clients keep working with newer serv
 - Migration 75: `organization_seat_history`, opened for every seat assigned when it runs.
 - Migration 80: the books of metered usage name their product (`usage_counters`,
   `billing_accounts`, `credit_entries`, `bills`, `usage_charges`, and `metered_services` per
-  product and service). Rows written before it name none; the server gives them to its first
-  product with meters, by slug, when it starts.
+  product and service).
 - **Automatic payment of bills** (`docs/deployment.md`, "Automatic payment of bills"): an
   account postpaid for a product with meters, or an organization's payer for the organization,
   signs a mandate of that product's bills (one for each product with meters) on the product's
@@ -443,10 +450,12 @@ compatible within a major version: released clients keep working with newer serv
   its page and the mini program take no payment meanwhile (`409 collecting`); a bill whose
   collection did not start (an error) is taken up by the metering job's next pass. A refused or
   failed charge is not tried again: the bill is left to its page and the overdue rules, with a
-  mail; two bills in a row that could not be charged end it, with a mail. Cancelling, ends at
-  the channel, the deletion page (`automatic_bills`, with its `product`), the admin UI and
-  `gono-cloud mandates` work as for auto-renewal; a bill still waiting for its charge goes back
-  to its page.
+  mail; two bills in a row that could not be charged end it, with a mail. A bill being charged
+  does not turn overdue. Cancelling, ends at the channel, the deletion page (`automatic_bills`,
+  with its `product`), the admin UI and `gono-cloud mandates` work as for auto-renewal; a bill
+  whose charge had not started goes back to its page, and one whose charge the channel took up
+  waits for the channel's answer. The mini program's `billing/autopay` takes `agree` (`409
+  agree` without it), as the Billing tab's box.
 - **Organizations renew and try** (`docs/deployment.md`, "Auto-renewal" and "Organizations"):
   the payer signs auto-renewal of an organization's plan on the Organization tab's checkout or
   in the mini program (`organization` on `renewal`). Each period's price includes the add-on
@@ -455,7 +464,11 @@ compatible within a major version: released clients keep working with newer serv
   mini program messages go to the payer. Handing the organization over ends its mandates
   (`payer_changed`, at the channel too) and mails the payer before: the new payer signs again.
   A plan with `trial = true` is tried once per organization and product (`organization` on
-  `trial`), with `trial_mandate` as for accounts; template T6 has one.
+  `trial`), with `trial_mandate` as for accounts; template T6 has one. Add-on seats bought or
+  refunded while a renewal waits for its charge replace its order at the new price (consent
+  first when it is higher). Members of a postpaid organization who leave or are removed, or
+  whose organization is dissolved or no longer postpaid, start the grace period of storage for
+  the files its metering opened.
 - WIT `gono:commerce@1.0.0`: `mandate-kind` (`renewal`, `bills`) as `mandate.kind`, and
   `support.bills`. WeChat Pay's `papay` takes `bills_plan_id`, a 委托代扣 template of
   non-fixed amounts, for mandates of bills.
@@ -465,17 +478,26 @@ compatible within a major version: released clients keep working with newer serv
   while auto-renewal renews a plan of a lower tier, of an account or an organization, perpetual
   licences included, moves it to the upgrade's plan. At a price not above the one agreed to it
   renews at that price, with a mail; a higher one waits for consent (mail, mini program
-  message, "Accept the new price"); a plan not sold in its currency ends it. A full refund of
-  the upgrade moves it back to the plan and price before, with a mail. Audited as
-  `mandate.plan_changed`.
+  message, "Accept the new price"; for a perpetual licence until its update period ends); a plan
+  not sold in its currency ends it. A renewal waiting for its charge is closed, unless the
+  channel already took the charge up. A full refund of the upgrade moves it back to the plan and
+  price before, with a mail; two upgrades are refunded latest first, each moving it back a step.
+  Audited as `mandate.plan_changed`.
 - Migration 86: `payment_mandates.upgrade_order_id`, `plan_before` and `price_before`.
+- Migration 100: `mandate_upgrades`, the plan and price before each upgrade that moved a
+  mandate, in place of the columns of migration 86.
+- Migration 101: `orders.paid_at`; refunds of add-on seats look at the orders paid after them.
+- Migration 102: `postpaid_membership_ends`, when a postpaid organization stopped paying a
+  member's metered usage.
 - Mails about an organization's auto-renewal link to the Organization tab.
 - **Product plugins learn more** (`gono:commerce@1.0.0`, `docs/plugins.md`): a purchase names
   its plan's tier and, for an organization's holder, the organization (id and name), and so does
   `accounts.get`; `accounts.get-storage` tells what an account stores, its quota and where it
   comes from, whether it is read-only and its grace period; an entitlement tells the tier that
-  follows the current one and when (`next-tier`, `tier-until`), a trial, a perpetual licence
-  and its update time (`updates-until`). The example product shows them.
+  follows the current one and when (`next-tier`, `tier-until`), a trial, a perpetual licence,
+  its update time (`updates-until`) and its own tier (`licence-tier`). The example product
+  shows them; template T2 takes a holder that renews its licence during a trial of a higher tier
+  for renewing early.
 - Plugin hook **`top-up-bonus`**: the plugin of a product with meters may add credits to a paid
   top-up, up to the credits bought, in the top-up's ledger entry with its note; audited as
   `credits.bonus`. A refund of the top-up takes the bonus back with the credits, in proportion
