@@ -61,7 +61,10 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-MemoryDenyWriteExecute=yes
+# No MemoryDenyWriteExecute=yes: plugins (docs/plugins.md), the built-in payment channels of
+# [payments.*] too, are WebAssembly that wasmtime compiles to machine code when the server loads
+# them, and it must then make that memory executable (mprotect with PROT_EXEC), which the
+# setting refuses. CI loads a built-in plugin under these settings (test-install.sh).
 RemoveIPC=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service

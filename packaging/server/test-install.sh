@@ -1,7 +1,8 @@
 #!/bin/sh
 # End-to-end test of cloud.server.sh on a throwaway machine: refused installs, a fresh install, the
-# running service, WebDAV through the (sandboxed) service, the root guard of the CLI, a
-# graceful stop, an upgrade, refused upgrades from 1.x and 2.x and the uninstall.
+# running service, WebDAV through the (sandboxed) service, a built-in plugin loaded under the
+# unit's sandbox, the root guard of the CLI, a graceful stop, an upgrade, refused upgrades from
+# 1.x and 2.x and the uninstall.
 #
 # Usage: packaging/server/test-install.sh <cloud.server.sh> <archive> [<SHA256SUMS>]
 #
@@ -188,6 +189,28 @@ sudo test -f "$state/data/files/1/hello.txt" || fail "the file is not in the dat
 step "systemd unit verification and exposure"
 sudo systemd-analyze verify /etc/systemd/system/gono-cloud.service
 systemd-analyze security gono-cloud.service --no-pager | tail -n 1
+
+step "A built-in plugin loads under the unit's sandbox"
+# wasmtime compiles a plugin to machine code and makes it executable as the server loads it, as
+# serve does for [payments.*] and [products.*]: `plugin check` loads one the same way, here in
+# a transient unit with every [Service] setting of the installed unit but those of a
+# long-running service. MemoryDenyWriteExecute=yes would make it fail.
+unit=/etc/systemd/system/gono-cloud.service
+sed -n '/^\[Service\]/,/^\[/{/^[A-Z][A-Za-z]*=/p;}' "$unit" |
+	grep -Ev '^(Type|ExecStart|KillSignal|KillMode|TimeoutStopSec|Restart|RestartSec)=' >"$work/props"
+grep -q '^SystemCallFilter=' "$work/props" || fail "no sandbox settings read from $unit"
+set --
+while IFS= read -r property; do
+	set -- "$@" -p "$property"
+done <"$work/props"
+# shellcheck disable=SC2024 # The output file belongs to the test user, not to root.
+sudo systemd-run --quiet --wait --pipe --collect "$@" "$BIN" plugin check builtin:wechat-pay \
+	>"$work/out" 2>&1 || {
+	cat "$work/out"
+	fail "builtin:wechat-pay does not load under the unit's sandbox"
+}
+cat "$work/out"
+grep -q "^Loads as a payment plugin" "$work/out" || fail "plugin check did not load the plugin"
 
 step "SIGTERM stops the server cleanly"
 sudo systemctl stop gono-cloud

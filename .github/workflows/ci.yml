@@ -250,8 +250,10 @@ jobs:
 
   # Packs a debug build the way the release workflow packs release builds (a static musl build
   # with cargo-zigbuild, as released) and runs the install script end to end on the runner:
-  # refused installs, a fresh install as a systemd service, WebDAV through the service, the
-  # CLI's root guard, a graceful stop, an upgrade, a refused upgrade from 1.x and the uninstall.
+  # refused installs, a fresh install as a systemd service, WebDAV through the service, a
+  # built-in payment plugin loaded under the unit's sandbox (wasmtime needs executable memory, so
+  # the unit has no MemoryDenyWriteExecute), the CLI's root guard, a graceful stop, an upgrade,
+  # a refused upgrade from 1.x and the uninstall.
   # It also checks that the binary is static and runs without glibc. See
   # packaging/server/test-install.sh and test-static.sh.
   install:
