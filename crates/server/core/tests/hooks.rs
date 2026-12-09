@@ -1,8 +1,9 @@
 //! The hooks of product plugins in the engine against a real database (SQLite, or MySQL with
 //! `GONO_TEST_MYSQL_URL`), with a fake plugin: `may-buy` before orders and trials,
 //! `adjust-grant` on every kind of grant, `redeem` and `redeem-foreign` for codes, the fields
-//! `licence-claims` adds to tokens, `top-up-bonus` on credits top-ups and their refunds, the tier
-//! and organization a purchase names, and a failing plugin.
+//! `licence-claims` adds to tokens and the entitlement it is told of (an organization's through a
+//! seat), `top-up-bonus` on credits top-ups and their refunds, the tier, kind and organization a
+//! purchase names, and a failing plugin.
 
 use std::sync::{Arc, Mutex};
 
@@ -17,8 +18,8 @@ use gono_server_core::{
     devices::{Device, EndpointId, NewDevice, Registration},
     entitlements::{self, Issued, LicenceSettings, NewGrant, Source, add_months},
     hooks::{
-        Bonus, Claim, Client, CodeInfo, Draft, Exports, Hooks, Organization, Purchase, Refusal,
-        TopUp,
+        Bonus, Claim, Client, CodeInfo, Draft, Exports, Hooks, Licence, OrderKind, Organization,
+        Purchase, Refusal, TopUp,
     },
     licence::LicenceKey,
     login_flows::{self, DevicePoll},
@@ -48,6 +49,7 @@ struct Plugin {
     purchases: Mutex<Vec<Purchase>>,
     adjusted: Mutex<Vec<Draft>>,
     top_ups: Mutex<Vec<TopUp>>,
+    licences: Mutex<Vec<Licence>>,
 }
 
 impl Plugin {
@@ -155,6 +157,8 @@ impl Hooks for Plugin {
                 source: Source::Admin,
                 reference: "partner-7".into(),
                 note: None,
+                kind: None,
+                quantity: 1,
             })),
             "PARTNER-0" => Err(Refusal {
                 code: "used-code".into(),
@@ -164,13 +168,9 @@ impl Hooks for Plugin {
         })
     }
 
-    async fn licence_claims(
-        &self,
-        _: &str,
-        _: i64,
-        _: &gono_server_core::hooks::Device,
-    ) -> Result<Vec<Claim>, String> {
+    async fn licence_claims(&self, _: &str, licence: &Licence) -> Result<Vec<Claim>, String> {
         self.fail()?;
+        self.licences.lock().unwrap().push(licence.clone());
         let claim = |name: &str, value: &str| Claim {
             name: name.into(),
             value: value.into(),
@@ -346,8 +346,10 @@ async fn may_buy_refuses_orders_and_trials_with_its_reason() {
             purchases[1],
             Purchase {
                 user_id: alice,
+                kind: OrderKind::Plan,
                 plan: "month".into(),
                 tier: "default".into(),
+                quantity: 1,
                 channel: "example-pay".into(),
                 amount: 2880,
                 currency: "CNY".into(),
@@ -640,6 +642,8 @@ async fn adjust_grant_changes_the_grants_of_admins_and_orders() {
             (adjusted[0].user_id, adjusted[0].source, adjusted[0].months),
             (alice, Source::Admin, 1)
         );
+        // No order: no kind.
+        assert_eq!((adjusted[0].kind, adjusted[0].quantity), (None, 1));
     }
 
     let placed = orders::create(&pool, &registry, &order(bob, "month"), NOW)
@@ -664,6 +668,8 @@ async fn adjust_grant_changes_the_grants_of_admins_and_orders() {
             (last.source, last.reference.as_str()),
             (Source::Order, placed.id.to_string().as_str())
         );
+        // What the order bought.
+        assert_eq!((last.kind, last.quantity), (Some(OrderKind::Plan), 1));
     }
 
     // A perpetual plan is drafted with its update period.
@@ -849,7 +855,7 @@ async fn register(pool: &Pool, registry: &Products, user_id: i64) -> Device {
 async fn tokens_carry_the_plugins_fields_but_never_the_engines() {
     let (_dir, pool) = fixture().await;
     let plugin = Arc::new(Plugin::every_hook());
-    let registry = registry_with(plugin);
+    let registry = registry_with(plugin.clone());
     let alice = user(&pool, "alice").await;
     let (product, plan) = registry.plan(PRODUCT, "month").unwrap();
     entitlements::grant(
@@ -881,6 +887,96 @@ async fn tokens_carry_the_plugins_fields_but_never_the_engines() {
     assert_eq!(
         serde_json::to_value(&token.claims).unwrap(),
         serde_json::json!({"edition": "pro", "max_projects": 100})
+    );
+    // The plugin was told the device and the account's own entitlement.
+    let licences = plugin.licences.lock().unwrap();
+    let asked = licences.last().unwrap();
+    assert_eq!((asked.user_id, asked.device.id), (alice, device.id));
+    assert_eq!(asked.entitlement.plan, "month");
+    assert_eq!(asked.organization, None);
+}
+
+#[tokio::test]
+async fn a_members_token_licenses_the_organizations_entitlement() {
+    let (_dir, pool) = fixture().await;
+    let plugin = Arc::new(Plugin::every_hook());
+    let mut registry = Products::from_toml(
+        r#"
+[products.example-app]
+name = "Example App"
+class = "licence-only"
+organizations = true
+
+[products.example-app.tiers.pro]
+rank = 1
+
+[products.example-app.plans.pro-month]
+tier = "pro"
+months = 1
+"#,
+    )
+    .unwrap();
+    registry.set_hooks(plugin.clone());
+    let alice = user(&pool, "alice").await;
+    let acme = organizations::create(&pool, "Acme", alice, &Actor::Cli.into(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    let (product, plan) = registry.plan(PRODUCT, "pro-month").unwrap();
+    entitlements::grant(
+        &pool,
+        &registry,
+        acme.holder_id,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        NOW,
+    )
+    .await
+    .unwrap();
+    // Alice, the payer, is a member: she takes a seat.
+    organizations::assign(
+        &pool,
+        &registry,
+        acme.id,
+        PRODUCT,
+        alice,
+        &Actor::Cli.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let device = register(&pool, &registry, alice).await;
+    let settings = LicenceSettings {
+        issuer: "https://cloud.example.com".to_owned(),
+        lifetime: 30 * DAY,
+        renew_after: 7 * DAY,
+        grace: 0,
+    };
+    let key = LicenceKey::from_seed("test-1", &[42; 32]);
+    let Issued::Licence { .. } =
+        entitlements::issue(&pool, &registry, &key, &settings, &device, None, NOW + 10)
+            .await
+            .unwrap()
+    else {
+        panic!("no licence");
+    };
+    let licences = plugin.licences.lock().unwrap();
+    let asked = licences.last().unwrap();
+    // Her own account, the organization's entitlement, and the organization.
+    assert_eq!(asked.user_id, alice);
+    assert_eq!(
+        (
+            asked.entitlement.plan.as_str(),
+            asked.entitlement.tier.as_str()
+        ),
+        ("pro-month", "pro")
+    );
+    assert_eq!(
+        asked.organization,
+        Some(Organization {
+            id: acme.id,
+            name: "Acme".into(),
+        })
     );
 }
 

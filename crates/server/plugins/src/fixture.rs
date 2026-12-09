@@ -38,7 +38,7 @@ use crate::events::Event;
 use crate::payment_types::{
     Mandate, NotificationRequest, Order, Payer, ReceiptRequest, RefundRequest,
 };
-use crate::product_types::{CodeInfo, Device, Grant, Purchase, Request, TopUp};
+use crate::product_types::{CodeInfo, Grant, Licence, Purchase, Request, TopUp};
 use crate::services::{
     Clock, FixedClock, HttpError, HttpRequest, HttpResponse, Services, SystemClock, Transport,
 };
@@ -173,8 +173,7 @@ pub enum Call {
         grant: Grant,
     },
     LicenceClaims {
-        account: AccountId,
-        device: Device,
+        licence: Licence,
     },
     Redeem {
         code: CodeInfo,
@@ -326,7 +325,7 @@ async fn call(plugin: &Plugin, call: &Call) -> Value {
     match (plugin, call) {
         (Plugin::Payment(p), Call::Supports) => output(p.supports().await),
         (Plugin::Payment(p), Call::Methods { client, language }) => {
-            output(p.methods(*client, language).await)
+            output(p.methods(client, language).await)
         }
         (
             Plugin::Payment(p),
@@ -374,8 +373,8 @@ async fn call(plugin: &Plugin, call: &Call) -> Value {
         }
         (Plugin::Product(p), Call::MayBuy { purchase }) => result(p.may_buy(purchase).await),
         (Plugin::Product(p), Call::AdjustGrant { grant }) => output(p.adjust_grant(grant).await),
-        (Plugin::Product(p), Call::LicenceClaims { account, device }) => {
-            output(p.licence_claims(*account, device).await)
+        (Plugin::Product(p), Call::LicenceClaims { licence }) => {
+            output(p.licence_claims(licence).await)
         }
         (Plugin::Product(p), Call::Redeem { code, grant }) => result(p.redeem(code, grant).await),
         (Plugin::Product(p), Call::RedeemForeign { text, account }) => {

@@ -57,7 +57,7 @@ use payment_types::{
     Action, Error as PaymentError, Mandate, MandateReport, Method, NotificationRequest, Notified,
     Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
 };
-use product_types::{Bonus, Claim, CodeInfo, Device, Grant, Purchase, Request, Response, TopUp};
+use product_types::{Bonus, Claim, CodeInfo, Grant, Licence, Purchase, Request, Response, TopUp};
 use types::Timestamp;
 use types::{AccountId, Client, Refusal};
 
@@ -346,7 +346,7 @@ pub trait Payment: Send + Sync {
     /// The channel's ID: the `<id>` of `[payments.<id>]`.
     fn id(&self) -> &str;
     async fn supports(&self) -> Result<Support, CallError>;
-    async fn methods(&self, client: Client, language: &str) -> Result<Vec<Method>, CallError>;
+    async fn methods(&self, client: &Client, language: &str) -> Result<Vec<Method>, CallError>;
     async fn create(
         &self,
         order: &Order,
@@ -417,11 +417,7 @@ pub trait Product: Send + Sync {
     fn hooks(&self) -> Hooks;
     async fn may_buy(&self, purchase: &Purchase) -> Result<Result<(), Refusal>, CallError>;
     async fn adjust_grant(&self, grant: &Grant) -> Result<Grant, CallError>;
-    async fn licence_claims(
-        &self,
-        account: AccountId,
-        device: &Device,
-    ) -> Result<Vec<Claim>, CallError>;
+    async fn licence_claims(&self, licence: &Licence) -> Result<Vec<Claim>, CallError>;
     async fn redeem(
         &self,
         code: &CodeInfo,

@@ -5,12 +5,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use gono_server_plugins::events::{
     Event, EventKind, MemberEvent, MemberReason, SeatEvent, SeatReason,
 };
-use gono_server_plugins::product_types::Device;
-use gono_server_plugins::services::{KeyValue, MemoryStore, Organization, Refused};
+use gono_server_plugins::product_types::{Device, Licence};
+use gono_server_plugins::services::{Entitlement, Organization};
 use gono_server_plugins::{Hooks, Product};
 use serde_json::{Value, json};
 
@@ -19,9 +18,8 @@ use super::{FakeAccounts, NOW, Recorder, Setup, account, key, purchase, sample_w
 const WASM: &str = env!("GONO_PLUGIN_WASM_GONO_TEMPLATE_TEAM_SEATS");
 
 /// Account 3 is Carol, account 4 Dave; account 6 is gone.
-fn setup(settings: Value, store: Arc<dyn KeyValue>, http: Arc<Recorder>) -> Setup {
+fn setup(settings: Value, http: Arc<Recorder>) -> Setup {
     let mut setup = Setup::new(WASM, "my-team", settings);
-    setup.store = store;
     setup.http = http;
     setup.accounts = FakeAccounts {
         accounts: BTreeMap::from([
@@ -35,21 +33,9 @@ fn setup(settings: Value, store: Arc<dyn KeyValue>, http: Arc<Recorder>) -> Setu
 }
 
 async fn plugin(settings: Value) -> Arc<dyn Product> {
-    setup(
-        settings,
-        Arc::new(MemoryStore::default()),
-        Recorder::new("hooks.example.com", 200),
-    )
-    .load()
-    .await
-}
-
-fn device() -> Device {
-    Device {
-        id: 8,
-        name: "Laptop".into(),
-        platform: "macos".into(),
-    }
+    setup(settings, Recorder::new("hooks.example.com", 200))
+        .load()
+        .await
 }
 
 fn seat(id: i64, account: i64, assigned: bool, reason: SeatReason) -> Event {
@@ -90,9 +76,35 @@ fn member(id: i64, account: i64, joined: bool, reason: MemberReason) -> Event {
     }
 }
 
-async fn claims(plugin: &Arc<dyn Product>, account: i64) -> Vec<(String, String)> {
+/// The claims of a token of `account`, which licenses Acme's entitlement through a seat when
+/// `seat`, its own otherwise.
+async fn claims(plugin: &Arc<dyn Product>, account: i64, seat: bool) -> Vec<(String, String)> {
+    let licence = Licence {
+        account,
+        device: Device {
+            id: 8,
+            name: "Laptop".into(),
+            platform: "macos".into(),
+        },
+        entitlement: Entitlement {
+            plan: "team-month".into(),
+            tier: "team".into(),
+            paid_until: NOW + 30 * 86_400,
+            tier_until: None,
+            next_tier: None,
+            trial: false,
+            seats: 1,
+            perpetual: false,
+            updates_until: None,
+            licence_tier: None,
+        },
+        organization: seat.then(|| Organization {
+            id: 7,
+            name: "Acme".into(),
+        }),
+    };
     plugin
-        .licence_claims(account, &device())
+        .licence_claims(&licence)
         .await
         .unwrap()
         .into_iter()
@@ -110,9 +122,7 @@ fn acme() -> Vec<(String, String)> {
 #[tokio::test]
 async fn without_settings_the_template_changes_nothing() {
     let http = Recorder::new("hooks.example.com", 200);
-    let plugin = setup(json!({}), Arc::new(MemoryStore::default()), http.clone())
-        .load()
-        .await;
+    let plugin = setup(json!({}), http.clone()).load().await;
     assert_eq!(
         plugin.hooks(),
         Hooks {
@@ -133,7 +143,7 @@ async fn without_settings_the_template_changes_nothing() {
             .unwrap(),
         Ok(())
     );
-    assert!(claims(&plugin, 3).await.is_empty());
+    assert!(claims(&plugin, 3, true).await.is_empty());
     assert!(http.sent.lock().unwrap().is_empty());
     assert_eq!(
         plugin
@@ -166,120 +176,19 @@ async fn only_organizations_may_buy_when_set() {
 #[tokio::test]
 async fn tokens_of_a_member_with_a_seat_name_its_organization() {
     let plugin = plugin(json!({"seat_claims": true})).await;
-    let mut id = 0;
-    let mut deliver = async |event: fn(i64) -> Event| {
-        id += 1;
-        assert_eq!(plugin.on_event(&event(id)).await.unwrap(), Ok(()));
-    };
-    deliver(|id| member(id, 3, true, MemberReason::Invited)).await;
-    deliver(|id| seat(id, 3, true, SeatReason::Assigned)).await;
-    assert_eq!(claims(&plugin, 3).await, acme());
-    // Dave is a member without a seat.
-    deliver(|id| member(id, 4, true, MemberReason::Invited)).await;
-    assert!(claims(&plugin, 4).await.is_empty());
-
-    // The organization's time ends and is renewed: the seat stays assigned, its claims follow.
-    deliver(|id| seat(id, 3, false, SeatReason::Lapsed)).await;
-    assert!(claims(&plugin, 3).await.is_empty());
-    deliver(|id| seat(id, 3, true, SeatReason::Renewed)).await;
-    assert_eq!(claims(&plugin, 3).await, acme());
-    // Delivered twice: the same.
+    // Carol's token licenses Acme's entitlement through her seat.
+    assert_eq!(claims(&plugin, 3, true).await, acme());
+    // Dave's licenses an entitlement of his own: no organization.
+    assert!(claims(&plugin, 4, false).await.is_empty());
+    // The plugin keeps nothing of its own: the seat events change nothing in the tokens.
     assert_eq!(
         plugin
-            .on_event(&seat(5, 3, true, SeatReason::Renewed))
+            .on_event(&seat(1, 4, true, SeatReason::Assigned))
             .await
             .unwrap(),
         Ok(())
     );
-    assert_eq!(claims(&plugin, 3).await, acme());
-
-    // Carol leaves: her seat goes first, then her membership.
-    deliver(|id| seat(id, 3, false, SeatReason::Left)).await;
-    deliver(|id| member(id, 3, false, MemberReason::Left)).await;
-    assert!(claims(&plugin, 3).await.is_empty());
-}
-
-#[tokio::test]
-async fn seats_are_kept_before_the_claims_are_turned_on() {
-    let store: Arc<dyn KeyValue> = Arc::new(MemoryStore::default());
-    let http = Recorder::new("hooks.example.com", 200);
-    let off = setup(json!({}), store.clone(), http.clone()).load().await;
-    assert_eq!(
-        off.on_event(&seat(1, 3, true, SeatReason::Assigned))
-            .await
-            .unwrap(),
-        Ok(())
-    );
-    let on = setup(json!({"seat_claims": true}), store, http)
-        .load()
-        .await;
-    assert_eq!(claims(&on, 3).await, acme());
-}
-
-/// A store that holds 10 000 keys already.
-struct FullStore;
-
-#[async_trait]
-impl KeyValue for FullStore {
-    async fn get(&self, _: &str, _: &str, _: i64) -> anyhow::Result<Option<Vec<u8>>> {
-        Ok(None)
-    }
-
-    async fn put(
-        &self,
-        _: &str,
-        _: &str,
-        _: &[u8],
-        _: Option<i64>,
-        _: i64,
-    ) -> anyhow::Result<Result<(), Refused>> {
-        Ok(Err(Refused::Full))
-    }
-
-    async fn add(
-        &self,
-        _: &str,
-        _: &str,
-        _: &[u8],
-        _: Option<i64>,
-        _: i64,
-    ) -> anyhow::Result<Result<bool, Refused>> {
-        Ok(Err(Refused::Full))
-    }
-
-    async fn delete(&self, _: &str, _: &str, _: i64) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-
-    async fn list_keys(
-        &self,
-        _: &str,
-        _: &str,
-        _: Option<&str>,
-        _: u32,
-        _: i64,
-    ) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-}
-
-#[tokio::test]
-async fn a_full_store_leaves_the_claims_out_and_the_event_taken() {
-    let plugin = setup(
-        json!({"seat_claims": true}),
-        Arc::new(FullStore),
-        Recorder::new("hooks.example.com", 200),
-    )
-    .load()
-    .await;
-    assert_eq!(
-        plugin
-            .on_event(&seat(1, 3, true, SeatReason::Assigned))
-            .await
-            .unwrap(),
-        Ok(())
-    );
-    assert!(claims(&plugin, 3).await.is_empty());
+    assert!(claims(&plugin, 4, false).await.is_empty());
 }
 
 #[tokio::test]
@@ -287,7 +196,6 @@ async fn the_directory_hears_members_and_seats_signed() {
     let http = Recorder::new("hooks.example.com", 204);
     let plugin = setup(
         json!({"directory_url": "https://hooks.example.com/team/directory"}),
-        Arc::new(MemoryStore::default()),
         http.clone(),
     )
     .load()
@@ -362,7 +270,6 @@ async fn the_directory_hears_members_and_seats_signed() {
 async fn a_directory_that_fails_has_the_event_tried_again() {
     let plugin = setup(
         json!({"directory_url": "https://hooks.example.com/team/directory"}),
-        Arc::new(MemoryStore::default()),
         Recorder::new("hooks.example.com", 500),
     )
     .load()
@@ -381,13 +288,7 @@ async fn the_sample_configuration_turns_the_plugin_on() {
     let product = registry.find("my-team").unwrap();
     assert_eq!(product.http_hosts, ["team.example.com"]);
     let http = Recorder::new("team.example.com", 200);
-    let plugin = setup(
-        product.settings.json(),
-        Arc::new(MemoryStore::default()),
-        http.clone(),
-    )
-    .load()
-    .await;
+    let plugin = setup(product.settings.json(), http.clone()).load().await;
     assert_eq!(
         plugin
             .on_event(&seat(1, 3, true, SeatReason::Assigned))
@@ -395,7 +296,7 @@ async fn the_sample_configuration_turns_the_plugin_on() {
             .unwrap(),
         Ok(())
     );
-    assert_eq!(claims(&plugin, 3).await, acme());
+    assert_eq!(claims(&plugin, 3, true).await, acme());
     assert_eq!(
         http.sent.lock().unwrap()[0].url,
         "https://team.example.com/gono/directory"

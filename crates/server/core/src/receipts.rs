@@ -11,9 +11,15 @@
 //!   fulfilled like any other ([`crate::orders::fulfil`]): the plan's time is granted, the
 //!   product's plugin hears `order.paid`. A store subscription is extended by each renewal it
 //!   reports (a transaction of its own that shares the first one's `original_ref`).
-//! - **The account.** A receipt is the account's that sent it. A store notification names no
-//!   account: its purchase is the account's whose receipt started the subscription
-//!   (`original_ref`); one nobody sent a receipt for is ignored until somebody does.
+//! - **The account.** A receipt is the account's that sent it. A store notification's purchase
+//!   is the account's whose receipt started the subscription (`original_ref`); for a
+//!   subscription nobody sent a receipt for, the account the purchase names, if the plugin read
+//!   one from the store's data (an id the app set when the buyer paid) and it exists. Without
+//!   either it is ignored until somebody sends the receipt.
+//! - **The length.** The grant is the SKU's plan's, as for any paid order: the store's end of
+//!   the period (`expires`) is kept with the purchase, not followed. An offer of another length
+//!   (a store's free trial, an introductory price) is a SKU of its own that the plugin reports
+//!   and `[payments.<id>.skus]` maps to a plan of that length.
 //! - **Revocation.** A purchase the store refunded or revoked is taken back: its order is
 //!   refunded in full ([`crate::refunds`]), which revokes its grant.
 //! - **Retention.** Like orders: anonymized when the account is deleted, purged with them.
@@ -134,6 +140,9 @@ pub struct Purchase<'a> {
     pub expires: Option<i64>,
     /// The store refunded or revoked it.
     pub revoked: bool,
+    /// The account the store's data names, as the plugin read it: used only for a
+    /// notification's purchase of a subscription that no receipt gave an account.
+    pub account: Option<i64>,
 }
 
 /// What [`apply`] did.
@@ -203,7 +212,7 @@ pub async fn of_user(pool: &Pool, user_id: i64) -> Result<Vec<Receipt>> {
 
 /// Takes `purchase` of `channel`, whose store products `skus` maps: for account `user_id` (a
 /// receipt it sent) or, without one (a store's notification), for the account whose receipt
-/// started its subscription. See the module's documentation.
+/// started its subscription, else the one the purchase names. See the module's documentation.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply(
     pool: &Pool,
@@ -234,7 +243,7 @@ pub async fn apply(
     let owner = match user_id {
         Some(user) => Some(user),
         None => {
-            sqlx::query_scalar(
+            let started: Option<i64> = sqlx::query_scalar(
                 "SELECT user_id FROM payment_receipts WHERE channel = ? \
                  AND (original_ref = ? OR channel_ref = ?) AND user_id > 0 \
                  ORDER BY id LIMIT 1",
@@ -243,7 +252,18 @@ pub async fn apply(
             .bind(original)
             .bind(original)
             .fetch_optional(pool)
-            .await?
+            .await?;
+            match (started, purchase.account) {
+                (Some(user), _) => Some(user),
+                // The account the store's data names, if there is one of that id.
+                (None, Some(named)) if named > 0 => {
+                    sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
+                        .bind(named)
+                        .fetch_optional(pool)
+                        .await?
+                }
+                (None, _) => None,
+            }
         }
     };
     let Some(owner) = owner else {

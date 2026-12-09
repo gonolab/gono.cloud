@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use gono_server_core::{db::Pool, plugin_store};
 use serde::{Deserialize, Serialize};
 
-pub use crate::types::Organization;
 use crate::types::{AccountId, Header, Method, Money, Timestamp};
+pub use crate::types::{Entitlement, OrderKind, Organization};
 
 pub use gono_server_core::plugin_store::Refused;
 
@@ -401,23 +401,6 @@ pub trait Accounts: Send + Sync {
     }
 }
 
-/// An entitlement to the plugin's product.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entitlement {
-    pub plan: String,
-    pub tier: String,
-    pub paid_until: Timestamp,
-    /// When `tier` gives way to `next_tier`; `None` when it runs until `paid_until`.
-    pub tier_until: Option<Timestamp>,
-    pub next_tier: Option<String>,
-    pub trial: bool,
-    pub seats: u32,
-    pub perpetual: bool,
-    pub updates_until: Option<Timestamp>,
-    /// Of a perpetual licence: its own tier, whatever tier runs now.
-    pub licence_tier: Option<String>,
-}
-
 /// The state of an order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -433,13 +416,20 @@ pub enum OrderStatus {
 pub struct Order {
     pub id: i64,
     pub number: String,
+    pub kind: OrderKind,
     pub plan: String,
+    /// Add-on seats or codes: how many; 1 otherwise.
+    pub quantity: u32,
     pub channel: String,
     pub channel_ref: Option<String>,
     pub price: Money,
     pub status: OrderStatus,
+    /// What its refunds gave back, in its currency.
+    pub refunded: Money,
     pub created: Timestamp,
     pub updated: Timestamp,
+    /// When it was paid.
+    pub paid_at: Option<Timestamp>,
 }
 
 /// Why `commerce` said no.

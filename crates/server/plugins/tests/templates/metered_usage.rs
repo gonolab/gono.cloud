@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gono_server_plugins::events::{
     BillIssued, BillOverdue, CreditsLow, Event, EventKind, OrderPaid,
 };
-use gono_server_plugins::types::Money;
+use gono_server_plugins::types::{Money, OrderKind};
 use gono_server_plugins::{Hooks, Product};
 use serde_json::{Value, json};
 
@@ -101,7 +101,9 @@ async fn billing_events_are_posted_signed_with_a_line_for_people() {
         EventKind::OrderPaid(OrderPaid {
             order: 4,
             number: "O-4".into(),
+            kind: OrderKind::Credits,
             plan: "credits-50".into(),
+            quantity: 1,
             price: cny(5000),
             channel: "alipay".into(),
         }),

@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use wasmtime::component::InstancePre;
 
 use super::Wasm;
-use super::bindings::exports::gono::commerce::hooks::HookSet;
 use super::bindings::exports::gono::commerce::{
     adjust_grant, channel, handle, hooks, licence_claims, mandates, may_buy, on_event, receipts,
     redeem, redeem_foreign, top_up_bonus,
@@ -18,7 +17,7 @@ use crate::payment_types::{
     Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
 };
 use crate::product_types::{
-    Bonus, Claim, CodeInfo, Device, Grant, Purchase, Request, Response, TopUp,
+    Bonus, Claim, CodeInfo, Grant, Licence, Purchase, Request, Response, TopUp,
 };
 use crate::types::{AccountId, Client, Refusal, Timestamp};
 use crate::{CallError, Hooks, Inspection, LoadError, Payment, Plugin, Product, World};
@@ -60,6 +59,28 @@ fn export<T>(
     indices()
         .map(Some)
         .map_err(|error| LoadError::Invalid(format!("{error:#}")))
+}
+
+/// The hooks of a product plugin, by the names of their interfaces: what `hooks.implemented`
+/// may list.
+pub(crate) const HOOKS: [&str; 8] = [
+    "may-buy",
+    "adjust-grant",
+    "licence-claims",
+    "redeem",
+    "redeem-foreign",
+    "on-event",
+    "handle",
+    "top-up-bonus",
+];
+
+/// The first name of `implemented` that is no hook of [`HOOKS`]: a plugin built for a later
+/// server, which has hooks this one would never call.
+fn unknown_hook(implemented: &[String]) -> Option<&str> {
+    implemented
+        .iter()
+        .map(String::as_str)
+        .find(|name| !HOOKS.contains(name))
 }
 
 /// Wraps a loaded component in the plugin of its world.
@@ -165,7 +186,7 @@ pub(crate) async fn plugin(wasm: Arc<Wasm>, inspection: &Inspection) -> Result<P
                 })
                 .await?;
             if let Some(implemented) = implemented {
-                plugin.narrow(implemented)?;
+                plugin.narrow(&implemented)?;
             }
             Ok(Plugin::Product(Arc::new(plugin)))
         }
@@ -190,7 +211,7 @@ impl Payment for WasmPayment {
             .call_supports(store))
     }
 
-    async fn methods(&self, client: Client, language: &str) -> Result<Vec<Method>, CallError> {
+    async fn methods(&self, client: &Client, language: &str) -> Result<Vec<Method>, CallError> {
         invoke!(self.wasm, "methods", &self.channel, |guest, store| guest
             .call_methods(store, client, language))
     }
@@ -320,11 +341,23 @@ struct WasmProduct {
 }
 
 impl WasmProduct {
-    /// Keeps the hooks `hooks.implemented` lists and drops the others, so that the server
-    /// neither calls them nor queues events without `on-event`. A hook listed must be exported.
-    fn narrow(&mut self, implemented: HookSet) -> Result<(), LoadError> {
-        fn keep<T>(indices: &mut Option<T>, listed: bool, name: &str) -> Result<(), LoadError> {
-            if !listed {
+    /// Keeps the hooks `hooks.implemented` lists by name and drops the others, so that the
+    /// server neither calls them nor queues events without `on-event`. A hook listed must be
+    /// exported, and a name that is no hook refuses the plugin.
+    fn narrow(&mut self, implemented: &[String]) -> Result<(), LoadError> {
+        if let Some(unknown) = unknown_hook(implemented) {
+            return Err(LoadError::Invalid(format!(
+                "`hooks.implemented` lists `{unknown}`, which is no hook of \
+                 gono:commerce@1.0.0 (the hooks are {}); the plugin is built for a later server",
+                HOOKS.join(", ")
+            )));
+        }
+        fn keep<T>(
+            indices: &mut Option<T>,
+            implemented: &[String],
+            name: &str,
+        ) -> Result<(), LoadError> {
+            if !implemented.iter().any(|listed| listed == name) {
                 *indices = None;
             } else if indices.is_none() {
                 return Err(LoadError::Invalid(format!(
@@ -333,31 +366,14 @@ impl WasmProduct {
             }
             Ok(())
         }
-        let listed = |hook| implemented.contains(hook);
-        keep(&mut self.may_buy, listed(HookSet::MAY_BUY), "may-buy")?;
-        keep(
-            &mut self.adjust_grant,
-            listed(HookSet::ADJUST_GRANT),
-            "adjust-grant",
-        )?;
-        keep(
-            &mut self.licence_claims,
-            listed(HookSet::LICENCE_CLAIMS),
-            "licence-claims",
-        )?;
-        keep(&mut self.redeem, listed(HookSet::REDEEM), "redeem")?;
-        keep(
-            &mut self.redeem_foreign,
-            listed(HookSet::REDEEM_FOREIGN),
-            "redeem-foreign",
-        )?;
-        keep(&mut self.on_event, listed(HookSet::ON_EVENT), "on-event")?;
-        keep(&mut self.handle, listed(HookSet::HANDLE), "handle")?;
-        keep(
-            &mut self.top_up_bonus,
-            listed(HookSet::TOP_UP_BONUS),
-            "top-up-bonus",
-        )
+        keep(&mut self.may_buy, implemented, "may-buy")?;
+        keep(&mut self.adjust_grant, implemented, "adjust-grant")?;
+        keep(&mut self.licence_claims, implemented, "licence-claims")?;
+        keep(&mut self.redeem, implemented, "redeem")?;
+        keep(&mut self.redeem_foreign, implemented, "redeem-foreign")?;
+        keep(&mut self.on_event, implemented, "on-event")?;
+        keep(&mut self.handle, implemented, "handle")?;
+        keep(&mut self.top_up_bonus, implemented, "top-up-bonus")
     }
 }
 
@@ -396,16 +412,12 @@ impl Product for WasmProduct {
             .call_adjust_grant(store, grant))
     }
 
-    async fn licence_claims(
-        &self,
-        account: AccountId,
-        device: &Device,
-    ) -> Result<Vec<Claim>, CallError> {
+    async fn licence_claims(&self, licence: &Licence) -> Result<Vec<Claim>, CallError> {
         let Some(indices) = &self.licence_claims else {
             return Ok(Vec::new());
         };
         invoke!(self.wasm, "licence-claims", indices, |guest, store| guest
-            .call_licence_claims(store, account, device))
+            .call_licence_claims(store, licence))
     }
 
     async fn redeem(
@@ -454,5 +466,28 @@ impl Product for WasmProduct {
         };
         invoke!(self.wasm, "top-up-bonus", indices, |guest, store| guest
             .call_top_up_bonus(store, top_up))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn implemented_names_only_hooks() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(unknown_hook(&names(&[])), None);
+        assert_eq!(unknown_hook(&names(&HOOKS)), None);
+        assert_eq!(
+            unknown_hook(&names(&["may-buy", "on-refund", "handle"])),
+            Some("on-refund")
+        );
+        // Names are the interfaces', not the Rust functions'.
+        assert_eq!(unknown_hook(&names(&["may_buy"])), Some("may_buy"));
     }
 }

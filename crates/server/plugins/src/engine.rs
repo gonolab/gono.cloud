@@ -5,9 +5,11 @@
 //!
 //! The server builds them in this order: an empty [`Plugins`], the hooks over it installed in
 //! the product registry, the registry shared, the host with these services, and then the
-//! plugins loaded into the [`Plugins`] the hooks already hold.
+//! plugins loaded into the [`Plugins`] the hooks already hold. Once the server's payment engine
+//! exists, it installs itself in the host's [`Refunds`], so that a plugin's `revoke` tells the
+//! account what an admin's refund would.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use gono_server_core::{
@@ -23,13 +25,13 @@ use gono_server_core::{
 
 use crate::{
     Plugins,
-    events::{self, EntitlementEnd, EventKind},
-    product_types::{Bonus, Claim, CodeInfo, Device, Grant, GrantSource, Purchase, TopUp},
+    events::{self, EntitlementEnd, EventKind, OtherEvent},
+    product_types::{Bonus, Claim, CodeInfo, Device, Grant, GrantSource, Licence, Purchase, TopUp},
     services::{
         Account, Accounts, Commerce, CommerceError, Entitlement, Grace, GraceReason, Order,
         OrderStatus, QuotaSource, Storage,
     },
-    types::{AccountId, Client, Money, Organization, Refusal},
+    types::{AccountId, Client, Money, OrderKind, Organization, Refusal},
 };
 
 /// The longest reference a plugin keeps with its grant (`commerce.grant`), in bytes.
@@ -58,6 +60,18 @@ fn exports_of(hooks: crate::Hooks) -> hooks::Exports {
     }
 }
 
+/// The plugin's order kind of the engine's.
+pub fn order_kind(kind: hooks::OrderKind) -> OrderKind {
+    match kind {
+        hooks::OrderKind::Plan => OrderKind::Plan,
+        hooks::OrderKind::Upgrade => OrderKind::Upgrade,
+        hooks::OrderKind::Seats => OrderKind::Seats,
+        hooks::OrderKind::Codes => OrderKind::Codes,
+        hooks::OrderKind::Credits => OrderKind::Credits,
+        hooks::OrderKind::Bill => OrderKind::Bill,
+    }
+}
+
 /// The plugin's client of the engine's.
 pub fn client(client: hooks::Client) -> Client {
     match client {
@@ -70,24 +84,19 @@ pub fn client(client: hooks::Client) -> Client {
 }
 
 fn grant_source(source: Source) -> GrantSource {
-    match source {
-        Source::Admin => GrantSource::Admin,
-        Source::Code => GrantSource::Code,
-        Source::Order => GrantSource::Order,
-        Source::Trial => GrantSource::Trial,
-        Source::Plugin => GrantSource::Plugin,
-        Source::Store => GrantSource::Store,
-    }
+    grant_source_named(source.as_str())
 }
 
+/// The source of a grant as stored (`admin`, `order`, ...). A store's purchase is an order of
+/// its channel, which `store` (never stored) would name as well.
 fn grant_source_named(name: &str) -> GrantSource {
     match name {
+        "admin" => GrantSource::Admin,
         "code" => GrantSource::Code,
-        "order" => GrantSource::Order,
+        "order" | "store" => GrantSource::Order,
         "trial" => GrantSource::Trial,
         "plugin" => GrantSource::Plugin,
-        "store" => GrantSource::Store,
-        _ => GrantSource::Admin,
+        other => GrantSource::Other(other.to_owned()),
     }
 }
 
@@ -104,6 +113,8 @@ fn grant_of(draft: &hooks::Draft) -> Grant {
         days: draft.days,
         seats: seats_u32(draft.seats),
         source: grant_source(draft.source),
+        kind: draft.kind.map(order_kind),
+        quantity: seats_u32(draft.quantity),
         reference: draft.reference.clone(),
         note: draft.note.clone(),
     }
@@ -152,8 +163,10 @@ impl hooks::Hooks for PluginHooks {
         };
         let asked = Purchase {
             account: purchase.user_id,
+            kind: order_kind(purchase.kind),
             plan: purchase.plan.clone(),
             tier: purchase.tier.clone(),
+            quantity: seats_u32(purchase.quantity),
             channel: purchase.channel.clone(),
             price: Money {
                 amount: purchase.amount,
@@ -220,6 +233,8 @@ impl hooks::Hooks for PluginHooks {
                 days: grant.days,
                 seats: i64::from(grant.seats),
                 source: Source::Plugin,
+                kind: None,
+                quantity: 1,
                 reference: grant.reference,
                 note: grant.note,
             }))),
@@ -257,18 +272,22 @@ impl hooks::Hooks for PluginHooks {
     async fn licence_claims(
         &self,
         product: &str,
-        user_id: i64,
-        device: &hooks::Device,
+        licence: &hooks::Licence,
     ) -> Result<Vec<hooks::Claim>, String> {
         let Some(plugin) = self.plugin(product) else {
             return Ok(Vec::new());
         };
-        let device = Device {
-            id: device.id,
-            name: device.name.clone(),
-            platform: device.platform.clone(),
+        let asked = Licence {
+            account: licence.user_id,
+            device: Device {
+                id: licence.device.id,
+                name: licence.device.name.clone(),
+                platform: licence.device.platform.clone(),
+            },
+            entitlement: entitlement(&licence.entitlement),
+            organization: licence.organization.as_ref().map(organization),
         };
-        match plugin.licence_claims(user_id, &device).await {
+        match plugin.licence_claims(&asked).await {
             Ok(claims) => Ok(claims
                 .into_iter()
                 .map(|Claim { name, value }| hooks::Claim { name, value })
@@ -278,20 +297,42 @@ impl hooks::Hooks for PluginHooks {
     }
 }
 
-/// The event a queued one is for its plugin; `None` for a kind this server cannot read.
-pub fn event_of(queued: &outbox::Queued) -> Option<events::Event> {
-    let kind = match queued.event.clone()? {
+/// The event a queued one is for its plugin. One this server cannot read (written by a later
+/// server), or with a reason the WIT has no case for, is `other`, with its kind and facts as
+/// stored.
+pub fn event_of(queued: &outbox::Queued) -> events::Event {
+    let kind = known_event(queued).unwrap_or_else(|| {
+        EventKind::Other(OtherEvent {
+            name: queued.kind.clone(),
+            json: queued.payload.clone(),
+        })
+    });
+    events::Event {
+        id: queued.id,
+        account: queued.user_id,
+        at: queued.at,
+        kind,
+    }
+}
+
+/// The case of the WIT a queued event has, if any.
+fn known_event(queued: &outbox::Queued) -> Option<EventKind> {
+    Some(match queued.event.clone()? {
         outbox::Event::OrderPaid {
             order,
             number,
+            order_kind,
             plan,
+            quantity,
             amount,
             currency,
             channel,
         } => EventKind::OrderPaid(events::OrderPaid {
             order,
             number,
+            kind: OrderKind::named(&order_kind),
             plan,
+            quantity: seats_u32(quantity),
             price: Money { amount, currency },
             channel,
         }),
@@ -435,12 +476,6 @@ pub fn event_of(queued: &outbox::Queued) -> Option<events::Event> {
             tier,
             reason: seat_reason(&reason)?,
         }),
-    };
-    Some(events::Event {
-        id: queued.id,
-        account: queued.user_id,
-        at: queued.at,
-        kind,
     })
 }
 
@@ -540,12 +575,59 @@ impl Accounts for EngineAccounts {
     }
 }
 
+/// What the server does once a plugin's `revoke` recorded its refund: tell the account what the
+/// refund changed beyond the order, as after an admin's refund (a mandate that an upgrade moved
+/// goes back to the plan before, D50: a mail, and the mini program's `renewal_changed`). The
+/// server's payment engine implements it; this crate cannot reach the mail or the mini program.
+#[async_trait]
+pub trait Refunded: Send + Sync {
+    async fn refunded(&self, refund: &refunds::Refund);
+}
+
+/// Where the server installs its [`Refunded`] once it has built it. Until then, and in the
+/// commands that load plugins outside the server, a mandate that moved back is only logged.
+#[derive(Default)]
+pub struct Refunds(OnceLock<Arc<dyn Refunded>>);
+
+impl Refunds {
+    /// Tells `refunded` of every refund a plugin records from now on; only the first call
+    /// counts.
+    pub fn install(&self, refunded: Arc<dyn Refunded>) {
+        let _ = self.0.set(refunded);
+    }
+
+    async fn tell(&self, refund: &refunds::Refund) {
+        match self.0.get() {
+            Some(refunded) => refunded.refunded(refund).await,
+            None => {
+                if let Some(moved) = &refund.moved_back {
+                    tracing::warn!(
+                        mandate = moved.mandate.id,
+                        order = refund.order_id,
+                        "a mandate moved back from an upgrade a plugin revoked; nobody is told"
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Refunds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Refunds")
+            .field("installed", &self.0.get().is_some())
+            .finish()
+    }
+}
+
 /// The `commerce` import: the plugin's own product, through the engine's entitlements, orders
 /// and refunds. The host refuses `grant`, `set-seats` and `revoke` itself unless the product
 /// has `allow_grant`; the audit log records them as the plugin's ([`Actor::Plugin`]).
 pub struct EngineCommerce {
     pub pool: Pool,
     pub products: Arc<Products>,
+    /// Told of the refunds of `revoke`.
+    pub refunds: Arc<Refunds>,
 }
 
 fn entitlement(entitlement: &entitlements::Entitlement) -> Entitlement {
@@ -565,16 +647,19 @@ fn entitlement(entitlement: &entitlements::Entitlement) -> Entitlement {
     }
 }
 
-fn order(order: orders::Order) -> Order {
+/// An order as the plugin sees it, of which refunds gave back `refunded`.
+fn order(order: orders::Order, products: &Products, refunded: i64) -> Order {
     Order {
         id: order.id,
-        number: order.number,
+        number: order.number.clone(),
+        kind: order_kind(hooks::OrderKind::of(&order, products)),
         plan: order.plan,
+        quantity: seats_u32(order.quantity),
         channel: order.channel,
         channel_ref: order.channel_ref,
         price: Money {
             amount: order.amount,
-            currency: order.currency,
+            currency: order.currency.clone(),
         },
         status: match order.status {
             orders::Status::Pending => OrderStatus::Pending,
@@ -582,8 +667,13 @@ fn order(order: orders::Order) -> Order {
             orders::Status::Refunded => OrderStatus::Refunded,
             orders::Status::Closed => OrderStatus::Closed,
         },
+        refunded: Money {
+            amount: refunded,
+            currency: order.currency,
+        },
         created: order.created_at,
         updated: order.updated_at,
+        paid_at: order.paid_at,
     }
 }
 
@@ -604,11 +694,18 @@ impl Commerce for EngineCommerce {
     }
 
     async fn orders(&self, product: &str, account: AccountId) -> anyhow::Result<Vec<Order>> {
+        let mut refunded = std::collections::HashMap::<i64, i64>::new();
+        for refund in refunds::of_user(&self.pool, account).await? {
+            *refunded.entry(refund.order_id).or_default() += refund.amount;
+        }
         let mut list: Vec<Order> = orders::of_user(&self.pool, account)
             .await?
             .into_iter()
             .filter(|each| each.product == product)
-            .map(order)
+            .map(|each| {
+                let given_back = refunded.get(&each.id).copied().unwrap_or(0);
+                order(each, &self.products, given_back)
+            })
             .collect();
         list.sort_by(|a, b| b.created.cmp(&a.created).then(b.id.cmp(&a.id)));
         Ok(list)
@@ -629,6 +726,13 @@ impl Commerce for EngineCommerce {
         let Some(plan_config) = config.plan(plan) else {
             return Ok(Err(CommerceError::UnknownPlan(plan.to_owned())));
         };
+        // Credits are bought, not granted: a top-up is a paid order's (as in the admin UI, the
+        // command line and code batches).
+        if plan_config.credits {
+            return Ok(Err(CommerceError::Invalid(format!(
+                "{plan} is a credits plan, which is bought, not granted"
+            ))));
+        }
         if reference.len() > MAX_REFERENCE_BYTES {
             return Ok(Err(CommerceError::Invalid(format!(
                 "the reference is longer than {MAX_REFERENCE_BYTES} bytes"
@@ -697,7 +801,11 @@ impl Commerce for EngineCommerce {
             client_ip: None,
         };
         match refunds::refund(&self.pool, &self.products, &new, db::unix_now()).await? {
-            Ok(_) => Ok(Ok(())),
+            Ok(refund) => {
+                // A mandate the order's upgrade moved goes back, and the account is told.
+                self.refunds.tell(&refund).await;
+                Ok(Ok(()))
+            }
             Err(refunds::Refusal::NotFound) => Ok(Err(CommerceError::UnknownOrder)),
             Err(refused) => Ok(Err(CommerceError::Invalid(refused.as_str().to_owned()))),
         }

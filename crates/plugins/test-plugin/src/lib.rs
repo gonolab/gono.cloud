@@ -207,6 +207,7 @@ impl Channel for Test {
             at: gono_plugin_sdk::now(),
             expires: None,
             revoked: false,
+            account: Some(account),
         }])
     }
 }

@@ -8,7 +8,9 @@ use wasmtime::component::{ComponentType, Lift, Lower};
 #[cfg(feature = "runtime")]
 types_only_interface!("gono:commerce/product-types@1.0.0");
 
-pub use crate::types::{AccountId, Client, Header, Method, Money, Organization, Timestamp};
+pub use crate::types::{
+    AccountId, Client, Entitlement, Header, Method, Money, OrderKind, Organization, Timestamp,
+};
 
 /// An order about to be placed (`may-buy`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,9 +21,13 @@ pub use crate::types::{AccountId, Client, Header, Method, Money, Organization, T
 )]
 pub struct Purchase {
     pub account: AccountId,
+    /// What the order buys.
+    pub kind: OrderKind,
     pub plan: String,
     /// The plan's tier.
     pub tier: String,
+    /// Add-on seats or codes: how many; 1 otherwise.
+    pub quantity: u32,
     pub channel: String,
     pub price: Money,
     pub client: Client,
@@ -61,27 +67,28 @@ pub struct Bonus {
 }
 
 /// Where a grant comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum GrantSource {
     #[cfg_attr(feature = "runtime", component(name = "admin"))]
     Admin,
     #[cfg_attr(feature = "runtime", component(name = "code"))]
     Code,
+    /// A paid order, a store's purchase included.
     #[cfg_attr(feature = "runtime", component(name = "order"))]
     Order,
-    #[cfg_attr(feature = "runtime", component(name = "store"))]
-    Store,
     #[cfg_attr(feature = "runtime", component(name = "plugin"))]
     Plugin,
     #[cfg_attr(feature = "runtime", component(name = "trial"))]
     Trial,
+    /// A source of a later server, by name.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(String),
 }
 
 /// A grant about to be made (`adjust-grant`, `redeem`).
@@ -99,8 +106,18 @@ pub struct Grant {
     pub days: u32,
     pub seats: u32,
     pub source: GrantSource,
+    /// Of a paid order's grant: what the order buys.
+    #[serde(default)]
+    pub kind: Option<OrderKind>,
+    /// How many of the plan the order buys: 1.
+    #[serde(default = "one")]
+    pub quantity: u32,
     pub reference: String,
     pub note: Option<String>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// A device of the product (`licence-claims`).
@@ -114,6 +131,23 @@ pub struct Device {
     pub id: i64,
     pub name: String,
     pub platform: String,
+}
+
+/// What a licence token is about to be signed for (`licence-claims`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Licence {
+    pub account: AccountId,
+    pub device: Device,
+    /// The entitlement the token licenses, as the account uses it.
+    pub entitlement: Entitlement,
+    /// The organization whose entitlement it uses through a seat.
+    #[serde(default)]
+    pub organization: Option<Organization>,
 }
 
 /// A field a plugin adds to licence tokens; `value` is JSON.

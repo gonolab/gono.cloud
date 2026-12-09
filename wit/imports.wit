@@ -201,7 +201,9 @@ interface crypto {
 }
 
 /// A key-value store of the plugin's own, kept in the server's database. Keys are 1 to 255
-/// bytes, values at most 64 KiB, and a plugin holds at most 10 000 keys.
+/// bytes, values at most 64 KiB, and a plugin holds at most 100 000 keys that have not expired.
+/// Marks of work done once, such as an event handled, should expire (a few weeks after the
+/// event), so that they make room for later ones.
 interface store {
     use types.{timestamp};
 
@@ -210,7 +212,7 @@ interface store {
         invalid-key,
         /// The value is over 64 KiB.
         too-large,
-        /// The plugin holds 10 000 keys already.
+        /// The plugin holds 100 000 keys already.
         full,
     }
 
@@ -320,37 +322,7 @@ interface accounts {
 /// and `revoke` need `allow_grant = true` in the product's configuration, and the audit log
 /// records them as the plugin's.
 interface commerce {
-    use types.{account-id, money, timestamp};
-
-    record entitlement {
-        /// The plan of the period that runs now; of the last one that ran once it lapsed. Of a
-        /// perpetual licence, while no time of its tier or a higher one runs: the licence's.
-        plan: string,
-        /// That period's tier.
-        tier: string,
-        /// The end of the time paid (or granted), which may be past.
-        paid-until: timestamp,
-        /// When `tier` gives way to `next-tier`, such as a higher tier's time ending before a
-        /// lower tier's that waits behind it. None when `tier` runs until `paid-until` (or, of
-        /// a perpetual licence, for good).
-        tier-until: option<timestamp>,
-        /// The tier that follows at `tier-until`.
-        next-tier: option<string>,
-        /// The period that runs now is a free trial's.
-        trial: bool,
-        /// Devices that may hold a licence at once, add-on seats included.
-        seats: u32,
-        /// It holds a perpetual licence (template T2): it never lapses, and while no time of a
-        /// higher tier runs, its tier and plan are the licence's.
-        perpetual: bool,
-        /// Of a perpetual licence: the end of its update period. Time of its tier or a higher
-        /// one counts (a renewal of the updates, a subscription of such a tier); time of a
-        /// lower tier does not. None without a licence.
-        updates-until: option<timestamp>,
-        /// Of a perpetual licence: its own tier, which `tier` names only while no time of that
-        /// tier or a higher one runs (such as a higher tier's trial). None without a licence.
-        licence-tier: option<string>,
-    }
+    use types.{account-id, entitlement, money, order-kind, timestamp};
 
     enum order-status {
         pending,
@@ -363,15 +335,26 @@ interface commerce {
         id: s64,
         /// The number the buyer and the payment channel see.
         number: string,
+        /// What it buys.
+        kind: order-kind,
+        /// The plan bought; of add-on seats, the plan that ran; of a bill, the bill's number.
         plan: string,
+        /// Add-on seats or codes: how many; 1 otherwise.
+        quantity: u32,
         /// The payment channel (`[payments.<id>]`).
         channel: string,
         /// The channel's id of the payment, once paid.
         channel-ref: option<string>,
+        /// What the buyer pays, or paid.
         price: money,
         status: order-status,
+        /// What its refunds gave back so far, in its currency: 0 without one.
+        refunded: money,
         created: timestamp,
+        /// Its last change.
         updated: timestamp,
+        /// When it was paid; none while it is pending, or once closed unpaid.
+        paid-at: option<timestamp>,
     }
 
     variant error {
@@ -394,13 +377,17 @@ interface commerce {
     orders: func(account: account-id) -> list<order>;
 
     /// Grants `plan` to the account as an admin would; `reference` (at most 64 bytes) is kept
-    /// with the grant, such as the plugin's own id of what it is for.
+    /// with the grant, such as the plugin's own id of what it is for. A credits plan is refused
+    /// (`invalid`): credits are bought, and only a paid order tops them up.
     grant: func(account: account-id, plan: string, reference: string) -> result<entitlement, error>;
 
     /// Sets the seats of the account's entitlement.
     set-seats: func(account: account-id, seats: u32) -> result<entitlement, error>;
 
-    /// Takes back what a paid order of the product granted, as a refund does.
+    /// Takes back what a paid order of the product granted, as a full refund of no money does.
+    /// What the refund changes beyond the order the account is told of as after an admin's
+    /// refund: an auto-renewal that the order's upgrade moved goes back to the plan before, by
+    /// mail and in the mini program.
     revoke: func(order: s64) -> result<_, error>;
 }
 

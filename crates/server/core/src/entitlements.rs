@@ -1562,7 +1562,8 @@ pub const MAX_CLAIMS: usize = 16;
 pub const MAX_CLAIMS_BYTES: usize = 2048;
 
 /// The fields the plugin of `device`'s product adds to its tokens (`licence-claims`), when it
-/// exports the hook and the account is entitled now; asked outside any write transaction.
+/// exports the hook and the account is entitled now (to its own entitlement or through a seat,
+/// which the plugin is told); asked outside any write transaction.
 /// Fields of an invalid name (not 1 to 32 of `a-z`, `0-9`, `_`), of one of the engine's
 /// ([`Licence::is_engine_field`]), given twice, whose value is not JSON, or beyond
 /// [`MAX_CLAIMS`] or [`MAX_CLAIMS_BYTES`] are refused: left out, and logged.
@@ -1578,7 +1579,7 @@ async fn claims_for(
     if !hooks.exports(&device.product).licence_claims {
         return Ok(taken);
     }
-    let entitled = effective(
+    let Some(Effective { entitlement, via }) = effective(
         pool,
         products,
         device.user_id,
@@ -1587,17 +1588,29 @@ async fn claims_for(
         now,
     )
     .await?
-    .is_some_and(|effective| effective.entitlement.is_active(now, settings.grace));
-    if !entitled {
+    .filter(|effective| effective.entitlement.is_active(now, settings.grace)) else {
         return Ok(taken);
-    }
-    let asked = hooks::Device {
-        id: device.id,
-        name: device.name.clone(),
-        platform: device.platform.clone(),
+    };
+    // The entitlement the token licenses: the account's own, or its organization's through a
+    // seat.
+    let asked = hooks::Licence {
+        user_id: device.user_id,
+        device: hooks::Device {
+            id: device.id,
+            name: device.name.clone(),
+            platform: device.platform.clone(),
+        },
+        entitlement,
+        organization: match via {
+            Via::Own => None,
+            Via::Seat { organization, name } => Some(hooks::Organization {
+                id: organization,
+                name,
+            }),
+        },
     };
     let claims = hooks
-        .licence_claims(&device.product, device.user_id, &asked)
+        .licence_claims(&device.product, &asked)
         .await
         .map_err(|message| hooks::plugin_error(&device.product, "licence-claims", message))?;
     let mut bytes = 0;

@@ -24,7 +24,7 @@ use gono_server_core::{
 };
 use gono_server_plugins::{
     Host, Plugins, Set,
-    engine::{EngineAccounts, EngineCommerce, PluginHooks},
+    engine::{EngineAccounts, EngineCommerce, PluginHooks, Refunds},
     services::Services,
 };
 
@@ -32,7 +32,9 @@ use gono_server_plugins::{
 const POLL: Duration = Duration::from_secs(5);
 
 /// The plugin host of the server: the store in the database, HTTPS to the internet, and the
-/// engine's `accounts` (with the quotas of `quota`) and `commerce` over `products`.
+/// engine's `accounts` (with the quotas of `quota`) and `commerce` over `products`. Outside
+/// `serve` (the commands): a refund that a product plugin's `revoke` records moves a mandate
+/// back without telling the account, and the log says so.
 pub(crate) fn host(
     pool: &Pool,
     products: &Arc<Products>,
@@ -41,13 +43,22 @@ pub(crate) fn host(
     host_with(pool, products, quota, None)
 }
 
-/// [`host`] whose payment plugins with `wechat = true` get the mini program's `wechat`
-/// import from `wechat` ([`crate::wechat::pay`]).
+/// What `serve` hands its plugin host beyond the engine: the mini program's `wechat` import
+/// ([`crate::wechat::pay`]), and whom to tell of the refunds of a product plugin's `revoke`
+/// (the payment engine, installed once the server's state is built).
+#[derive(Clone)]
+pub(crate) struct Served {
+    pub wechat: Arc<crate::wechat::pay::PluginWeChat>,
+    pub refunds: Arc<Refunds>,
+}
+
+/// [`host`] with what `serve` hands it: payment plugins with `wechat = true` get the mini
+/// program's `wechat` import, and the refunds of `revoke` are told.
 fn host_with(
     pool: &Pool,
     products: &Arc<Products>,
     quota: &QuotaConfig,
-    wechat: Option<Arc<crate::wechat::pay::PluginWeChat>>,
+    served: Option<&Served>,
 ) -> anyhow::Result<Host> {
     let internet = gono_server_plugins::internet().map_err(anyhow::Error::msg)?;
     let server = Services::server(pool.clone(), internet);
@@ -59,9 +70,10 @@ fn host_with(
         commerce: Arc::new(EngineCommerce {
             pool: pool.clone(),
             products: Arc::clone(products),
+            refunds: served.map_or_else(Arc::default, |served| Arc::clone(&served.refunds)),
         }),
-        wechat: match wechat {
-            Some(wechat) => wechat,
+        wechat: match served {
+            Some(served) => served.wechat.clone(),
             None => server.wechat.clone(),
         },
         ..server
@@ -178,10 +190,10 @@ pub(crate) async fn start(
     pool: &Pool,
     plugins: &Arc<Plugins>,
     products: &Arc<Products>,
-    wechat: Arc<crate::wechat::pay::PluginWeChat>,
+    served: Served,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     let host = if any(config) {
-        let host = host_with(pool, products, &config.quota, Some(wechat))?;
+        let host = host_with(pool, products, &config.quota, Some(&served))?;
         let set = load(&host, config).await?;
         describe(&set);
         listen(pool, &set).await?;
@@ -197,6 +209,7 @@ pub(crate) async fn start(
         Arc::clone(products),
         config_path,
         pool.clone(),
+        served,
     )))
 }
 
@@ -207,6 +220,7 @@ async fn keep_current(
     products: Arc<Products>,
     config_path: PathBuf,
     pool: Pool,
+    served: Served,
 ) {
     let mut seen = plugin_store::reload_requests(&pool).await.unwrap_or(0);
     #[cfg(unix)]
@@ -246,7 +260,7 @@ async fn keep_current(
             () = signalled => "SIGHUP",
         };
         tracing::info!("reloading plugins ({why})");
-        match reload(&mut host, &config_path, &pool, &products).await {
+        match reload(&mut host, &config_path, &pool, &products, &served).await {
             Ok(set) => {
                 describe(&set);
                 if let Err(err) = listen(&pool, &set).await {
@@ -266,13 +280,15 @@ async fn reload(
     config_path: &Path,
     pool: &Pool,
     products: &Arc<Products>,
+    served: &Served,
 ) -> anyhow::Result<Set> {
     let config = Config::load(config_path)?;
     if !any(&config) {
         return Ok(Set::default());
     }
+    // A server started without plugins gets its host now, served as at the start.
     if host.is_none() {
-        *host = Some(self::host(pool, products, &config.quota)?);
+        *host = Some(host_with(pool, products, &config.quota, Some(served))?);
     }
     let host = host.as_ref().expect("the host was just set");
     load(host, &config).await

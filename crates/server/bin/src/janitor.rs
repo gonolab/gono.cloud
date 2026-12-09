@@ -663,12 +663,8 @@ impl EventDelivery {
 
     /// Hands `queued` to its plugin.
     async fn deliver(&self, queued: &events::Queued) -> Result<(), String> {
-        let Some(event) = gono_server_plugins::engine::event_of(queued) else {
-            return Err(format!(
-                "this server cannot read events of kind {}",
-                queued.kind
-            ));
-        };
+        // An event this server cannot read reaches the plugin as `other`, by its name.
+        let event = gono_server_plugins::engine::event_of(queued);
         let Some(plugin) = self.plugins.product(&queued.product) else {
             return Err("the product has no plugin loaded".to_owned());
         };
@@ -821,7 +817,7 @@ mod tests {
     use gono_server_plugins::{
         CallError, Hooks, Product, Set,
         events::{Event, EventKind},
-        product_types::{Claim, CodeInfo, Device, Grant, Purchase, Request, Response},
+        product_types::{Claim, CodeInfo, Grant, Licence, Purchase, Request, Response},
         types::{AccountId, Refusal},
     };
 
@@ -854,7 +850,7 @@ mod tests {
             unreachable!()
         }
 
-        async fn licence_claims(&self, _: AccountId, _: &Device) -> Result<Vec<Claim>, CallError> {
+        async fn licence_claims(&self, _: &Licence) -> Result<Vec<Claim>, CallError> {
             unreachable!()
         }
 

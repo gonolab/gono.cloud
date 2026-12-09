@@ -12,7 +12,8 @@
 //!
 //! - `may-buy`: a lifetime plan once per account (`commerce.get-entitlement`).
 //! - `adjust-grant`: a note on grants from codes.
-//! - `licence-claims`: a `features` claim from the settings, by the account's tier.
+//! - `licence-claims`: a `features` claim from the settings, by the tier of the entitlement the
+//!   token licenses (none for a tier the settings leave out).
 //! - `redeem-foreign`: partner codes `P-<plan>-<serial>-<mac>`, checked with HMAC-SHA256 under
 //!   the named key `partner` and used once (`store.add`).
 //! - `on-event`: counts each account's paid orders in the store, idempotent on the event ID.
@@ -25,9 +26,9 @@ use std::collections::BTreeMap;
 
 use gono_plugin_sdk::encoding::hex_encode;
 use gono_plugin_sdk::product::{
-    Block, Bonus, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Device, Event, EventKind,
-    Field, FieldKind, Form, Grant, GrantSource, NoticeKind, Principal, Product, Purchase, Request,
-    Response, Surface, Table, TopUp, accounts, commerce, json, markdown, notice, page,
+    Block, Bonus, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Event, EventKind, Field,
+    FieldKind, Form, Grant, GrantSource, Licence, NoticeKind, Principal, Product, Purchase,
+    Request, Response, Surface, Table, TopUp, accounts, commerce, json, markdown, notice, page,
 };
 use gono_plugin_sdk::types::{AccountId, Method, Refusal};
 use gono_plugin_sdk::{crypto, form, money, settings, store};
@@ -72,16 +73,13 @@ impl Product for Example {
         grant
     }
 
-    fn licence_claims(account: AccountId, _device: Device) -> Vec<Claim> {
+    fn licence_claims(licence: Licence) -> Vec<Claim> {
         let settings: Settings = settings().unwrap_or_default();
-        let Some(entitlement) = commerce::get_entitlement(account) else {
+        // The tier of the entitlement the token licenses: the account's own, or its
+        // organization's through a seat.
+        let Some(features) = settings.features.get(&licence.entitlement.tier) else {
             return Vec::new();
         };
-        let features = settings
-            .features
-            .get(&entitlement.tier)
-            .cloned()
-            .unwrap_or_default();
         vec![Claim {
             name: "features".into(),
             value: serde_json::to_string(&features).unwrap_or_else(|_| "[]".into()),
@@ -137,6 +135,8 @@ impl Product for Example {
             source: GrantSource::Plugin,
             reference: format!("partner:{signed}"),
             note: Some("partner code".into()),
+            kind: None,
+            quantity: 1,
         }))
     }
 

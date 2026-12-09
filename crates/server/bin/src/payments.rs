@@ -164,7 +164,7 @@ impl<'a> Pay<'a> {
 }
 
 /// A purchase to check out.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Purchase<'a> {
     /// The buyer's account.
     pub user_id: i64,
@@ -212,11 +212,12 @@ pub enum CheckoutError {
     Unavailable,
 }
 
-/// The client of the product world's hooks (`may-buy`) for a payment's `client`.
-pub(crate) fn hook_client(client: Client) -> gono_server_core::hooks::Client {
+/// The client of the product world's hooks (`may-buy`) for a payment's `client`. The server
+/// makes no other client; one would count as a browser.
+pub(crate) fn hook_client(client: &Client) -> gono_server_core::hooks::Client {
     use gono_server_core::hooks::Client as Hook;
     match client {
-        Client::Browser => Hook::Browser,
+        Client::Browser | Client::Other(_) => Hook::Browser,
         Client::MobileBrowser => Hook::MobileBrowser,
         Client::WechatBrowser => Hook::WechatBrowser,
         Client::MiniProgram => Hook::MiniProgram,
@@ -298,6 +299,15 @@ pub struct Engine {
     pub mailer: Option<Arc<dyn crate::mail::Mailer>>,
 }
 
+/// The refunds of a product plugin's `revoke`: the account is told as after an admin's
+/// refund.
+#[async_trait::async_trait]
+impl gono_server_plugins::engine::Refunded for Engine {
+    async fn refunded(&self, refund: &Refund) {
+        self.tell_refunded(refund).await;
+    }
+}
+
 impl Engine {
     /// The engine of the server.
     pub fn of(state: &AppState) -> Self {
@@ -352,11 +362,11 @@ impl Engine {
             let Some(plugin) = set.payments.get(channel) else {
                 continue;
             };
-            match plugin.methods(client, language(lang)).await {
+            match plugin.methods(&client, language(lang)).await {
                 Ok(methods) => {
                     for method in methods {
                         if is_method_id(&method.id)
-                            && fits(client, method.kind)
+                            && fits(&client, method.kind)
                             && !offers.iter().any(|offer: &Offer| {
                                 offer.channel == *channel && offer.method.id == method.id
                             })
@@ -386,7 +396,7 @@ impl Engine {
         lang: Lang,
     ) -> Option<String> {
         let plugin = self.plugins.payment(channel)?;
-        let methods = plugin.methods(client, language(lang)).await.ok()?;
+        let methods = plugin.methods(&client, language(lang)).await.ok()?;
         methods
             .into_iter()
             .find(|each| each.id == method)
@@ -411,7 +421,7 @@ impl Engine {
                     return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotOnSale)));
                 };
                 let offered = self
-                    .offers(sale, ask.currency, purchase.client, purchase.lang)
+                    .offers(sale, ask.currency, purchase.client.clone(), purchase.lang)
                     .await
                     .into_iter()
                     .any(|offer| offer.channel == channel && offer.method.id == method);
@@ -437,7 +447,7 @@ impl Engine {
             &self.db,
             &self.products,
             &new,
-            hook_client(purchase.client),
+            hook_client(&purchase.client),
             now,
         )
         .await?
@@ -499,9 +509,9 @@ impl Engine {
             return Ok(Err(CheckoutError::NoMethod));
         };
         let payer = Payer {
-            client: purchase.client,
+            client: purchase.client.clone(),
             ip: purchase.ip.to_string(),
-            openid: purchase.openid.map(str::to_owned),
+            platform_id: purchase.openid.map(str::to_owned),
             language: language(purchase.lang).to_owned(),
         };
         let wire = self.wire(&order, purchase.lang);
@@ -557,7 +567,12 @@ impl Engine {
             return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotOnSale)));
         };
         let offered = self
-            .offers(sale, purchase.ask.currency, purchase.client, purchase.lang)
+            .offers(
+                sale,
+                purchase.ask.currency,
+                purchase.client.clone(),
+                purchase.lang,
+            )
             .await
             .into_iter()
             .any(|offer| offer.channel == channel && offer.method.id == method);
@@ -612,7 +627,7 @@ impl Engine {
         let payer = Payer {
             client,
             ip: ip.to_string(),
-            openid: openid.map(str::to_owned),
+            platform_id: openid.map(str::to_owned),
             language: language(lang).to_owned(),
         };
         let wire = self.wire(order, lang);
@@ -1318,7 +1333,7 @@ fn ignored(channel: &str, report: &Report, why: &'static str) -> Outcome {
 
 /// Whether a method of `kind` works in `client`: the mini program pays with parameters it
 /// hands to `wx.requestPayment`, a web page with a QR code or the channel's page.
-fn fits(client: Client, kind: MethodKind) -> bool {
+fn fits(client: &Client, kind: MethodKind) -> bool {
     match client {
         Client::MiniProgram => kind == MethodKind::ClientCall,
         _ => matches!(kind, MethodKind::Qr | MethodKind::Redirect),

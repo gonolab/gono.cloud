@@ -22,7 +22,7 @@ use gono_server_plugins::services::{
     Account, Accounts, Commerce, CommerceError, Entitlement, FixedClock, HttpError, HttpRequest,
     HttpResponse, KeyValue, MemoryStore, Order, Services, Transport,
 };
-use gono_server_plugins::types::{Client, Money};
+use gono_server_plugins::types::{Client, Money, OrderKind};
 use gono_server_plugins::{Host, Plugin, Product, Spec, World, sha256_hex};
 use serde_json::Value;
 
@@ -315,7 +315,9 @@ fn is_key_value(line: &str) -> bool {
 pub fn purchase(account: i64, plan: &str, channel: &str) -> Purchase {
     Purchase {
         account,
+        kind: OrderKind::Plan,
         plan: plan.into(),
+        quantity: 1,
         tier: plan.rsplit_once('-').map_or(plan, |(tier, _)| tier).into(),
         channel: channel.into(),
         price: Money {
@@ -339,5 +341,7 @@ pub fn grant(account: i64, plan: &str, tier: &str, months: u32, source: GrantSou
         source,
         reference: "17".into(),
         note: None,
+        kind: None,
+        quantity: 1,
     }
 }

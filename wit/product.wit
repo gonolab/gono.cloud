@@ -2,14 +2,20 @@ package gono:commerce@1.0.0;
 
 /// The types of the `product` world's exports.
 interface product-types {
-    use types.{account-id, client, header, method, money, organization, timestamp};
+    use types.{account-id, client, entitlement, header, method, money, order-kind, organization, timestamp};
 
     /// What an account is about to buy (`may-buy`).
     record purchase {
         account: account-id,
+        /// What the order buys: `plan`, `upgrade`, `seats`, `codes` or `credits` (bills are
+        /// paid without asking). A free trial is a `plan`.
+        kind: order-kind,
+        /// The plan bought; of add-on seats, the plan that runs.
         plan: string,
         /// The plan's tier.
         tier: string,
+        /// Add-on seats or codes: how many; 1 otherwise.
+        quantity: u32,
         /// The payment channel the buyer chose (`[payments.<id>]`); empty for a free trial.
         channel: string,
         /// The price the order will have; 0 (and an empty currency) for a free trial.
@@ -45,19 +51,20 @@ interface product-types {
     }
 
     /// Where a grant comes from.
-    enum grant-source {
+    variant grant-source {
         /// An admin, in the admin UI or with the CLI.
         admin,
         /// An activation code of the engine.
         code,
-        /// A paid order.
+        /// A paid order, a store's purchase included (an order of its channel).
         order,
-        /// Reserved: a purchase in a store is a paid order (`order`) of its channel.
-        store,
         /// The plugin itself: `commerce.grant`, or text `redeem-foreign` accepted.
         plugin,
         /// A free trial.
         trial,
+        /// A source of a later server that this version of the package has no case for, by its
+        /// name in lower case.
+        other(string),
     }
 
     /// What the engine is about to grant: a plan's time and the seats of the entitlement.
@@ -71,8 +78,14 @@ interface product-types {
         /// The seats the entitlement has afterwards.
         seats: u32,
         source: grant-source,
-        /// The order's id in decimal, the code's batch, the admin's username, the store's
-        /// transaction id, or the plugin's reference.
+        /// Of a paid order's grant (`source` `order`): what the order buys, `plan` or
+        /// `upgrade`. None for other sources.
+        kind: option<order-kind>,
+        /// How many of `plan` the order buys: 1, as for every other source.
+        quantity: u32,
+        /// Of an order: its id in decimal. Of a code: its batch's name. Of the plugin: its
+        /// reference. Of a trial that signing auto-renewal started: the mandate's number. Empty
+        /// otherwise (an admin's grant, a trial without auto-renewal).
         reference: string,
         /// A note kept with the grant in the audit log, at most 200 characters.
         note: option<string>,
@@ -92,6 +105,20 @@ interface product-types {
         name: string,
         /// JSON text.
         value: string,
+    }
+
+    /// What a licence token is about to be signed for (`licence-claims`).
+    record licence {
+        /// The account the device belongs to.
+        account: account-id,
+        device: device,
+        /// The entitlement the token licenses, as the account uses it now: its own, or its
+        /// organization's through a seat (with as many seats as the product gives a member).
+        /// The token carries its plan and tier.
+        entitlement: entitlement,
+        /// Set when `entitlement` is an organization's that the account uses through a seat
+        /// (template T6); none when it is the account's own.
+        organization: option<organization>,
     }
 
     /// An activation code of the engine that an account redeems.
@@ -286,7 +313,7 @@ interface product-types {
 
 /// The events the engine delivers to the product's plugin (`on-event`).
 interface events {
-    use types.{account-id, money, timestamp};
+    use types.{account-id, money, order-kind, timestamp};
     use product-types.{grant-source};
 
     record event {
@@ -333,12 +360,20 @@ interface events {
         /// The account's seat of the product ended: what it gave ends (services at once,
         /// licence tokens when they expire).
         seat-removed(seat-event),
+        /// An event of a later server that this version of the package has no case for, or
+        /// one with a reason it has no case for. A plugin ignores those it does not know.
+        other(other-event),
     }
 
     record order-paid {
         order: s64,
         number: string,
+        /// What it bought.
+        kind: order-kind,
+        /// The plan bought; of add-on seats, the plan that ran; of a bill, the bill's number.
         plan: string,
+        /// Add-on seats or codes: how many; 1 otherwise.
+        quantity: u32,
         price: money,
         channel: string,
     }
@@ -395,6 +430,14 @@ interface events {
     record bill-overdue {
         number: string,
         amount: money,
+    }
+
+    /// An event as the server keeps it (`other`).
+    record other-event {
+        /// Its kind, such as `order.paid` or `member.joined`.
+        name: string,
+        /// Its facts: a JSON object, with the fields of its kind in `snake_case`.
+        json: string,
     }
 
     /// `member-joined` and `member-left`.
@@ -463,7 +506,7 @@ interface may-buy {
     may-buy: func(purchase: purchase) -> result<_, refusal>;
 }
 
-/// Before any grant (an admin's, a code's, an order's, a store's). It may change the time,
+/// Before any grant (an admin's, a code's, an order's, a trial's). It may change the time,
 /// the seats and the note; other changes are ignored. Without it: unchanged.
 interface adjust-grant {
     use product-types.{grant};
@@ -484,10 +527,9 @@ interface top-up-bonus {
 /// When a licence token is signed: fields it carries in addition to the engine's. Without it:
 /// none.
 interface licence-claims {
-    use types.{account-id};
-    use product-types.{claim, device};
+    use product-types.{claim, licence};
 
-    licence-claims: func(account: account-id, device: device) -> list<claim>;
+    licence-claims: func(licence: licence) -> list<claim>;
 }
 
 /// After the engine found a valid, unused code of the product: `grant` is what the code gives
@@ -528,21 +570,14 @@ interface handle {
 /// Which hooks the plugin implements, for a component that exports more hooks than it
 /// implements (as plugins built with the SDK do: they export every hook). Called once when the
 /// plugin loads; the server then treats every hook left out as not exported: it never calls
-/// it, and without `on-event` it queues no events for the product. A hook listed must be
-/// exported. Without it: the hooks the component exports.
+/// it, and without `on-event` it queues no events for the product. Without it: the hooks the
+/// component exports.
 interface hooks {
-    flags hook-set {
-        may-buy,
-        adjust-grant,
-        licence-claims,
-        redeem,
-        redeem-foreign,
-        on-event,
-        handle,
-        top-up-bonus,
-    }
-
-    implemented: func() -> hook-set;
+    /// The names of the hooks it implements, as their interfaces are named: `may-buy`,
+    /// `adjust-grant`, `licence-claims`, `redeem`, `redeem-foreign`, `on-event`, `handle`,
+    /// `top-up-bonus`, and the hooks later versions add. A hook listed must be exported, and
+    /// a name the server does not know refuses the plugin.
+    implemented: func() -> list<string>;
 }
 
 /// A product plugin: the hooks of a product (`[products.<slug>] plugin`). Every export is

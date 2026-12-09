@@ -37,8 +37,9 @@
 //! `{"status": "valid", "transactions": [...]}` or `{"status": "invalid", "reason"}`, signed the
 //! same way. A transaction is `{transaction_id, original_transaction_id, product_id, price,
 //! currency, purchased_at, expires_at, revoked_at, account_token}` (times in UNIX seconds;
-//! `account_token` the account the app bought for, if it said). Its notifications are
-//! `{"type", "transaction"}`, signed the same way.
+//! `account_token` the account the app bought for, if it said: the account's id in decimal,
+//! which the purchase passes on as `account`). Its notifications are `{"type",
+//! "transaction"}`, signed the same way.
 
 use gono_plugin_sdk::{
     crypto::{self, Secret},
@@ -95,6 +96,12 @@ impl Transaction {
             at: self.purchased_at,
             expires: self.expires_at,
             revoked: self.revoked_at.is_some(),
+            // The engine needs it only for a notification of a subscription that no receipt
+            // named an account for yet.
+            account: self
+                .account_token
+                .as_deref()
+                .and_then(|token| token.parse().ok()),
         }
     }
 }

@@ -164,6 +164,8 @@ pub struct Order {
     pub created_at: i64,
     /// Its last change (payment, closing, refund), UNIX seconds.
     pub updated_at: i64,
+    /// When it was paid, UNIX seconds; `None` while pending or once closed unpaid.
+    pub paid_at: Option<i64>,
     /// When it is closed unless paid; `None` for orders placed before payment channels.
     pub expires_at: Option<i64>,
     /// The channel's method the buyer chose, once paying started.
@@ -227,7 +229,7 @@ pub struct NewOrder<'a> {
 const COLUMNS: &str = "id, number, user_id, product, kind, plan, quantity, channel, channel_ref, \
      amount, list_amount, price, credit, currency, offer, coupon, replaces, ends_at, status, \
      created_at, updated_at, expires_at, pay_method, pay_qr, next_check_at, checks, mandate_id, \
-     seats";
+     seats, paid_at";
 
 #[derive(FromRow)]
 struct OrderRow {
@@ -259,6 +261,7 @@ struct OrderRow {
     checks: i64,
     mandate_id: Option<i64>,
     seats: i64,
+    paid_at: Option<i64>,
 }
 
 impl TryFrom<OrderRow> for Order {
@@ -296,6 +299,7 @@ impl TryFrom<OrderRow> for Order {
             status,
             created_at: row.created_at,
             updated_at: row.updated_at,
+            paid_at: row.paid_at,
             expires_at: row.expires_at,
             pay_method: row.pay_method.map(|text| text.0),
             pay_qr: row.pay_qr.map(|text| text.0),
@@ -381,8 +385,15 @@ pub async fn create_checked(
         };
         let purchase = hooks::Purchase {
             user_id: new.user_id,
+            kind: hooks::OrderKind::of_kind(
+                quote.kind,
+                products
+                    .plan(new.product, &quote.plan)
+                    .map(|(_, plan)| plan),
+            ),
             plan: quote.plan.clone(),
             tier: quote.tier.clone(),
+            quantity: quote.quantity,
             channel: new.channel.to_owned(),
             amount: quote.amount,
             currency: quote.currency.clone(),
@@ -438,6 +449,7 @@ pub(crate) async fn insert_in(
         status: Status::Pending,
         created_at: now,
         updated_at: now,
+        paid_at: None,
         expires_at: Some(now + PAY_SECS),
         pay_method: None,
         pay_qr: None,
@@ -660,6 +672,7 @@ pub async fn fulfil(
     order.status = Status::Paid;
     order.channel_ref = Some(channel_ref.to_owned());
     order.updated_at = now;
+    order.paid_at = Some(now);
     order.next_check_at = None;
     coupons::take_in(&mut tx, id, now).await?;
     let account: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
@@ -898,7 +911,9 @@ pub async fn fulfil(
         &Event::OrderPaid {
             order: order.id,
             number: order.number.clone(),
+            order_kind: hooks::OrderKind::of(&order, products).as_str().to_owned(),
             plan: order.plan.clone(),
+            quantity: order.quantity,
             amount: order.amount,
             currency: order.currency.clone(),
             channel: order.channel.clone(),

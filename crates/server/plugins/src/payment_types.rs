@@ -70,6 +70,7 @@ pub struct Order {
 
 /// Who pays, and where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
@@ -78,7 +79,10 @@ pub struct Order {
 pub struct Payer {
     pub client: Client,
     pub ip: String,
-    pub openid: Option<String>,
+    /// The buyer's id on its client's platform: its openid in the WeChat mini program.
+    #[cfg_attr(feature = "runtime", component(name = "platform-id"))]
+    #[serde(default)]
+    pub platform_id: Option<String>,
     pub language: String,
 }
 
@@ -209,6 +213,9 @@ pub struct StorePurchase {
     pub at: Timestamp,
     pub expires: Option<Timestamp>,
     pub revoked: bool,
+    /// The account the store's data names, as the plugin read it.
+    #[serde(default)]
+    pub account: Option<AccountId>,
 }
 
 /// What happened to an auto-renewal.
@@ -298,6 +305,31 @@ pub struct Mandate {
     /// What it pays.
     #[serde(default)]
     pub kind: MandateKind,
+    /// How often it charges.
+    #[serde(default)]
+    pub period: Period,
+}
+
+/// How often a mandate charges: its plan's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum Period {
+    #[cfg_attr(feature = "runtime", component(name = "months"))]
+    Months(u32),
+    #[cfg_attr(feature = "runtime", component(name = "days"))]
+    Days(u32),
+}
+
+impl Default for Period {
+    /// A month, as bills are issued.
+    fn default() -> Period {
+        Period::Months(1)
+    }
 }
 
 /// What a mandate pays.

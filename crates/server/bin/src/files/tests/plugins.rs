@@ -10,8 +10,8 @@ use gono_server_plugins::{
     CallError, Hooks, Product, Set,
     events::Event,
     product_types::{
-        Block, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Device, Field, FieldKind, Form,
-        Grant, JsonResponse, Notice, NoticeKind, Page, Poll, Principal, Purchase, Request,
+        Block, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Field, FieldKind, Form, Grant,
+        JsonResponse, Licence, Notice, NoticeKind, Page, Poll, Principal, Purchase, Request,
         Response, Surface, Table,
     },
     types::{AccountId, Method, Refusal},
@@ -60,7 +60,7 @@ impl Product for Shop {
         unreachable!()
     }
 
-    async fn licence_claims(&self, _: AccountId, _: &Device) -> Result<Vec<Claim>, CallError> {
+    async fn licence_claims(&self, _: &Licence) -> Result<Vec<Claim>, CallError> {
         unreachable!()
     }
 

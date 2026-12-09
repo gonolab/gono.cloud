@@ -8,13 +8,10 @@
 //! - **Organizations only** (`may-buy`): with `organizations_only`, a person's account cannot
 //!   buy the product or start its trial; an organization's payer buys for the organization,
 //!   whose purchases name it (`purchase.organization`).
-//! - **The team in the token** (`on-event`, `licence-claims`): with `seat_claims`, the licence
-//!   tokens of a member with a seat carry `organization` (the organization's id) and
-//!   `organization_name`, so the app knows offline which team's shared data to open. The plugin
-//!   keeps who holds a seat in its `store` from the seat events: one key per member with a seat,
-//!   so up to 10 000 of them (the store's limit; beyond it a new seat's tokens go without the two
-//!   fields, and the server log says so). It keeps them whether `seat_claims` is set or not, so
-//!   that turning it on later covers the seats assigned since the plugin was loaded.
+//! - **The team in the token** (`licence-claims`): with `seat_claims`, the licence tokens of a
+//!   member with a seat carry `organization` (the organization's id) and `organization_name`,
+//!   so the app knows offline which team's shared data to open. The server tells the hook the
+//!   organization whose entitlement a token licenses, so the plugin keeps nothing of its own.
 //! - **A directory for the app's own server** (`on-event`): with `directory_url` (its host in
 //!   `http_hosts`), each of the four events is posted there as JSON with the member's username
 //!   and display name, so a team server can add and remove members and seats as they change.
@@ -27,12 +24,12 @@
 
 use gono_plugin_sdk::encoding::hex_encode;
 use gono_plugin_sdk::product::{
-    Claim, Device, Event, EventKind, MemberEvent, MemberReason, Product, Purchase, SeatEvent,
+    Claim, Event, EventKind, Licence, MemberEvent, MemberReason, Product, Purchase, SeatEvent,
     SeatReason, accounts,
 };
-use gono_plugin_sdk::types::{AccountId, Method, Refusal};
-use gono_plugin_sdk::{crypto, http, settings, store};
-use serde::{Deserialize, Serialize};
+use gono_plugin_sdk::types::{Method, Organization, Refusal};
+use gono_plugin_sdk::{crypto, http, settings};
+use serde::Deserialize;
 
 /// `[products.<slug>.settings]`.
 #[derive(Debug, Default, Deserialize)]
@@ -71,32 +68,16 @@ pub fn organizations_only(zh: bool) -> Refusal {
     }
 }
 
-/// The seat a member holds, as the store keeps it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Seat {
-    /// The organization's id.
-    pub organization: i64,
-    /// Its name when the seat was assigned.
-    pub name: String,
-    /// The tier the seat gives.
-    pub tier: String,
-}
-
-/// The store's key of `account`'s seat.
-pub fn seat_key(account: AccountId) -> String {
-    format!("seat:{account}")
-}
-
-/// The claims of a member with `seat`.
-pub fn seat_claims(seat: &Seat) -> Vec<Claim> {
+/// The claims of a member with a seat of `organization`.
+pub fn seat_claims(organization: &Organization) -> Vec<Claim> {
     vec![
         Claim {
             name: "organization".into(),
-            value: seat.organization.to_string(),
+            value: organization.id.to_string(),
         },
         Claim {
             name: "organization_name".into(),
-            value: serde_json::Value::from(seat.name.as_str()).to_string(),
+            value: serde_json::Value::from(organization.name.as_str()).to_string(),
         },
     ]
 }
@@ -181,33 +162,6 @@ fn seat_facts(
     })
 }
 
-/// Keeps the roster of seats: `seat-assigned` records the member's seat, `seat-removed` drops
-/// it. Events of an account come in order, so the last one decides.
-fn follow_seat(event: &Event) {
-    let key = seat_key(event.account);
-    match &event.kind {
-        EventKind::SeatAssigned(seat) => {
-            let value = serde_json::to_vec(&Seat {
-                organization: seat.organization,
-                name: seat.name.clone(),
-                tier: seat.tier.clone(),
-            })
-            .unwrap_or_default();
-            if let Err(error) = store::put(&key, &value, None) {
-                gono_plugin_sdk::warn!(
-                    "the seat of account {} is not kept, so its tokens name no organization: \
-                     {error:?}",
-                    event.account
-                );
-            }
-        }
-        EventKind::SeatRemoved(_) => {
-            let _ = store::delete(&key);
-        }
-        _ => {}
-    }
-}
-
 /// Posts the directory's JSON of `event` to `url`, signed when the product has the key
 /// `directory`.
 fn post(url: String, event: &Event) -> Result<(), String> {
@@ -249,23 +203,18 @@ impl Product for TeamSeats {
     }
 
     fn on_event(event: Event) -> Result<(), String> {
-        follow_seat(&event);
         match load().directory_url {
             Some(url) => post(url, &event),
             None => Ok(()),
         }
     }
 
-    fn licence_claims(account: AccountId, _device: Device) -> Vec<Claim> {
-        if !load().seat_claims {
-            return Vec::new();
+    fn licence_claims(licence: Licence) -> Vec<Claim> {
+        // Only a token of the organization's entitlement, held through a seat, names it.
+        match licence.organization {
+            Some(organization) if load().seat_claims => seat_claims(&organization),
+            _ => Vec::new(),
         }
-        store::get(&seat_key(account))
-            .ok()
-            .flatten()
-            .and_then(|value| serde_json::from_slice::<Seat>(&value).ok())
-            .map(|seat| seat_claims(&seat))
-            .unwrap_or_default()
     }
 }
 
@@ -288,10 +237,9 @@ mod tests {
 
     #[test]
     fn claims_name_the_organization() {
-        let claims = seat_claims(&Seat {
-            organization: 7,
+        let claims = seat_claims(&Organization {
+            id: 7,
             name: "Acme \"East\"".into(),
-            tier: "team".into(),
         });
         let claims: Vec<(&str, &str)> = claims
             .iter()
