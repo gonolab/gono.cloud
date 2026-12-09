@@ -361,11 +361,13 @@ async fn entitlement(
     };
     let now = db::unix_now();
     if let Some(grant) = grant {
-        let Some(plan) = known.plan(&grant).filter(|plan| !plan.trial) else {
+        // Trials are started, and credits bought: neither is granted as time.
+        let grantable = |plan: &&gono_server_core::products::Plan| !plan.trial && !plan.credits;
+        let Some(plan) = known.plan(&grant).filter(grantable) else {
             let plans: Vec<&str> = known
                 .plans
                 .iter()
-                .filter(|plan| !plan.trial)
+                .filter(grantable)
                 .map(|plan| plan.id.as_str())
                 .collect();
             if plans.is_empty() {

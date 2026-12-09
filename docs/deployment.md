@@ -583,7 +583,8 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   include the relay or direct connections. The server reads the products' services when it
   starts.
 - **Prepaid credits.** A paid order of a plan with `credits = true` adds its list price to the
-  account's credits; such plans have no offer price, give no time and never renew automatically.
+  account's credits; such plans have no offer price, give no time, need no `tier` (even in a
+  product with tiers) and never renew automatically.
   Usage spends the credits hour by hour, and the ledger on the account page lists every top-up,
   charge, adjustment and refund. When the credits fall below a fifth of the last top-up the
   account is told once (a mail and the `credits-low` event; with several products with meters,

@@ -318,8 +318,7 @@ allowed_endpoints = []
 #
 # [products.example-app.plans.credits-50]
 # credits = true                  # a top-up of the account's credits of this product, which
-#                                 # pay for its usage only
-# tier = "pro"                    # a tier of the product, though a top-up gives no time of it
+#                                 # pay for its usage only; it names no tier and gives no time
 
 # [billing]
 # How long the orders of deleted accounts, with their refunds and coupon uses, are kept without

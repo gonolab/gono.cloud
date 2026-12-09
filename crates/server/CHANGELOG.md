@@ -335,7 +335,9 @@ a MySQL database with `mysqldump` before upgrading**.
   days (`"1 GB-day"`, `"300 GB-days"`, an allowance a month like the other meters), and the
   bills and the billing tab show GB-days.
 - **Prepaid credits**: plans with `credits = true` are top-ups that add their list price to the
-  account's credits of the product, in one currency per account and product. While they last,
+  account's credits of the product, in one currency per account and product. They name no
+  `tier`, even in a product with tiers, and are not granted as time: the admin UI and
+  `gono-cloud user entitlement --grant` do not offer them, and a batch of codes refuses them. While they last,
   the account may use the metered product's `services` without an admin's switch. Usage spends
   them; when they run low the account is told once (`credits.low`, a mail), and once spent its
   metered services fall to their free tier (direct connections with the relay's limited rate;

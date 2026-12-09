@@ -304,6 +304,29 @@ fn meters_are_checked_with_their_sale() {
 }
 
 #[tokio::test]
+async fn credits_are_bought_not_granted_by_codes() {
+    let (_dir, pool) = fixture().await;
+    let refused = gono_server_core::codes::create(
+        &pool,
+        &PRODUCTS,
+        &gono_server_core::codes::NewBatch {
+            name: "top-ups",
+            product: "metered",
+            plan: "credits-50",
+            size: 1,
+            actor: Actor::Cli,
+        },
+        0,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(refused, gono_server_core::Error::InvalidBatch(_)),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn credits_are_bought_in_one_currency_and_spent_on_usage() {
     let (_dir, pool) = fixture().await;
     let alice = user(&pool, "alice").await;

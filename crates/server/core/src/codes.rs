@@ -263,8 +263,13 @@ pub(crate) async fn create_in(
             "codes grant licence-only products of the configuration",
         ));
     };
-    if product.plan(new.plan).is_none() {
-        return Err(Error::InvalidBatch("the plan is not one of the product's"));
+    match product.plan(new.plan) {
+        None => return Err(Error::InvalidBatch("the plan is not one of the product's")),
+        // Credits are bought: a code grants time.
+        Some(plan) if plan.credits => {
+            return Err(Error::InvalidBatch("codes grant time, not a credits plan"));
+        }
+        Some(_) => {}
     }
     if !(1..=MAX_BATCH_SIZE).contains(&new.size) {
         return Err(Error::InvalidBatch("a batch has 1 to 10000 codes"));

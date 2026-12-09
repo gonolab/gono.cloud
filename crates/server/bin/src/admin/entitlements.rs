@@ -97,7 +97,8 @@ fn plan_choices(t: &Text, product: &Product) -> Vec<(String, String)> {
     product
         .plans
         .iter()
-        .filter(|plan| !plan.trial)
+        // Trials are started, and credits bought: neither is granted as time here.
+        .filter(|plan| !plan.trial && !plan.credits)
         .map(|plan| {
             let name = plan_name(t, t.lang(), plan);
             let name = if tiers {
@@ -224,7 +225,10 @@ pub(super) async fn grant(
             Err(halt) => return *halt,
         };
     let t = session.chrome.t;
-    let Some(plan) = product.plan(form.plan.trim()).filter(|plan| !plan.trial) else {
+    let Some(plan) = product
+        .plan(form.plan.trim())
+        .filter(|plan| !plan.trial && !plan.credits)
+    else {
         return user_error(
             &state,
             &admin,

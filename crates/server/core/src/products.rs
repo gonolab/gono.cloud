@@ -179,7 +179,8 @@ pub struct Plan {
     #[serde(skip)]
     pub id: String,
     /// The tier it grants: one of the product's tiers. [`DEFAULT_TIER`] when unset, which a
-    /// product with tiers does not have.
+    /// product with tiers does not have; a credits plan, which grants no time, may leave it
+    /// unset there.
     #[serde(default = "default_tier")]
     pub tier: String,
     /// `period` (the default) or `perpetual` ([`PlanKind`]).
@@ -927,7 +928,9 @@ fn validate_product(product: &Product, licences: bool, fail: &mut impl FnMut(Str
         if plan.is_perpetual() && plan.trial {
             fail(format!("{table}: a perpetual plan cannot be a free trial"));
         }
-        if product.tier(&plan.tier).is_none() {
+        // A credits plan grants no time of a tier: it may leave its tier unset.
+        let tierless_credits = plan.credits && plan.tier == DEFAULT_TIER;
+        if product.tier(&plan.tier).is_none() && !tierless_credits {
             let tiers: Vec<&str> = product.tiers.iter().map(|tier| tier.id.as_str()).collect();
             fail(format!(
                 "{table}: tier must be one of the product's tiers ({}), got {:?}",
@@ -1305,6 +1308,22 @@ mod tests {
              [products.b.plans.month]\nmonths = 1\n",
             "tier must be one of the product's tiers (pro)",
         );
+        refused(
+            "[products.b]\nname = \"B\"\n[products.b.tiers.pro]\nrank = 1\n\
+             [products.b.meters.requests]\nunit = \"1000\"\nprices.CNY = \"0.10\"\n\
+             [products.b.plans.top-up]\ncredits = true\ntier = \"gold\"\n",
+            "tier must be one of the product's tiers (pro)",
+        );
+        // A credits plan grants no time of a tier, so it may name none.
+        if let Err(err) = Products::from_toml(
+            "[products.b]\nname = \"B\"\nclass = \"licence-only\"\nservices = [\"files\"]\n\
+             [products.b.tiers.pro]\nrank = 1\n\
+             [products.b.meters.requests]\nunit = \"1000\"\nprices.CNY = \"0.10\"\n\
+             [products.b.plans.top-up]\ncredits = true\n\
+             [products.b.sale.prices.CNY]\ntop-up = \"50\"\n",
+        ) {
+            panic!("{err}");
+        }
         refused(
             "[products.b]\nname = \"B\"\n[products.b.tiers.one]\n[products.b.tiers.two]\n",
             "another tier has rank 0",
