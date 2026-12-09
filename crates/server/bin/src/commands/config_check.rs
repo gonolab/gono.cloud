@@ -2,19 +2,22 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, bail};
 use gono_server_core::{
     Config,
     config::{DbConfig, RelayConfig, S3Config, SmtpConfig, WeChatConfig},
-    db::Backend,
+    db::{self, Backend, OpenMode},
+    declared,
 };
 
 use gono_server_plugins::World;
 
-use super::load_config;
+use super::{load_config, refuse_root_on_foreign_install};
 
 /// Validates the config file and prints the effective settings, with relative paths resolved.
-/// Loads every plugin, as `serve` would.
-pub async fn run(config_path: &Path) -> anyhow::Result<()> {
+/// Loads every plugin, as `serve` would. With `database`, checks the database against the
+/// configuration as well ([`check_database`]).
+pub async fn run(config_path: &Path, database: bool) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
 
     let proxies = if config.server.trusted_proxies.is_empty() {
@@ -232,6 +235,42 @@ pub async fn run(config_path: &Path) -> anyhow::Result<()> {
         for warning in warnings {
             println!("warning: {warning}");
         }
+    }
+    if database {
+        check_database(&config).await?;
+    }
+    Ok(())
+}
+
+/// What `serve` checks before it migrates the database ([`declared::check`]), without changing
+/// the database: fails on what would stop the start, and prints warnings to stderr. The
+/// installer runs it with a new release before it stops the old one.
+async fn check_database(config: &Config) -> anyhow::Result<()> {
+    refuse_root_on_foreign_install(config)?;
+    let pool = db::connect(&config.db, OpenMode::MustExist)
+        .await
+        .context("open database")?;
+    let checked = async {
+        let findings = declared::check(&pool, &config.products).await?;
+        let pending = db::has_pending_migrations(&pool).await?;
+        Ok::<_, gono_server_core::Error>((findings, pending))
+    }
+    .await;
+    pool.close().await;
+    let (findings, pending) = checked.context("check the database against the configuration")?;
+    for warning in findings.warnings() {
+        eprintln!("warning: {warning}");
+    }
+    let refusals = findings.refusals();
+    if !refusals.is_empty() {
+        bail!(refusals.join("\n"));
+    }
+    println!();
+    println!("Database OK: the configuration declares what it holds.");
+    if findings.from_3x {
+        println!("It is of a 3.x release: serve takes it to this release's schema.");
+    } else if pending {
+        println!("serve applies the migrations of this release to it.");
     }
     Ok(())
 }

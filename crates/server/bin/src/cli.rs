@@ -135,7 +135,14 @@ pub struct PasswordSource {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Validate the configuration file and print the effective settings.
-    Check,
+    Check {
+        /// Also check the database against the configuration, without changing it: what
+        /// `serve` checks before it migrates the database, such as products and plans of a 3.x
+        /// database that the configuration must declare first (docs/deployment.md, "Upgrading
+        /// from 3.x to 4.0"). Run it as the service user.
+        #[arg(long)]
+        database: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1067,7 +1074,15 @@ mod tests {
 
         let cli = parse(&["config", "check", "--config", "/etc/gono-cloud/config.toml"]).unwrap();
         assert_eq!(cli.config, PathBuf::from("/etc/gono-cloud/config.toml"));
-        assert!(matches!(cli.command, Command::Config(ConfigCommand::Check)));
+        assert!(matches!(
+            cli.command,
+            Command::Config(ConfigCommand::Check { database: false })
+        ));
+        let cli = parse(&["config", "check", "--database"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Config(ConfigCommand::Check { database: true })
+        ));
     }
 
     #[test]

@@ -527,60 +527,6 @@ pub async fn periods(pool: &Pool, user_id: i64, product: &str) -> Result<Vec<Per
     periods_in(&mut conn, user_id, product).await
 }
 
-/// Records of a product the configuration does not declare ([`undeclared`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Undeclared {
-    /// The product's slug.
-    pub product: String,
-    /// Devices that hold one of its licences (licence-only products only).
-    pub licences: i64,
-    /// Entitlements to it, of accounts and organizations.
-    pub entitlements: i64,
-    /// Batches of its activation codes.
-    pub code_batches: i64,
-    /// Orders of it by accounts that exist (those of deleted accounts are only kept for the
-    /// books).
-    pub orders: i64,
-}
-
-/// The products that the database holds licences, entitlements, codes or orders of but
-/// `products` does not declare, by slug. A product left out of the configuration would be a
-/// remote one (the default of unknown slugs): its devices would lose their licences and turn
-/// into devices for remote access without a word, so `serve` refuses to start instead
-/// (design 3).
-pub async fn undeclared(pool: &Pool, products: &Products) -> Result<Vec<Undeclared>> {
-    let mut found: std::collections::BTreeMap<String, Undeclared> = Default::default();
-    for (table, filter) in [
-        ("licences", ""),
-        ("entitlements", ""),
-        ("code_batches", ""),
-        ("orders", " WHERE user_id > 0"),
-    ] {
-        let sql = format!("SELECT product, COUNT(*) FROM {table}{filter} GROUP BY product");
-        let rows: Vec<(Text, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .fetch_all(pool)
-            .await?;
-        for (product, count) in rows {
-            if products.find(&product.0).is_some() {
-                continue;
-            }
-            let entry = found
-                .entry(product.0.clone())
-                .or_insert_with(|| Undeclared {
-                    product: product.0,
-                    ..Undeclared::default()
-                });
-            match table {
-                "licences" => entry.licences = count,
-                "entitlements" => entry.entitlements = count,
-                "code_batches" => entry.code_batches = count,
-                _ => entry.orders = count,
-            }
-        }
-    }
-    Ok(found.into_values().collect())
-}
-
 /// The entitlements of `user_id` as they stand at `now`, by product.
 pub async fn list(
     pool: &Pool,

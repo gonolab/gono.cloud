@@ -19,6 +19,8 @@
 //!   licences their devices hold.
 //! - [`licence`]: the server's licence key and the tokens it signs.
 //! - [`codes`]: activation codes, in batches, each granting a plan of a product once.
+//! - [`declared`]: what the database holds that the configuration must declare, checked before
+//!   the database is migrated.
 //! - [`orders`]: what accounts bought, kept anonymized `[billing] retention_years` after the
 //!   account is deleted; [`quotes`] prices a purchase, [`timeline`] lays out its time,
 //!   [`coupons`], [`trials`] and [`refunds`] are the rest of selling, and [`deletion`] says
@@ -59,6 +61,7 @@ pub mod config;
 pub mod coupons;
 pub mod credits;
 pub mod db;
+pub mod declared;
 pub mod deletion;
 pub mod devices;
 pub mod direct_downloads;

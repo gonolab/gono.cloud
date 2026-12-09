@@ -2117,3 +2117,114 @@ fn organizations_are_managed_from_the_command_line() {
     );
     assert!(history.contains("taken_back"), "{history}");
 }
+
+/// The schema of 3.3.0 (migrations 1 to 7) at the instance's database, with an account
+/// entitled to Input Show's `quarter` and a batch of one unredeemed `year` code.
+async fn database_of_3_3_0(instance: &Instance) {
+    use gono_server_core::{
+        config::DbConfig,
+        db::{self, Backend, OpenMode},
+        declared::LAST_3X_MIGRATION,
+    };
+
+    let pool = db::connect(&DbConfig::sqlite(instance.db()), OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrator(Backend::Sqlite)
+        .run_to(LAST_3X_MIGRATION, &pool)
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO users (id, username, display_name, password_hash, created_at, updated_at, \
+         created_via, is_admin) VALUES (1, 'admin', 'admin', 'x', 0, 0, 'cli', 1)",
+        "INSERT INTO entitlements (user_id, product, account_ref, plan, paid_until, seats, \
+         created_at, updated_at) VALUES (1, 'input-show', 'a_0123456789abcdef', 'quarter', \
+         2000, 5, 10, 20)",
+        "INSERT INTO code_batches (id, name, product, plan, size, created_by, created_at) \
+         VALUES (2, 'launch', 'input-show', 'year', 1, 'cli', 0)",
+        "INSERT INTO codes (digest, batch_id) VALUES (zeroblob(32), 2)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+}
+
+/// The latest migration the instance's database met.
+async fn latest_migration(instance: &Instance) -> i64 {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", instance.db().display()))
+        .await
+        .unwrap();
+    let latest = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    latest
+}
+
+/// Upgrading from 3.3.0: until the configuration declares the products of the database, as
+/// licence-only ones, with the plans it names, `config check --database`, `serve` and the
+/// management commands refuse it, and leave it at 3.3.0's schema.
+#[tokio::test]
+async fn a_database_of_3_3_0_is_refused_before_it_is_migrated() {
+    let instance = Instance::new();
+    std::fs::create_dir_all(instance.db().parent().unwrap()).unwrap();
+    std::fs::create_dir_all(instance.dir.path().join("data")).unwrap();
+    database_of_3_3_0(&instance).await;
+    let base = std::fs::read_to_string(instance.config()).unwrap();
+    let configure = |products: &str| {
+        std::fs::write(instance.config(), format!("{base}\n{products}")).unwrap();
+    };
+    let refused = |expected: &str| {
+        for args in [
+            &["config", "check", "--database"][..],
+            &["serve"],
+            &["user", "list"],
+        ] {
+            let output = run(&mut instance.command(args));
+            let stderr = text(&output.stderr);
+            assert!(!output.status.success(), "{args:?} ran");
+            assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        }
+    };
+
+    refused("input-show (1 entitlements, 1 batches of codes)");
+    configure(
+        "[products.input-show]\nname = \"Input Show\"\n\
+         [products.input-show.plans.quarter]\nmonths = 3\n\
+         [products.input-show.plans.year]\nmonths = 12\n",
+    );
+    refused("Add class = \"licence-only\" to each ([products.input-show])");
+    configure(
+        "[products.input-show]\nname = \"Input Show\"\nclass = \"licence-only\"\n\
+         [products.input-show.plans.quarter]\nmonths = 3\n",
+    );
+    refused("declare [products.input-show.plans.year] with months = 12 (1 unredeemed codes)");
+    assert_eq!(latest_migration(&instance).await, 7, "nothing migrated");
+
+    configure(
+        "[products.input-show]\nname = \"Input Show\"\nclass = \"licence-only\"\n\
+         [products.input-show.plans.quarter]\nmonths = 3\n\
+         [products.input-show.plans.year]\nmonths = 6\n",
+    );
+    let output = run(&mut instance.command(&["config", "check", "--database"]));
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(
+        text(&output.stdout).contains("It is of a 3.x release"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert!(
+        text(&output.stderr).contains("warning: plan year of input-show added 12 months in 3.x"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        latest_migration(&instance).await,
+        7,
+        "a check changes nothing"
+    );
+    let output = run(&mut instance.command(&["user", "list"]));
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(latest_migration(&instance).await > 7, "migrated");
+}

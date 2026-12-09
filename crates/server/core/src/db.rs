@@ -643,6 +643,39 @@ pub async fn migrate(pool: &Pool) -> Result<()> {
     migrated
 }
 
+/// Whether the database has a table `name`, whatever the migrations it met: for checks that run
+/// before [`migrate`], on the schema of an older release.
+pub async fn has_table(pool: &Pool, name: &str) -> Result<bool> {
+    let sql = Backend::of(pool).pick(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        "SELECT COUNT(*) FROM information_schema.TABLES \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+    );
+    let count: i64 = sqlx::query_scalar(sql).bind(name).fetch_one(pool).await?;
+    Ok(count > 0)
+}
+
+/// The latest migration the database met (sqlx's record), `None` for a database without the
+/// schema.
+pub async fn latest_migration(pool: &Pool) -> Result<Option<i64>> {
+    if !has_table(pool, "_sqlx_migrations").await? {
+        return Ok(None);
+    }
+    let latest: Option<i64> = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(pool)
+        .await?;
+    Ok(latest)
+}
+
+/// Whether [`migrate`] has migrations to apply: the database is new, or of an older release.
+pub async fn has_pending_migrations(pool: &Pool) -> Result<bool> {
+    let newest = migrator(Backend::of(pool))
+        .iter()
+        .map(|migration| migration.version)
+        .max();
+    Ok(latest_migration(pool).await? < newest)
+}
+
 /// SHA-384 of `migrations/mysql/0006_codes.sql` as released in 3.2.0, which had a CHECK that
 /// MySQL 8.0.16 and later refuse (see the header of the file).
 const MYSQL_6_AS_RELEASED: &str = "fef5b8a32f6ff5ad26276ffa9aa95caf3b4433e4b222ab7a36ce7cac3bc0a264\

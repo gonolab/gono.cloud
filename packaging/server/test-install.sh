@@ -1,8 +1,8 @@
 #!/bin/sh
 # End-to-end test of cloud.server.sh on a throwaway machine: refused installs, a fresh install, the
 # running service, WebDAV through the (sandboxed) service, a built-in plugin loaded under the
-# unit's sandbox, the root guard of the CLI, a graceful stop, an upgrade, refused upgrades from
-# 1.x and 2.x and the uninstall.
+# unit's sandbox, the root guard of the CLI, a graceful stop, an upgrade, an upgrade refused for
+# a product the configuration leaves out, refused upgrades from 1.x and 2.x and the uninstall.
 #
 # Usage: packaging/server/test-install.sh <cloud.server.sh> <archive> [<SHA256SUMS>]
 #
@@ -232,6 +232,32 @@ backup=$(sudo ls "$state/backups" | head -n 1)
 sudo test -f "$state/backups/$backup/gono-cloud.db" || fail "no database backup"
 wait_until_healthy
 curl -fsS -u "admin:$token" "$dav/hello.txt" | cmp - "$work/hello.txt" || fail "the file is gone after the upgrade"
+
+step "An upgrade that the database refuses stops before it changes anything"
+# Codes of a licence-only product that the configuration then leaves out: the new release's
+# check of the database refuses them while the old server goes on.
+sudo cp -p "$config" "$work/config.saved"
+printf '\n[products.upgrade-test]\nname = "Upgrade Test"\nclass = "licence-only"\n[products.upgrade-test.plans.month]\nmonths = 1\n' |
+	sudo tee -a "$config" >/dev/null
+as_service_user codes create --product upgrade-test --plan month --count 1 --batch upgrade-test >/dev/null
+sudo cp -p "$work/config.saved" "$config"
+backups_before=$(sudo ls "$state/backups" | wc -l)
+binary_before=$(sudo cat "$BIN" | sha256)
+if run_installer </dev/null >"$work/out" 2>&1; then
+	cat "$work/out"
+	fail "the installer upgraded a database with an undeclared product"
+fi
+cat "$work/out"
+grep -q "upgrade-test (1 batches of codes)" "$work/out" || fail "the refusal does not name the product"
+grep -q "does not accept the database" "$work/out" || fail "no explanation of the refused upgrade"
+[ "$binary_before" = "$(sudo cat "$BIN" | sha256)" ] || fail "the refused upgrade replaced the binary"
+[ "$backups_before" = "$(sudo ls "$state/backups" | wc -l)" ] || fail "the refused upgrade made a backup"
+systemctl is-active --quiet gono-cloud || fail "the refused upgrade stopped the service"
+# Declared again, the upgrade goes through.
+printf '\n[products.upgrade-test]\nname = "Upgrade Test"\nclass = "licence-only"\n[products.upgrade-test.plans.month]\nmonths = 1\n' |
+	sudo tee -a "$config" >/dev/null
+run_installer </dev/null
+wait_until_healthy
 
 step "An upgrade keeps a dangling link at the two-factor key, and warns"
 sudo mv "$key" "$key.saved"

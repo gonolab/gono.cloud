@@ -69,7 +69,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Serve => commands::serve::run(config).await,
         Command::Relay => commands::relay::run(config).await,
         Command::Init(args) => commands::init::run(config, args).await,
-        Command::Config(ConfigCommand::Check) => commands::config_check::run(config).await,
+        Command::Config(ConfigCommand::Check { database }) => {
+            commands::config_check::run(config, database).await
+        }
         Command::User(command) => commands::user::run(config, command).await,
         Command::AppPassword(command) => commands::app_password::run(config, command).await,
         Command::Device(command) => commands::device::run(config, command).await,

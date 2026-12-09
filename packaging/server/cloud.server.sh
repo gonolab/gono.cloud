@@ -7,7 +7,8 @@
 # fresh install, and installs and (re)starts the service.
 #
 # It never overwrites an existing configuration, database or data directory. Before an upgrade
-# it stops the service and copies the database to a backups/ directory next to it.
+# it has the new release check the configuration and the database (without changing either),
+# stops the service and copies the database to a backups/ directory next to it.
 # `--uninstall` removes the service and the binary and keeps the configuration, the data and
 # the service user.
 #
@@ -454,6 +455,23 @@ refuse_upgrade_across_schemas() {
 	die "gono-cloud $installed cannot be upgraded to $NEW_VERSION in place: $NEW_VERSION starts with a new database schema, which the database of $installed cannot be migrated to. Nothing was changed. To start over with $NEW_VERSION, stop the service, move $db and the data directory away (keep them), and run the installer again; see \"Upgrading from 1.x or 2.x\" in docs/deployment.md"
 }
 
+# Before the old service stops, the new release checks the database against the configuration,
+# as its `serve` would before it migrates it: products, classes and plans that the configuration
+# must declare first, such as those of a 3.x database (see "Upgrading from 3.x to 4.0" in
+# docs/deployment.md). It changes nothing, and runs as the service user, which owns the database:
+# from a copy of the new binary that the user may run.
+check_database() {
+	id -u "$SERVICE_USER" >/dev/null 2>&1 || return 0
+	checker=$WORK/check
+	install -d -m 0750 -o root -g "$SERVICE_GROUP" "$checker"
+	install -m 0750 -o root -g "$SERVICE_GROUP" "$PAYLOAD/gono-cloud" "$checker/gono-cloud"
+	# Only root may list the work directory; the service user may pass through it.
+	chmod 0711 "$WORK"
+	if ! as_service_user "$checker/gono-cloud" --config "$CONFIG_FILE" config check --database >/dev/null; then
+		die "Gono Cloud $NEW_VERSION does not accept the database with $CONFIG_FILE (see the error above). Nothing was changed, and the running server goes on; fix the configuration and run the installer again"
+	fi
+}
+
 # Writes the configuration of a fresh install to $WORK/config.toml and validates it.
 prepare_config() {
 	db_path=$1
@@ -561,6 +579,7 @@ install_release() {
 			[ -e "$db_path" ] || needs_init=1
 			[ "$needs_init" = 1 ] || refuse_upgrade_across_schemas "$db_path"
 		fi
+		[ "$needs_init" = 1 ] || check_database
 	fi
 	if [ "$needs_init" = 1 ] && [ "$PASSWORD_STDIN" = 0 ] && ! [ -t 0 ]; then
 		die "a fresh install creates the first admin account: run the installer from a terminal, or pass --admin-password-stdin"

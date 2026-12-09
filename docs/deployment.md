@@ -1426,7 +1426,10 @@ name = "Example Remote"
   slug the configuration does not name is remote. So that taking a product out of the
   configuration cannot turn its devices into remote ones, `serve` refuses to start while the
   database holds licences, entitlements, codes or orders (of accounts that exist) of a product
-  it does not declare, and names them: declare such a product again, on sale or not.
+  it does not declare, and names them: declare such a product again, on sale or not. It checks
+  before it migrates the database, and so do the commands that would migrate it; `gono-cloud
+  config check --database` runs the check alone. A database of 3.x is checked for more
+  ([Upgrading from 3.x to 4.0](#upgrading-from-3x-to-40)).
 - **Tiers** are what an entitlement unlocks: seats (the product's when unset) and features,
   which licence tokens carry for the product to check. A higher `rank` is an upgrade. A product
   without tiers has one, `default`. `quota` is the storage quota the tier gives while it runs
@@ -2185,11 +2188,14 @@ sudo sh cloud.server.sh
 To upgrade to a particular release instead, download the script from that release
 (`https://github.com/gonolab/gono.cloud/releases/download/server-v<version>/cloud.server.sh`).
 
-The script checks that the new binary accepts the existing configuration, stops the service,
-copies the database to `/var/lib/gono-cloud/backups/<time>-<old version>/`, replaces the binary
-and the service file and starts the service again. The server applies database migrations when
-it starts. The configuration and the files are not touched, and old backups are never deleted:
-remove them yourself once the new version runs well.
+The script checks that the new binary accepts the existing configuration and the database
+(`gono-cloud config check --database`, run as the service user: what `serve` checks before it
+migrates the database), stops the service, copies the database to
+`/var/lib/gono-cloud/backups/<time>-<old version>/`, replaces the binary and the service file
+and starts the service again. When a check fails it stops before the old server does, and
+changes nothing. The server applies database migrations when it starts. The configuration and
+the files are not touched, and old backups are never deleted: remove them yourself once the new
+version runs well.
 
 The script copies only a SQLite database. **Back up a MySQL database with `mysqldump` before
 the upgrade** ([The database](#the-database) under Backup and restore): once the new version
@@ -2197,14 +2203,21 @@ has migrated it, the dump is the only way back.
 
 Downgrading is not supported once a newer version has migrated the database: an older server
 refuses to start on it. To go back, install the older release without starting it, restore the
-database from the backup taken before the upgrade (see [Restoring](#restoring)), and start the
-service:
+database from the backup taken before the upgrade (see [Restoring](#restoring)) and the
+configuration the older release read, and start the service. Back from 4.0 to 3.3.0, for
+example:
 
 ```sh
 sudo sh cloud.server.sh --version 3.3.0 --no-start   # the cloud.server.sh of any release
-# restore /var/lib/gono-cloud/backups/<time>-3.2.1/gono-cloud.db, or the MySQL dump, as described below
+# restore /var/lib/gono-cloud/backups/<time>-3.3.0/gono-cloud.db, or the MySQL dump, as described below
+sudo cp /etc/gono-cloud/config.toml.3.3.0 /etc/gono-cloud/config.toml   # 3.3.0 refuses [products]
 sudo systemctl start gono-cloud
 ```
+
+The backup directory is named after the version that was installed when it was taken, 3.3.0
+here. A configuration is read strictly: 3.3.0 refuses the tables it does not know, such as
+`[products]` and `[payments]`, so keep a copy of the configuration of the release you upgrade
+from.
 
 A release before 3.0.0 cannot read the database of 3.0.0 or later at all.
 
@@ -2214,6 +2227,62 @@ uploaded in the meantime.
 Without the script: stop the service, back up the database, replace `/usr/local/bin/gono-cloud`
 and the unit file with the ones from the new archive, run `systemctl daemon-reload` and start
 the service.
+
+### Upgrading from 3.x to 4.0
+
+4.0 has no products of its own. 3.x built in Input Show (`input-show`, licence-only), Desk Show
+(`desk-show`) and gono.md (`gono-md`, both remote), with the fixed plans `month`, `quarter` and
+`year` of 1, 3 and 12 calendar months; in 4.0 products and plans come from `[products.<slug>]`
+([Products](#products)). A product the configuration leaves out is a remote one, and its devices
+would lose their licences, so 4.0 checks the database against the configuration before it
+migrates it. Upgrade in this order:
+
+1. **Keep the way back.** The install script copies a SQLite database before the upgrade; back
+   up a MySQL database yourself with `mysqldump` ([The database](#the-database)): once 4.0 has
+   migrated it, 3.3.0 cannot start on it. Copy the configuration as 3.3.0 reads it, for example
+   `sudo cp -p /etc/gono-cloud/config.toml /etc/gono-cloud/config.toml.3.3.0`: 3.3.0 refuses
+   the `[products]` tables below.
+2. **Declare the products the database holds.** Every product with licences, entitlements,
+   activation codes or orders needs `[products.<slug>]`. Each of them that had licences,
+   entitlements or codes was licence-only in 3.x and needs `class = "licence-only"`: the class
+   defaults to `remote`, which would make its devices devices for remote access, without their
+   licences. Declare the plans its entitlements and unredeemed codes name, with the length 3.x
+   gave them (a code grants what its plan is now):
+
+   ```toml
+   [products.input-show]
+   name = "Input Show"
+   name_zh = "Input Show"
+   class = "licence-only"
+
+   [products.input-show.plans.month]
+   months = 1
+   [products.input-show.plans.quarter]
+   months = 3
+   [products.input-show.plans.year]
+   months = 12
+   ```
+
+   A product need not be on sale, nor a plan priced: `[products.<slug>.sale]` and
+   [Payments](#payments) come later, if the server sells. Remote products with no licences,
+   entitlements, codes or orders need no table, but pages then name them by their slug: declare
+   `desk-show` and `gono-md` with `name` and `name_zh` (方片远程, gono.md) to keep their names.
+   `[licence]` stays as it is.
+3. **Upgrade.** Put the new tables into `/etc/gono-cloud/config.toml` right before you run the
+   new install script. (The running 3.3.0 server keeps the configuration it read when it started,
+   but would not start again with the new one.) The script has 4.0 check the configuration and
+   the database before it stops 3.3.0; when the check fails, it names what to declare, and
+   nothing has changed: fix the configuration and run the script again, or put 3.3.0's
+   configuration back. Without the script, run the check with the new binary as the service
+   user: `sudo -u gono-cloud ./gono-cloud --config /etc/gono-cloud/config.toml config check
+   --database`.
+4. **Start.** `serve` checks the same before it applies migrations 8 to 102, and so does every
+   `gono-cloud` command that would migrate the database: a refused start leaves the database at
+   3.3.0's schema. Then look at an account's page in the admin UI and at `gono-cloud codes
+   list`: entitlements and batches name the plans of the configuration.
+
+To go back, see the example above: 3.3.0, the database of before the upgrade and 3.3.0's
+configuration.
 
 ### Upgrading from 1.x or 2.x
 

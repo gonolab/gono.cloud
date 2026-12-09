@@ -26,6 +26,8 @@ use gono_server_core::{
     Config,
     config::LogLevel,
     db::{self, OpenMode, Pool},
+    declared,
+    products::Products,
 };
 
 use crate::logging::{self, Destination};
@@ -109,10 +111,38 @@ async fn open_database(config_path: &Path) -> anyhow::Result<(Config, Pool)> {
     let pool = db::connect(&config.db, OpenMode::MustExist)
         .await
         .context("open database")?;
-    db::migrate(&pool)
+    migrate(&pool, &config.products).await?;
+    Ok((config, pool))
+}
+
+/// Checks what the database holds against the configuration's products before anything
+/// migrates it ([`declared::check`]): logs what is only worth a warning, and stops on what the
+/// configuration must declare first, leaving the database as it was.
+async fn check_declared(pool: &Pool, products: &Products) -> anyhow::Result<()> {
+    let findings = declared::check(pool, products)
+        .await
+        .context("check the database against the configuration")?;
+    for warning in findings.warnings() {
+        tracing::warn!("{warning}");
+    }
+    let refusals = findings.refusals();
+    if !refusals.is_empty() {
+        bail!(refusals.join("\n"));
+    }
+    Ok(())
+}
+
+/// Applies the pending migrations of the management commands and `init`. A database of an
+/// older release is checked first ([`check_declared`]), as `serve` checks it, so that no
+/// command takes it to a schema the configuration does not fit yet.
+async fn migrate(pool: &Pool, products: &Products) -> anyhow::Result<()> {
+    if db::has_pending_migrations(pool).await? {
+        check_declared(pool, products).await?;
+    }
+    db::migrate(pool)
         .await
         .context("apply database migrations")?;
-    Ok((config, pool))
+    Ok(())
 }
 
 #[cfg(all(test, unix))]

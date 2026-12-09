@@ -9,6 +9,7 @@ use gono_server_core::{
     Error, Username,
     audit::{self, Actor},
     db::{self, Pool},
+    declared,
     devices::{self, Device, EndpointId, NewDevice, Registration, RevokedBy},
     entitlements::{self, DEFAULT_SEATS, Issued, LicenceSettings, NewGrant, Source, add_months},
     licence::LicenceKey,
@@ -735,21 +736,19 @@ async fn products_left_out_of_the_configuration_are_found() {
     issued(issue(&pool, &device, NOW).await);
     // A remote product's devices need no declaration.
     register(&pool, alice, 2, "some-remote-app").await;
-    assert!(
-        entitlements::undeclared(&pool, &REGISTRY)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let findings = declared::check(&pool, &REGISTRY).await.unwrap();
+    assert!(!findings.from_3x);
+    assert!(findings.refusals().is_empty(), "{findings:?}");
 
     let without = Products::from_toml(
         "[products.example-tiered]\nname = \"Tiered\"\nclass = \"licence-only\"\n\
          [products.example-tiered.plans.month]\nmonths = 1\n",
     )
     .unwrap();
+    let findings = declared::check(&pool, &without).await.unwrap();
     assert_eq!(
-        entitlements::undeclared(&pool, &without).await.unwrap(),
-        [entitlements::Undeclared {
+        findings.undeclared,
+        [declared::Records {
             product: "example-app".to_owned(),
             licences: 1,
             entitlements: 1,
@@ -757,4 +756,18 @@ async fn products_left_out_of_the_configuration_are_found() {
             orders: 0,
         }]
     );
+    let refusals = findings.refusals();
+    assert_eq!(refusals.len(), 1);
+    assert!(
+        refusals[0].contains("example-app (1 devices with a licence, 1 entitlements)"),
+        "{refusals:?}"
+    );
+    assert!(refusals[0].contains("Declare each again"), "{refusals:?}");
+    // On a database of 4.0, a product's class is the configuration's to choose: remote
+    // products hold entitlements and licences too.
+    let remote =
+        Products::from_toml(&products::TESTING.replace("class = \"licence-only\"\n", "")).unwrap();
+    assert!(!remote.find("example-app").unwrap().is_licence_only());
+    let findings = declared::check(&pool, &remote).await.unwrap();
+    assert!(findings.refusals().is_empty(), "{findings:?}");
 }

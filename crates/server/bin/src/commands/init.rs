@@ -35,9 +35,7 @@ pub async fn run(config_path: &Path, args: InitArgs) -> anyhow::Result<()> {
     let pool = db::connect(&config.db, OpenMode::CreateIfMissing)
         .await
         .context("create database")?;
-    db::migrate(&pool)
-        .await
-        .context("apply database migrations")?;
+    super::migrate(&pool, &config.products).await?;
 
     // Checked again inside the insert transaction; this early check only avoids prompting for a
     // password that would be thrown away.

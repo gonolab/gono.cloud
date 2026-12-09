@@ -18,12 +18,18 @@ configuration; product plugins add rules and events (`docs/plugins.md`, WIT
 `gono:commerce@1.0.0`); payment channels are plugins too, WeChat Pay and Alipay built in. With
 them come upgrades, coupons and trials, auto-renewal, perpetual licences, storage quotas,
 metered usage paid with credits or on monthly bills, organizations with seats, and six templates
-to copy, each with a sample configuration, pages and an optional plugin (`templates/`). There
-is no upgrade path for the configuration: `[sales.<product>]` and the built-in products are
-gone, so declare in `[products.<slug>]` every product whose licences, entitlements, codes or
-orders the database holds, or `serve` refuses to start and names them. Migrations 8 to 102
-apply when the server starts, and a 3.x server cannot start on the migrated database: **back up
-a MySQL database with `mysqldump` before upgrading**.
+to copy, each with a sample configuration, pages and an optional plugin (`templates/`).
+
+Upgrading from 3.3.0 needs the configuration first (`docs/deployment.md`, "Upgrading from 3.x
+to 4.0"): the built-in products are gone, so declare in `[products.<slug>]` every product whose
+licences, entitlements, codes or orders the database holds; one that had licences, entitlements
+or codes (Input Show) with `class = "licence-only"`, and with the plans its entitlements and
+unredeemed codes name, 3.x's `month`, `quarter` and `year` of 1, 3 and 12 months. `serve`, the
+commands that migrate the database and `gono-cloud config check --database` check this before
+anything is migrated and name what is missing, and the install script runs the check before it
+stops the old server. Migrations 8 to 102 then apply when the server starts, and a 3.x server
+cannot start on the migrated database, nor with `[products]` in its configuration: **back up a
+MySQL database with `mysqldump`, and the configuration, before upgrading**.
 
 ### Added
 
@@ -32,6 +38,14 @@ a MySQL database with `mysqldump` before upgrading**.
   pages, its class (remote, reached through the relay, or licence-only), the seats of its
   devices, the services its devices may offer and its plugin. A device of a product the
   configuration does not name is a remote device. `gono-cloud config check` lists the products.
+- **The database is checked against the configuration before it is migrated**: `serve`, and
+  the commands that would migrate the database, refuse a database that holds licences,
+  entitlements, codes or orders of a product the configuration does not declare; one of 3.x
+  also a product with licences, entitlements or codes declared other than licence-only, and
+  plans its entitlements and unredeemed codes name that the product does not declare. A plan
+  of 3.x declared with another length is a warning. `gono-cloud config check --database` runs
+  the check alone and changes nothing; the install script runs it with the new release, as the
+  service user, before it stops the old one.
 - Tiers (`[products.<slug>.tiers.<id>]`), each with a rank, seats, a quota, services and
   features; a product without tiers has the one tier `default`. Plans
   (`[products.<slug>.plans.<id>]`) name their tier and run for a number of months or days, with
