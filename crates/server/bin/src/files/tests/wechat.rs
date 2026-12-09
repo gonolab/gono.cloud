@@ -4424,7 +4424,12 @@ async fn the_mini_program_signs_checks_and_cancels_automatic_payment_of_bills() 
     assert_eq!(shown["postpaid"], false);
     assert_eq!(shown["channels"], json!([]));
     let refused = mini
-        .act("POST", AUTOPAY, &session, &json!({ "channel": "sign-pay" }))
+        .act(
+            "POST",
+            AUTOPAY,
+            &session,
+            &json!({ "channel": "sign-pay", "agree": true }),
+        )
         .await;
     assert_eq!(
         refused.error(),
@@ -4448,19 +4453,29 @@ async fn the_mini_program_signs_checks_and_cancels_automatic_payment_of_bills() 
         "{}",
         shown["consent"]
     );
+    // Not without agreeing to it.
+    let unagreed = mini
+        .act("POST", AUTOPAY, &session, &json!({ "channel": "sign-pay" }))
+        .await;
+    assert_eq!(unagreed.error(), (StatusCode::CONFLICT, "agree".to_owned()));
     let above = mini
         .act(
             "POST",
             AUTOPAY,
             &session,
-            &json!({ "channel": "sign-pay", "cap": 60_000 }),
+            &json!({ "channel": "sign-pay", "cap": 60_000, "agree": true }),
         )
         .await;
     assert_eq!(above.error(), (StatusCode::CONFLICT, "cap".to_owned()));
 
     // A first try abandoned, then one up to ¥200 a bill.
     let abandoned = mini
-        .act("POST", AUTOPAY, &session, &json!({ "channel": "sign-pay" }))
+        .act(
+            "POST",
+            AUTOPAY,
+            &session,
+            &json!({ "channel": "sign-pay", "agree": true }),
+        )
         .await;
     assert_eq!(
         abandoned.status,
@@ -4475,7 +4490,7 @@ async fn the_mini_program_signs_checks_and_cancels_automatic_payment_of_bills() 
             "POST",
             AUTOPAY,
             &session,
-            &json!({ "channel": "sign-pay", "cap": 20_000 }),
+            &json!({ "channel": "sign-pay", "cap": 20_000, "agree": true }),
         )
         .await;
     assert_eq!(signing.status, StatusCode::CREATED, "{}", signing.json());
@@ -4508,7 +4523,12 @@ async fn the_mini_program_signs_checks_and_cancels_automatic_payment_of_bills() 
         .json();
     assert_eq!(active["autopay"]["state"], "active");
     let again = mini
-        .act("POST", AUTOPAY, &session, &json!({ "channel": "sign-pay" }))
+        .act(
+            "POST",
+            AUTOPAY,
+            &session,
+            &json!({ "channel": "sign-pay", "agree": true }),
+        )
         .await;
     assert_eq!(again.error(), (StatusCode::CONFLICT, "renewing".to_owned()));
     // Not a mandate of a plan, nor someone else's.

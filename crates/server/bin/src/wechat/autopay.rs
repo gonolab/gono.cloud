@@ -160,15 +160,18 @@ struct SignRequest {
     cap: Option<i64>,
     #[serde(default)]
     organization: bool,
+    /// The signer agreed to `consent`, as the web page's box asks.
+    #[serde(default)]
+    agree: bool,
 }
 
-/// `POST /gono/v1/wechat/billing/autopay` `{product, channel, cap, organization}`: starts
-/// automatic payment of the bills of `product` (the first product with meters by default)
-/// through `channel` (one of `channels`) up to `cap` per bill, once the signer agreed to
-/// `consent`. `201 {autopay, call}`: `call` is what the channel asks the mini
+/// `POST /gono/v1/wechat/billing/autopay` `{product, channel, cap, organization, agree}`:
+/// starts automatic payment of the bills of `product` (the first product with meters by
+/// default) through `channel` (one of `channels`) up to `cap` per bill, once the signer agreed
+/// to `consent` (`agree: true`). `201 {autopay, call}`: `call` is what the channel asks the mini
 /// program to do (for WeChat Pay `{"navigateToMiniProgram": {...}}` to sign); then [`check`].
-/// `409` with `not_postpaid`, `cap`, `renewing` (it is on already) or a checkout's refusals,
-/// `503 channel_unavailable`.
+/// `409` with `agree` (not agreed), `not_postpaid`, `cap`, `renewing` (it is on already) or a
+/// checkout's refusals, `503 channel_unavailable`.
 pub async fn sign(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -183,6 +186,9 @@ pub async fn sign(
         Ok(request) => request,
         Err(response) => return *response,
     };
+    if !request.agree {
+        return error(StatusCode::CONFLICT, "agree");
+    }
     let buyer_id = match buyer(&state, account.user_id, request.organization).await {
         Ok(buyer_id) => buyer_id,
         Err(response) => return *response,
