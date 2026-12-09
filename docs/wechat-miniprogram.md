@@ -857,12 +857,12 @@ buy it once instead), `trial_used`, `no_trial`, or a checkout's refusals; `403 r
 product's plugin), `503 channel_unavailable`.
 
 **`POST .../renewal/check`** `{"mandate"}`: asks the channel whether the user signed:
-`{"renewal"}` afterwards (`null` once it ended, unsigned within a day).
+`{"renewal"}` afterwards (`null` when it ended during the call, unsigned within a day).
 **`POST .../renewal/cancel`** `{"mandate"}`: cancels at once, at the channel too: `{"renewal":
 null}`; the time paid stays, a trial it started ends.
 **`POST .../renewal/accept`** `{"mandate"}`: accepts `new_price`: `{"renewal"}`, active at that
-price; `409 not_awaiting` when it does not wait. Another account's mandate, or one that is
-over, is `404 not_found`.
+price; `409 not_awaiting` when it does not wait. For all three, another account's mandate, or
+one that had ended before the call, is `404 not_found`.
 
 The server mails the account (with an address) before each renewal, when a charge fails, when
 the price goes up, and when auto-renewal ends; with the renewal templates it also sends the
@@ -1022,20 +1022,24 @@ as `renewal` has one, with `"kind": "bills"`, `product`, `plan` `"bills"` and `p
 per bill, or `null`. `404 not_found` for a product without meters, or while the server meters
 nothing.
 
-**`POST /gono/v1/wechat/billing/autopay`** `{"product", "channel", "cap", "organization"}`:
-starts it for the bills of `product` through `channel` up to `cap` (minor units; the postpaid
-cap when left out). Nothing is paid.
+**`POST /gono/v1/wechat/billing/autopay`**
+`{"product", "channel", "cap", "organization", "agree"}`: starts it for the bills of `product`
+through `channel` up to `cap` (minor units; the postpaid cap when left out, which an account
+postpaid without a cap must give) once the user agreed to `consent` (`"agree": true`, after
+showing it with an unticked box). Nothing is paid.
 `201 {"autopay", "call"}`: pass `call` (`{"navigateToMiniProgram": {...}}`) to
 `wx.navigateToMiniProgram`, WeChat's signing mini program, then call `billing/autopay/check`
-until it is `active`. A new try replaces one never signed. `409` with `not_postpaid`, `cap` (not
-above zero, or above the postpaid cap), `renewing` (on already) or a checkout's refusals;
-`503 channel_unavailable`.
+until it is `active`. A new try replaces one never signed. `409` with `agree` (not agreed),
+`not_postpaid`, `cap` (left out without a postpaid cap, not above zero, or above the postpaid
+cap), `renewing` (on already) or a checkout's refusals; `503 channel_unavailable`.
 
 **`POST .../autopay/check`** `{"mandate"}`: asks the channel whether the user signed:
-`{"autopay"}` afterwards (`null` once it ended, unsigned within a day).
+`{"autopay"}` afterwards (`null` when it ended during the call, unsigned within a day).
 **`POST .../autopay/cancel`** `{"mandate"}`: cancels at once, at the channel too: `{"autopay":
-null}`; paid bills stay paid, and a bill waiting for its charge is paid on its page. Another
-account's mandate, a mandate of a plan, or one that is over, is `404 not_found`.
+null}`; paid bills stay paid, a bill whose charge had not started is paid on its page, and one
+whose charge the channel took up waits for the channel's answer. For both, another account's
+mandate, a mandate of a plan, or one that had ended (or never was signed) before the call, is
+`404 not_found`.
 
 The server mails the account when a charge fails and when automatic payment ends; the mail of
 an issued bill says whether it is charged automatically.
@@ -1344,7 +1348,7 @@ are limited like `bind`.
 | `wrong_scene` | 403 | `bind`, `scan`, `confirm`, `deny`: the mini program was not opened by scanning ([Scenes and platforms](#scenes-and-platforms)). |
 | `desktop_client` | 403 | The mini program runs on a desktop or in the developer tools. |
 | `account_disabled` | 403 | The account is disabled. |
-| `not_found` | 404 | No such endpoint or method, the server does not offer the mini program, or no such device of the account. |
+| `not_found` | 404 | No such endpoint or method, the server does not offer the mini program, or no such device of the account; for `renewal/...` and `billing/autopay/...`, no live mandate of the account by that id (another account's, or one that ended). |
 | `not_permitted` | 403 | A web sign-in this WeChat may not confirm: of the admin UI for a non-admin account, of another account, or locked by another WeChat (`confirm`, `deny`); or an action whose fresh code is of another WeChat than the session's. |
 | `device_revoked` | 409 | The device is revoked: it cannot be signed out or revoked again. |
 | `last_sign_in` | 409 | `unbind`: WeChat is the account's last way in (no web login password, no email address, no other identity). |
@@ -1358,7 +1362,8 @@ are limited like `bind`.
 | `trial_used` | 409 | `products/<product>/trial` and `renewal`: the account had its free trial of the product. |
 | `no_trial` | 404, 409 | `products/<product>/trial` (404) and `renewal` (409): the plan is not a free trial on offer (for `renewal`, one that needs auto-renewal). |
 | `renewing`, `free_first` | 409 | `products/<product>/renewal`: the account renews the product automatically already; the first period costs nothing (a coupon), so it is bought once instead. `billing/autopay`: `renewing`, automatic payment of bills is on already. |
-| `not_postpaid`, `cap` | 409 | `billing/autopay`: the account is not postpaid; the cap is not above zero or above the postpaid cap. |
+| `not_postpaid`, `cap` | 409 | `billing/autopay`: the account is not postpaid; the cap is left out without a postpaid cap, not above zero, or above the postpaid cap. |
+| `agree` | 409 | `billing/autopay`: the user did not agree to `consent` (`agree` is not `true`). |
 | `not_awaiting` | 409 | `products/<product>/renewal/accept`: the auto-renewal waits for no consent to a price. |
 | `refused` | 403, 422 | `products/<product>/trial` and `products/<product>/orders` (403): the product's plugin refused it; a store receipt (422): its channel's plugin refused it (`reason`, `message`). |
 | `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*`, `not_for_organizations` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)); `not_for_organizations` for a purchase with `organization=true` of a product not sold to organizations, or of credits or codes. |
