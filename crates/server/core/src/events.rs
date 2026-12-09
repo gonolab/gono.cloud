@@ -49,8 +49,17 @@ pub enum Event {
         order: i64,
         /// Its number for people and channels.
         number: String,
-        /// The plan it bought.
+        /// What it bought: `plan`, `upgrade`, `seats`, `codes`, `credits` or `bill`
+        /// ([`crate::hooks::OrderKind`]); not `kind`, which names the event's kind. `plan` for
+        /// an event queued before events said it.
+        #[serde(default = "plan_kind")]
+        order_kind: String,
+        /// The plan it bought; of add-on seats, the plan that ran; of a bill, its number.
         plan: String,
+        /// Add-on seats or codes: how many; 1 otherwise, and for an event queued before events
+        /// said it.
+        #[serde(default = "one")]
+        quantity: i64,
         /// What was paid, in minor units.
         amount: i64,
         /// Its currency.
@@ -280,6 +289,16 @@ impl Event {
     }
 }
 
+/// The order kind of an `order.paid` queued before events named it.
+fn plan_kind() -> String {
+    "plan".to_owned()
+}
+
+/// The quantity of an `order.paid` queued before events named it.
+fn one() -> i64 {
+    1
+}
+
 /// An event in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Queued {
@@ -290,10 +309,12 @@ pub struct Queued {
     /// The account.
     pub user_id: i64,
     /// What happened; `None` for an event this server cannot read (its kind is in
-    /// [`Queued::kind`]).
+    /// [`Queued::kind`], its facts in [`Queued::payload`]).
     pub event: Option<Event>,
     /// The kind's name.
     pub kind: String,
+    /// The facts as stored: a JSON object, the event's fields without its kind.
+    pub payload: String,
     /// When it happened.
     pub at: i64,
     /// Whether it is dead (tried for [`DEAD_AFTER_SECS`] in vain).
@@ -330,6 +351,7 @@ fn queued(row: Row) -> Queued {
         user_id,
         event: Event::parse(&kind, &payload),
         kind: kind.0,
+        payload,
         at,
         dead: state.0 == "dead",
         attempts,
@@ -676,15 +698,22 @@ mod tests {
         let event = Event::OrderPaid {
             order: 7,
             number: "7".into(),
+            order_kind: "plan".into(),
             plan: "month".into(),
+            quantity: 1,
             amount: 2880,
             currency: "CNY".into(),
             channel: "example-pay".into(),
         };
         assert_eq!(event.kind(), "order.paid");
         let payload = event.payload();
-        assert!(!payload.contains("kind"), "{payload}");
-        assert_eq!(Event::parse("order.paid", &payload), Some(event));
+        let facts: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert!(facts.get("kind").is_none(), "{payload}");
+        assert_eq!(facts["order_kind"], "plan");
+        assert_eq!(Event::parse("order.paid", &payload), Some(event.clone()));
+        // Queued before events named the order's kind and quantity.
+        let older = r#"{"order":7,"number":"7","plan":"month","amount":2880,"currency":"CNY","channel":"example-pay"}"#;
+        assert_eq!(Event::parse("order.paid", older), Some(event));
         assert_eq!(
             Event::parse("account.deleted", "{}"),
             Some(Event::AccountDeleted)

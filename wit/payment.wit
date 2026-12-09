@@ -51,8 +51,10 @@ interface payment-types {
         client: client,
         /// The address the buyer connects from (WeChat Pay H5 asks for it).
         ip: string,
-        /// The buyer's WeChat openid, in WeChat's browser and the mini program (JSAPI).
-        openid: option<string>,
+        /// The buyer's id on the platform its client belongs to, where the server knows one: in
+        /// the WeChat mini program, its openid for the mini program's AppID (WeChat Pay's
+        /// JSAPI and 委托代扣 ask for it). None elsewhere.
+        platform-id: option<string>,
         /// The language of the request: `en` or `zh`.
         language: string,
     }
@@ -122,6 +124,9 @@ interface payment-types {
 
     /// A purchase in a store, verified by the plugin: what a receipt or a store's
     /// notification proves.
+    ///
+    /// The engine grants the plan that `[payments.<id>.skus]` maps `sku` to, for the plan's
+    /// length, as for any paid order: `expires` is kept for the books, not followed.
     record store-purchase {
         /// The store's product id, mapped to a product and plan by `[payments.<id>.skus]`.
         sku: string,
@@ -135,6 +140,13 @@ interface payment-types {
         expires: option<timestamp>,
         /// The purchase was refunded or revoked by the store.
         revoked: bool,
+        /// The account the purchase names, where the store carries an id that the app set
+        /// when the buyer paid and the plugin reads an account of this server from it (such as
+        /// Apple's `appAccountToken` or Google Play's obfuscated account id). The engine
+        /// uses it only for a purchase of a notification whose subscription no receipt named
+        /// an account for yet; a receipt's account and an account known for the subscription
+        /// come first.
+        account: option<account-id>,
     }
 
     enum mandate-report-kind {
@@ -181,6 +193,15 @@ interface payment-types {
         bills,
     }
 
+    /// How often a mandate charges: the length of its plan's period. A mandate of bills
+    /// charges each monthly bill: one month.
+    variant period {
+        /// Calendar months.
+        months(u32),
+        /// Days.
+        days(u32),
+    }
+
     /// An auto-renewal (委托代扣): the channel charges `price` each period on the engine's
     /// request, until either side cancels it; or, of kind `bills`, each bill up to `price`.
     record mandate {
@@ -198,6 +219,10 @@ interface payment-types {
         channel-ref: option<string>,
         /// What it pays.
         kind: mandate-kind,
+        /// How often it charges, which channels that sign a schedule ask for (such as Alipay's
+        /// 周期扣款). The engine asks for each charge itself, a few days before the time paid
+        /// ends.
+        period: period,
     }
 
     /// What a channel does beyond one-time payments.

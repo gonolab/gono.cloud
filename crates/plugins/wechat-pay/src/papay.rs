@@ -379,7 +379,7 @@ fn pay_and_sign(
     let Some(appid) = appid else {
         return Err(Error::Unsupported);
     };
-    if trade_type == "JSAPI" && payer.openid.is_none() {
+    if trade_type == "JSAPI" && payer.platform_id.is_none() {
         return Err(Error::Unsupported);
     }
     let mut pairs = vec![
@@ -395,7 +395,7 @@ fn pay_and_sign(
         ("notify_url", notify_url()),
         ("contract_notify_url", notify_url()),
         ("trade_type", trade_type.to_owned()),
-        ("openid", payer.openid.clone().unwrap_or_default()),
+        ("openid", payer.platform_id.clone().unwrap_or_default()),
     ];
     if trade_type == "NATIVE" {
         pairs.push(("product_id", order.number.clone()));

@@ -149,7 +149,7 @@ impl Payment for Signer {
         })
     }
 
-    async fn methods(&self, client: Client, _language: &str) -> Result<Vec<Method>, CallError> {
+    async fn methods(&self, client: &Client, _language: &str) -> Result<Vec<Method>, CallError> {
         let method = |id: &str, kind| Method {
             id: id.to_owned(),
             kind,
@@ -234,7 +234,7 @@ impl Payment for Signer {
         _return_url: &str,
         payer: &Payer,
     ) -> Result<Result<Action, ChannelError>, CallError> {
-        Ok(Ok(match (payer.client, first) {
+        Ok(Ok(match (&payer.client, first) {
             (Client::MiniProgram, Some(order)) => Action::ClientCall(
                 json!({ "requestPayment": { "package": order.number, "contract": mandate.number } })
                     .to_string(),

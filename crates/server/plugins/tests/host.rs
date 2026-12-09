@@ -18,14 +18,14 @@ use gono_server_plugins::payment_types::{
     RefundRequest, ReportKind,
 };
 use gono_server_plugins::product_types::{
-    Block, Bonus, CodeInfo, Device, DevicePrincipal, Grant, GrantSource, Principal, Purchase,
-    Request, Response, Surface, TopUp,
+    Block, Bonus, CodeInfo, Device, DevicePrincipal, Grant, GrantSource, Licence, Principal,
+    Purchase, Request, Response, Surface, TopUp,
 };
 use gono_server_plugins::services::{
     Account, Accounts, Commerce, CommerceError, Entitlement, FixedClock, MemoryStore, NoNetwork,
     Organization, QuotaSource, Services, Storage, Transport, Unavailable, WeChat, WeChatError,
 };
-use gono_server_plugins::types::{Client, Method, Money};
+use gono_server_plugins::types::{Client, Method, Money, OrderKind};
 use gono_server_plugins::{
     CallError, Hooks, Host, LoadError, Payment, Plugin, Product, Spec, World, sha256_hex,
 };
@@ -99,7 +99,7 @@ fn payer() -> Payer {
     Payer {
         client: Client::Browser,
         ip: "203.0.113.7".into(),
-        openid: None,
+        platform_id: None,
         language: "en".into(),
     }
 }
@@ -145,7 +145,7 @@ async fn the_builtin_test_plugin_loads_as_a_payment_plugin() {
     assert_eq!(plugin.id(), "test-pay");
     let support = plugin.supports().await.unwrap();
     assert!(support.receipts && !support.mandates);
-    let methods = plugin.methods(Client::MiniProgram, "zh").await.unwrap();
+    let methods = plugin.methods(&Client::MiniProgram, "zh").await.unwrap();
     assert_eq!(methods[0].kind, MethodKind::ClientCall);
     assert_eq!(methods[0].label, "测试");
 
@@ -505,6 +505,8 @@ async fn query_refund_close_receipt_and_mandates() {
         (purchases[0].sku.as_str(), purchases[0].channel_ref.as_str()),
         ("pro.month", "42-G1")
     );
+    // The account the purchase names, which the engine uses for notifications.
+    assert_eq!(purchases[0].account, Some(42));
 
     // The SDK's default for mandates.
     let mandate = gono_server_plugins::payment_types::Mandate {
@@ -517,6 +519,7 @@ async fn query_refund_close_receipt_and_mandates() {
         price: order("A1").price,
         channel_ref: None,
         kind: gono_server_plugins::payment_types::MandateKind::Renewal,
+        period: gono_server_plugins::payment_types::Period::Months(1),
     };
     assert_eq!(
         plugin.mandate_cancel(&mandate).await.unwrap(),
@@ -734,6 +737,8 @@ fn grant(source: GrantSource) -> Grant {
         source,
         reference: "ref".into(),
         note: None,
+        kind: Some(OrderKind::Plan),
+        quantity: 1,
     }
 }
 
@@ -758,6 +763,8 @@ async fn the_example_product_answers_every_hook() {
 
     let purchase = |account| Purchase {
         account,
+        kind: OrderKind::Plan,
+        quantity: 1,
         plan: "lifetime".into(),
         tier: "pro".into(),
         channel: "wechat-pay".into(),
@@ -785,17 +792,40 @@ async fn the_example_product_answers_every_hook() {
         None
     );
 
-    let device = Device {
-        id: 3,
-        name: "Mac".into(),
-        platform: "macos".into(),
+    // The features of the tier the token licenses; none for a tier without any.
+    let licence = |account, tier: &str| Licence {
+        account,
+        device: Device {
+            id: 3,
+            name: "Mac".into(),
+            platform: "macos".into(),
+        },
+        entitlement: Entitlement {
+            plan: format!("{tier}-month"),
+            tier: tier.into(),
+            paid_until: NOW + 86400,
+            tier_until: None,
+            next_tier: None,
+            trial: false,
+            seats: 1,
+            perpetual: false,
+            updates_until: None,
+            licence_tier: None,
+        },
+        organization: None,
     };
-    let claims = plugin.licence_claims(7, &device).await.unwrap();
+    let claims = plugin.licence_claims(&licence(7, "pro")).await.unwrap();
     assert_eq!(
         (claims[0].name.as_str(), claims[0].value.as_str()),
         ("features", "[\"sync\",\"files\"]")
     );
-    assert!(plugin.licence_claims(8, &device).await.unwrap().is_empty());
+    assert!(
+        plugin
+            .licence_claims(&licence(8, "basic"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let code = CodeInfo {
         batch: 1,
@@ -848,7 +878,9 @@ async fn the_example_product_answers_every_hook() {
         kind: EventKind::OrderPaid(OrderPaid {
             order: 5,
             number: "A5".into(),
+            kind: OrderKind::Plan,
             plan: "pro-month".into(),
+            quantity: 1,
             price: Money {
                 amount: 2880,
                 currency: "CNY".into(),
@@ -1003,6 +1035,8 @@ async fn a_plugin_that_lists_its_hooks_is_called_for_those_only() {
     // The hooks listed run...
     let purchase = Purchase {
         account: 7,
+        kind: OrderKind::Plan,
+        quantity: 1,
         plan: "month".into(),
         tier: "default".into(),
         channel: "alipay".into(),
@@ -1062,6 +1096,8 @@ async fn stubs_answer_until_the_engine_serves_its_imports() {
     };
     let purchase = Purchase {
         account: 7,
+        kind: OrderKind::Plan,
+        quantity: 1,
         plan: "lifetime".into(),
         tier: "pro".into(),
         channel: "alipay".into(),

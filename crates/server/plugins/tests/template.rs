@@ -12,14 +12,14 @@ use gono_server_plugins::events::{
     EntitlementGranted, Event, EventKind, MemberEvent, MemberReason, SeatEvent, SeatReason,
 };
 use gono_server_plugins::product_types::{
-    Block, ButtonAction, Device, DevicePrincipal, Grant, GrantSource, Principal, Purchase, Request,
-    Response, Surface,
+    Block, ButtonAction, Device, DevicePrincipal, Grant, GrantSource, Licence, Principal, Purchase,
+    Request, Response, Surface,
 };
 use gono_server_plugins::services::{
     Account, Accounts, Commerce, CommerceError, Entitlement, FixedClock, HttpError, HttpRequest,
     HttpResponse, MemoryStore, Order, OrderStatus, Services, Transport,
 };
-use gono_server_plugins::types::{Client, Method, Money};
+use gono_server_plugins::types::{Client, Method, Money, OrderKind};
 use gono_server_plugins::{Hooks, Host, Plugin, Product, Spec, World, sha256_hex};
 use serde_json::{Value, json};
 
@@ -75,7 +75,9 @@ impl Commerce for FakeCommerce {
         let order = |number: &str, status| Order {
             id: 1,
             number: number.into(),
+            kind: OrderKind::Plan,
             plan: "basic-year".into(),
+            quantity: 1,
             channel: "wechat-pay".into(),
             channel_ref: None,
             price: Money {
@@ -83,8 +85,13 @@ impl Commerce for FakeCommerce {
                 currency: "CNY".into(),
             },
             status,
+            refunded: Money {
+                amount: 0,
+                currency: "CNY".into(),
+            },
             created: NOW - 200 * DAY,
             updated: NOW - 200 * DAY,
+            paid_at: (status == OrderStatus::Paid).then_some(NOW - 200 * DAY),
         };
         Ok(match account {
             1 => vec![
@@ -203,7 +210,9 @@ fn settings() -> Value {
 fn purchase(account: i64, plan: &str) -> Purchase {
     Purchase {
         account,
+        kind: OrderKind::Plan,
         plan: plan.into(),
+        quantity: 1,
         tier: plan.split('-').next().unwrap_or(plan).into(),
         channel: "wechat-pay".into(),
         price: Money {
@@ -216,7 +225,9 @@ fn purchase(account: i64, plan: &str) -> Purchase {
 }
 
 fn grant(account: i64, source: GrantSource, reference: &str) -> Grant {
+    let kind = (source == GrantSource::Order).then_some(OrderKind::Plan);
     Grant {
+        kind,
         account,
         plan: "basic-year".into(),
         tier: "basic".into(),
@@ -226,14 +237,32 @@ fn grant(account: i64, source: GrantSource, reference: &str) -> Grant {
         source,
         reference: reference.into(),
         note: None,
+        quantity: 1,
     }
 }
 
-fn device() -> Device {
-    Device {
-        id: 4,
-        name: "Mac".into(),
-        platform: "macos".into(),
+/// A token of `account`'s device licensing an entitlement of `tier`.
+fn licence(account: i64, tier: &str) -> Licence {
+    Licence {
+        account,
+        device: Device {
+            id: 4,
+            name: "Mac".into(),
+            platform: "macos".into(),
+        },
+        entitlement: Entitlement {
+            plan: format!("{tier}-year"),
+            tier: tier.into(),
+            paid_until: NOW + 500 * DAY,
+            tier_until: None,
+            next_tier: None,
+            trial: false,
+            seats: 3,
+            perpetual: false,
+            updates_until: None,
+            licence_tier: None,
+        },
+        organization: None,
     }
 }
 
@@ -294,7 +323,7 @@ async fn without_settings_the_template_changes_nothing() {
     assert_eq!(plugin.adjust_grant(&order).await.unwrap(), order);
     assert!(
         plugin
-            .licence_claims(1, &device())
+            .licence_claims(&licence(1, "basic"))
             .await
             .unwrap()
             .is_empty()
@@ -358,17 +387,18 @@ async fn the_first_paid_order_gets_more_days() {
 #[tokio::test]
 async fn tokens_carry_the_fields_of_the_tier() {
     let plugin = template(settings(), webhook(200)).await;
-    let claims = plugin.licence_claims(1, &device()).await.unwrap();
+    let claims = plugin.licence_claims(&licence(1, "basic")).await.unwrap();
     let claims: Vec<(&str, &str)> = claims
         .iter()
         .map(|claim| (claim.name.as_str(), claim.value.as_str()))
         .collect();
     assert_eq!(claims, [("edition", "\"basic\""), ("max_projects", "5")]);
-    let pro = plugin.licence_claims(2, &device()).await.unwrap();
+    let pro = plugin.licence_claims(&licence(2, "pro")).await.unwrap();
     assert_eq!(pro.len(), 1);
+    // A tier the settings give no fields.
     assert!(
         plugin
-            .licence_claims(3, &device())
+            .licence_claims(&licence(3, "max"))
             .await
             .unwrap()
             .is_empty()
@@ -591,7 +621,7 @@ async fn the_sample_configuration_is_valid_and_its_settings_read() {
     assert!(product.plan("trial").unwrap().trial);
 
     let plugin = template(product.settings.json(), webhook(200)).await;
-    let claims = plugin.licence_claims(2, &device()).await.unwrap();
+    let claims = plugin.licence_claims(&licence(2, "pro")).await.unwrap();
     assert_eq!(
         claims
             .iter()

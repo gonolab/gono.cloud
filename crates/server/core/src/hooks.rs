@@ -24,8 +24,9 @@ use async_trait::async_trait;
 
 use crate::{
     db::Pool,
-    entitlements::{self, Source},
+    entitlements::{self, Entitlement, Source},
     error::{Error, Result},
+    orders::{Kind, Order},
     products::{Length, MAX_PLAN_DAYS, MAX_PLAN_MONTHS, Plan, Product, Products},
 };
 
@@ -64,6 +65,77 @@ impl Client {
     }
 }
 
+/// What an order buys, as plugins see it (`order-kind` of `wit/types.wit`): the engine's
+/// [`Kind`], with top-ups of credits and bills told apart from plans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderKind {
+    /// A plan for the buyer.
+    Plan,
+    /// A plan of a higher tier, paid in part with the time of lower tiers.
+    Upgrade,
+    /// Add-on seats.
+    Seats,
+    /// Activation codes to give away.
+    Codes,
+    /// Prepaid credits of a credits plan.
+    Credits,
+    /// A bill of postpaid usage.
+    Bill,
+}
+
+impl OrderKind {
+    /// Every kind.
+    pub const ALL: [Self; 6] = [
+        Self::Plan,
+        Self::Upgrade,
+        Self::Seats,
+        Self::Codes,
+        Self::Credits,
+        Self::Bill,
+    ];
+
+    /// Its name in the WIT and in events (`order.paid`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Upgrade => "upgrade",
+            Self::Seats => "seats",
+            Self::Codes => "codes",
+            Self::Credits => "credits",
+            Self::Bill => "bill",
+        }
+    }
+
+    /// The kind of its name.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    /// The kind of an order of the engine's `kind` for `plan`: a plan that is a credits plan
+    /// buys credits.
+    pub fn of_kind(kind: Kind, plan: Option<&Plan>) -> Self {
+        match kind {
+            Kind::Plan if plan.is_some_and(|plan| plan.credits) => Self::Credits,
+            Kind::Plan => Self::Plan,
+            Kind::Upgrade => Self::Upgrade,
+            Kind::Seats => Self::Seats,
+            Kind::Codes => Self::Codes,
+        }
+    }
+
+    /// The kind of `order`: a bill's when it pays one ([`crate::bills::pays_bill`]), credits
+    /// when its plan is a credits plan of `products`.
+    pub fn of(order: &Order, products: &Products) -> Self {
+        if crate::bills::pays_bill(order) {
+            return Self::Bill;
+        }
+        let plan = products
+            .plan(&order.product, &order.plan)
+            .map(|(_, plan)| plan);
+        Self::of_kind(order.kind, plan)
+    }
+}
+
 /// Why a plugin refuses what a user asked for: a code for programs (`minor-limit`), a message
 /// for people, shown as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,10 +170,14 @@ pub async fn holder_of(pool: &Pool, user_id: i64) -> Result<Option<Organization>
 pub struct Purchase {
     /// The account.
     pub user_id: i64,
-    /// The plan.
+    /// What the order buys; a free trial is a plan.
+    pub kind: OrderKind,
+    /// The plan; of add-on seats, the plan that runs.
     pub plan: String,
     /// The plan's tier.
     pub tier: String,
+    /// Add-on seats or codes: how many; 1 otherwise.
+    pub quantity: i64,
     /// The payment channel the buyer chose (`[payments.<id>]`); empty for a free trial.
     pub channel: String,
     /// What the order will cost, in minor units of `currency`; 0 for a free trial.
@@ -157,7 +233,12 @@ pub struct Draft {
     pub seats: i64,
     /// Where the grant comes from.
     pub source: Source,
-    /// The order, the code's batch, the admin's name, the plugin's reference.
+    /// Of a paid order's grant: what the order buys (a plan or an upgrade).
+    pub kind: Option<OrderKind>,
+    /// How many of the plan the order buys: 1, as for every other source.
+    pub quantity: i64,
+    /// The order's id, the code's batch name, the plugin's reference, the mandate number of a
+    /// trial that signing auto-renewal started; empty otherwise.
     pub reference: String,
     /// A note kept with the grant in the audit log.
     pub note: Option<String>,
@@ -183,6 +264,20 @@ pub struct Device {
     pub name: String,
     /// Its platform (`windows`, `macos`, ...).
     pub platform: String,
+}
+
+/// What a licence token is about to be signed for (`licence` of `wit/product.wit`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Licence {
+    /// The account the device belongs to.
+    pub user_id: i64,
+    /// The device.
+    pub device: Device,
+    /// The entitlement the token licenses, as the account uses it now: its own, or its
+    /// organization's through a seat ([`entitlements::Effective`]).
+    pub entitlement: Entitlement,
+    /// The organization whose entitlement it uses through a seat; `None` for its own.
+    pub organization: Option<Organization>,
 }
 
 /// A field a plugin adds to licence tokens: its name and its value (JSON text).
@@ -253,12 +348,12 @@ pub trait Hooks: Send + Sync {
         user_id: i64,
     ) -> std::result::Result<std::result::Result<Option<Draft>, Refusal>, String>;
 
-    /// `licence-claims`: what tokens of `device` carry besides the engine's fields.
+    /// `licence-claims`: what the token `licence` describes carries besides the engine's
+    /// fields.
     async fn licence_claims(
         &self,
         product: &str,
-        user_id: i64,
-        device: &Device,
+        licence: &Licence,
     ) -> std::result::Result<Vec<Claim>, String>;
 
     /// `top-up-bonus`: credits to add to a top-up for free. None by default.
@@ -315,8 +410,7 @@ impl Hooks for NoHooks {
     async fn licence_claims(
         &self,
         _: &str,
-        _: i64,
-        _: &Device,
+        _: &Licence,
     ) -> std::result::Result<Vec<Claim>, String> {
         Ok(Vec::new())
     }
@@ -379,7 +473,8 @@ pub fn plan_length(plan: &Plan) -> (u32, u32) {
 
 /// The grant of `plan` of `product` to `user_id` that the engine would make, before plugins: the
 /// plan's length, and the seats the entitlement would have (its own while its tier stays, the
-/// tier's otherwise).
+/// tier's otherwise). A grant of an order (`source` order, whose `reference` is the order's id)
+/// carries the order's kind and quantity.
 #[allow(clippy::too_many_arguments)]
 pub async fn draft(
     pool: &Pool,
@@ -397,6 +492,10 @@ pub async fn draft(
         _ => product.seats_of(&plan.tier),
     };
     let (months, days) = plan_length(plan);
+    let order = match (source, reference.parse::<i64>()) {
+        (Source::Order, Ok(id)) => crate::orders::get(pool, id).await?,
+        _ => None,
+    };
     Ok(Draft {
         user_id,
         plan: plan.id.clone(),
@@ -405,6 +504,10 @@ pub async fn draft(
         days,
         seats,
         source,
+        kind: order
+            .as_ref()
+            .map(|order| OrderKind::of_kind(order.kind, Some(plan))),
+        quantity: order.as_ref().map_or(1, |order| order.quantity),
         reference: reference.to_owned(),
         note: None,
     })
@@ -528,6 +631,8 @@ mod tests {
             days: 0,
             seats: 5,
             source: Source::Order,
+            kind: Some(OrderKind::Plan),
+            quantity: 1,
             reference: "7".into(),
             note: None,
         }
@@ -554,6 +659,8 @@ mod tests {
             days: 7,
             seats: 8,
             source: Source::Admin,
+            kind: None,
+            quantity: 1,
             reference: "other".into(),
             note: Some(format!("bonus\u{7}{}", "x".repeat(300))),
         };

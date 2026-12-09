@@ -532,21 +532,6 @@ impl accounts::Host for State {
     }
 }
 
-fn entitlement(entitlement: services::Entitlement) -> commerce::Entitlement {
-    commerce::Entitlement {
-        plan: entitlement.plan,
-        tier: entitlement.tier,
-        paid_until: entitlement.paid_until,
-        tier_until: entitlement.tier_until,
-        next_tier: entitlement.next_tier,
-        trial: entitlement.trial,
-        seats: entitlement.seats,
-        perpetual: entitlement.perpetual,
-        updates_until: entitlement.updates_until,
-        licence_tier: entitlement.licence_tier,
-    }
-}
-
 fn commerce_error(error: CommerceError) -> commerce::Error {
     match error {
         CommerceError::NotAllowed => commerce::Error::NotAllowed,
@@ -564,7 +549,7 @@ impl commerce::Host for State {
     ) -> wasmtime::Result<Option<commerce::Entitlement>> {
         let commerce = self.services.commerce.clone();
         match commerce.entitlement(&self.plugin.id, account).await {
-            Ok(found) => Ok(found.map(entitlement)),
+            Ok(found) => Ok(found),
             Err(error) => Err(self.host_failed("commerce.get-entitlement", error)),
         }
     }
@@ -577,7 +562,9 @@ impl commerce::Host for State {
                 .map(|order| commerce::Order {
                     id: order.id,
                     number: order.number,
+                    kind: order.kind,
                     plan: order.plan,
+                    quantity: order.quantity,
                     channel: order.channel,
                     channel_ref: order.channel_ref,
                     price: order.price,
@@ -587,8 +574,10 @@ impl commerce::Host for State {
                         services::OrderStatus::Refunded => commerce::OrderStatus::Refunded,
                         services::OrderStatus::Closed => commerce::OrderStatus::Closed,
                     },
+                    refunded: order.refunded,
                     created: order.created,
                     updated: order.updated,
+                    paid_at: order.paid_at,
                 })
                 .collect()),
             Err(error) => Err(self.host_failed("commerce.orders", error)),
@@ -609,7 +598,7 @@ impl commerce::Host for State {
             .grant(&self.plugin.id, account, &plan, &reference)
             .await
         {
-            Ok(result) => Ok(result.map(entitlement).map_err(commerce_error)),
+            Ok(result) => Ok(result.map_err(commerce_error)),
             Err(error) => Err(self.host_failed("commerce.grant", error)),
         }
     }
@@ -624,7 +613,7 @@ impl commerce::Host for State {
         }
         let commerce = self.services.commerce.clone();
         match commerce.set_seats(&self.plugin.id, account, seats).await {
-            Ok(result) => Ok(result.map(entitlement).map_err(commerce_error)),
+            Ok(result) => Ok(result.map_err(commerce_error)),
             Err(error) => Err(self.host_failed("commerce.set-seats", error)),
         }
     }

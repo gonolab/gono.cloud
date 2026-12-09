@@ -2,7 +2,7 @@
 //! `GONO_TEST_MYSQL_URL`): mandates signed once per product, renewal orders noticed, charged,
 //! failed and renewed, higher prices waiting for consent, cancelling (by the account, the
 //! channel, the deletion of the account), trials that a mandate starts, and store receipts
-//! taken once.
+//! taken once, for the account that sent them or the one the store names.
 
 use std::collections::BTreeMap;
 
@@ -923,6 +923,7 @@ fn purchase<'a>(channel_ref: &'a str, original_ref: Option<&'a str>) -> Purchase
         at: NOW - 60,
         expires: Some(NOW + 30 * DAY),
         revoked: false,
+        account: None,
     }
 }
 
@@ -1057,6 +1058,50 @@ async fn store_receipts_are_taken_once_and_renewals_follow_them() {
     );
     assert_eq!(receipts::of_user(&pool, alice).await.unwrap().len(), 2);
     assert!(receipts::of_user(&pool, bob).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_notification_goes_to_the_account_the_store_names_until_a_receipt_does() {
+    let (_dir, pool) = fixture().await;
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+
+    // An id that is no account: it waits as before.
+    let nobody = Purchase {
+        account: Some(alice + bob + 100),
+        ..purchase("T1", None)
+    };
+    assert_eq!(
+        apply(&pool, None, &nobody, NOW).await,
+        Applied::UnknownAccount
+    );
+    // The account the store's data names, when no receipt named one.
+    let named = Purchase {
+        account: Some(bob),
+        ..purchase("T1", None)
+    };
+    let Applied::Granted(receipt, _) = apply(&pool, None, &named, NOW).await else {
+        panic!("not granted");
+    };
+    assert_eq!(receipt.user_id, bob);
+    // The subscription's account comes first: a renewal naming another is still bob's.
+    let renewal = Purchase {
+        account: Some(alice),
+        ..purchase("T2", Some("T1"))
+    };
+    let Applied::Granted(renewal, _) = apply(&pool, None, &renewal, NOW).await else {
+        panic!("not granted");
+    };
+    assert_eq!(renewal.user_id, bob);
+    // And a receipt's account before anything the store names.
+    let sent = Purchase {
+        account: Some(bob),
+        ..purchase("T3", None)
+    };
+    let Applied::Granted(sent, _) = apply(&pool, Some(alice), &sent, NOW).await else {
+        panic!("not granted");
+    };
+    assert_eq!(sent.user_id, alice);
 }
 
 #[tokio::test]

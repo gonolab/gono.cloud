@@ -30,11 +30,11 @@ use std::collections::BTreeMap;
 use gono_plugin_sdk::encoding::hex_encode;
 use gono_plugin_sdk::product::commerce::OrderStatus;
 use gono_plugin_sdk::product::{
-    Block, Button, ButtonAction, ButtonStyle, Claim, Device, Event, EventKind, Grant, GrantSource,
+    Block, Button, ButtonAction, ButtonStyle, Claim, Event, EventKind, Grant, GrantSource, Licence,
     MemberEvent, MemberReason, NoticeKind, Principal, Product, Purchase, Request, Response,
     SeatEvent, SeatReason, Surface, Table, accounts, commerce, json, markdown, notice, page,
 };
-use gono_plugin_sdk::types::{AccountId, Method, Refusal};
+use gono_plugin_sdk::types::{AccountId, Method, OrderKind, Refusal};
 use gono_plugin_sdk::{context, crypto, http, money, now, settings};
 use serde::Deserialize;
 
@@ -124,7 +124,9 @@ pub fn event_json(event: &Event) -> serde_json::Value {
             serde_json::json!({
                 "order": paid.order,
                 "number": paid.number,
+                "order_kind": order_kind(&paid.kind),
                 "plan": paid.plan,
+                "quantity": paid.quantity,
                 "amount": paid.price.amount,
                 "currency": paid.price.currency,
                 "channel": paid.channel,
@@ -208,10 +210,28 @@ pub fn event_json(event: &Event) -> serde_json::Value {
         EventKind::MemberLeft(member) => ("member.left", member_json(member)),
         EventKind::SeatAssigned(seat) => ("seat.assigned", seat_json(seat)),
         EventKind::SeatRemoved(seat) => ("seat.removed", seat_json(seat)),
+        // An event of a later server: posted by its name, its facts as the server gave them.
+        EventKind::Other(other) => (
+            other.name.as_str(),
+            serde_json::from_str(&other.json).unwrap_or_default(),
+        ),
     };
     body["kind"] = kind.into();
     body["facts"] = facts;
     body
+}
+
+/// What an order paid for, as the server names it.
+fn order_kind(kind: &OrderKind) -> &str {
+    match kind {
+        OrderKind::Plan => "plan",
+        OrderKind::Upgrade => "upgrade",
+        OrderKind::Seats => "seats",
+        OrderKind::Codes => "codes",
+        OrderKind::Credits => "credits",
+        OrderKind::Bill => "bill",
+        OrderKind::Other(name) => name,
+    }
 }
 
 /// The facts of `member.joined` and `member.left`, with the reasons as the server names them.
@@ -301,14 +321,9 @@ impl Product for SubscriptionLicence {
         grant
     }
 
-    fn licence_claims(account: AccountId, _device: Device) -> Vec<Claim> {
+    fn licence_claims(licence: Licence) -> Vec<Claim> {
         let settings = load();
-        if settings.claims.is_empty() {
-            return Vec::new();
-        }
-        commerce::get_entitlement(account)
-            .map(|entitlement| claims_of(&settings, &entitlement.tier))
-            .unwrap_or_default()
+        claims_of(&settings, &licence.entitlement.tier)
     }
 
     fn on_event(event: Event) -> Result<(), String> {

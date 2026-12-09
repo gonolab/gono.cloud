@@ -166,7 +166,8 @@ impl Channel for WeChatPay {
                 format!("/v3/pay/transactions/{method}")
             }
             "jsapi" => {
-                let (Some(appid), Some(openid)) = (&settings.mini_program_appid, &payer.openid)
+                let (Some(appid), Some(openid)) =
+                    (&settings.mini_program_appid, &payer.platform_id)
                 else {
                     return Err(Error::Unsupported);
                 };

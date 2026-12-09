@@ -113,15 +113,20 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         )));
         Arc::new(products)
     };
-    // The `wechat` import of payment plugins, served once the mini program is set up.
+    // The `wechat` import of payment plugins, served once the mini program is set up, and
+    // whom the refunds of a product plugin's `revoke` are told, once the state is built.
     let plugin_wechat = Arc::new(crate::wechat::pay::PluginWeChat::default());
+    let plugin_refunds = Arc::new(gono_server_plugins::engine::Refunds::default());
     let plugins_task = crate::plugins::start(
         &config,
         config_path.clone(),
         &pool,
         &plugins,
         &products,
-        Arc::clone(&plugin_wechat),
+        crate::plugins::Served {
+            wechat: Arc::clone(&plugin_wechat),
+            refunds: Arc::clone(&plugin_refunds),
+        },
     )
     .await?;
     // The services that entitlements grant, as the products grant them now: a tier that gained
@@ -565,6 +570,9 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
         licences,
     };
     let connect_task = connect.clone().map(|connect| tokio::spawn(connect.run()));
+    // A refund that a product plugin's `revoke` records tells the account what it moved back,
+    // as an admin's refund does.
+    plugin_refunds.install(Arc::new(crate::payments::Engine::of(&state)));
     // Pending orders and refunds at the payment channels (`crate::payments`).
     let payments_task = crate::payments::Watcher {
         engine: crate::payments::Engine::of(&state),

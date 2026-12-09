@@ -101,8 +101,9 @@ fn order(amount: i64) -> Value {
     })
 }
 
-fn payer(client: &str, openid: Option<&str>) -> Value {
-    json!({"client": client, "ip": "203.0.113.7", "openid": openid, "language": "zh"})
+/// The buyer, with its id on the client's platform (the mini program's openid).
+fn payer(client: &str, platform_id: Option<&str>) -> Value {
+    json!({"client": client, "ip": "203.0.113.7", "platform-id": platform_id, "language": "zh"})
 }
 
 /// Compares `made` with the committed fixture at `path` (or writes it), then runs it.

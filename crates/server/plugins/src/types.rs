@@ -91,14 +91,13 @@ pub struct Refusal {
 }
 
 /// Where a buyer or visitor is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum Client {
     #[cfg_attr(feature = "runtime", component(name = "browser"))]
     Browser,
@@ -110,6 +109,86 @@ pub enum Client {
     MiniProgram,
     #[cfg_attr(feature = "runtime", component(name = "app"))]
     App,
+    /// A client of a later server, by name.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(String),
+}
+
+/// What an order buys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum OrderKind {
+    #[cfg_attr(feature = "runtime", component(name = "plan"))]
+    Plan,
+    #[cfg_attr(feature = "runtime", component(name = "upgrade"))]
+    Upgrade,
+    #[cfg_attr(feature = "runtime", component(name = "seats"))]
+    Seats,
+    #[cfg_attr(feature = "runtime", component(name = "codes"))]
+    Codes,
+    #[cfg_attr(feature = "runtime", component(name = "credits"))]
+    Credits,
+    #[cfg_attr(feature = "runtime", component(name = "bill"))]
+    Bill,
+    /// A kind of a later server, by name.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(String),
+}
+
+impl OrderKind {
+    /// The kind of its name in the engine's events (`plan`, `credits`, ...): another name is
+    /// [`OrderKind::Other`].
+    pub fn named(name: &str) -> OrderKind {
+        match name {
+            "plan" => OrderKind::Plan,
+            "upgrade" => OrderKind::Upgrade,
+            "seats" => OrderKind::Seats,
+            "codes" => OrderKind::Codes,
+            "credits" => OrderKind::Credits,
+            "bill" => OrderKind::Bill,
+            other => OrderKind::Other(other.to_owned()),
+        }
+    }
+}
+
+/// An entitlement to the plugin's product: `commerce.get-entitlement`, and what a licence token
+/// licenses (`licence-claims`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Entitlement {
+    pub plan: String,
+    pub tier: String,
+    #[cfg_attr(feature = "runtime", component(name = "paid-until"))]
+    pub paid_until: Timestamp,
+    /// When `tier` gives way to `next_tier`; `None` when it runs until `paid_until`.
+    #[cfg_attr(feature = "runtime", component(name = "tier-until"))]
+    #[serde(default)]
+    pub tier_until: Option<Timestamp>,
+    #[cfg_attr(feature = "runtime", component(name = "next-tier"))]
+    #[serde(default)]
+    pub next_tier: Option<String>,
+    #[serde(default)]
+    pub trial: bool,
+    pub seats: u32,
+    #[serde(default)]
+    pub perpetual: bool,
+    #[cfg_attr(feature = "runtime", component(name = "updates-until"))]
+    #[serde(default)]
+    pub updates_until: Option<Timestamp>,
+    /// Of a perpetual licence: its own tier, whatever tier runs now.
+    #[cfg_attr(feature = "runtime", component(name = "licence-tier"))]
+    #[serde(default)]
+    pub licence_tier: Option<String>,
 }
 
 /// An HTTP method.

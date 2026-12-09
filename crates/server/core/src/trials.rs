@@ -95,8 +95,10 @@ pub async fn start(
     }
     let purchase = Purchase {
         user_id,
+        kind: hooks::OrderKind::Plan,
         plan: plan.id.clone(),
         tier: plan.tier.clone(),
+        quantity: 1,
         channel: String::new(),
         amount: 0,
         currency: String::new(),

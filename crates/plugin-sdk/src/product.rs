@@ -51,9 +51,11 @@ pub trait Product {
         grant
     }
 
-    /// When a licence token is signed: fields to add. None by default.
-    fn licence_claims(account: AccountId, device: Device) -> Vec<Claim> {
-        let _ = (account, device);
+    /// When a licence token is signed for `licence.device` of `licence.account`: fields to add.
+    /// `licence.entitlement` is the one being licensed, an organization's
+    /// (`licence.organization`) when the account holds it through a seat. None by default.
+    fn licence_claims(licence: Licence) -> Vec<Claim> {
+        let _ = licence;
         Vec::new()
     }
 
@@ -110,30 +112,30 @@ pub trait Product {
 /// if `Plugin` overrides it.
 #[macro_export]
 macro_rules! export_product {
-    // The flag of each hook; anything else does not compile.
+    // The name of each hook, as `implemented` tells it; anything else does not compile.
     (@hook may_buy) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::MAY_BUY
+        "may-buy"
     };
     (@hook adjust_grant) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::ADJUST_GRANT
+        "adjust-grant"
     };
     (@hook licence_claims) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::LICENCE_CLAIMS
+        "licence-claims"
     };
     (@hook redeem) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::REDEEM
+        "redeem"
     };
     (@hook redeem_foreign) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::REDEEM_FOREIGN
+        "redeem-foreign"
     };
     (@hook on_event) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::ON_EVENT
+        "on-event"
     };
     (@hook handle) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::HANDLE
+        "handle"
     };
     (@hook top_up_bonus) => {
-        $crate::product::bindings::exports::gono::commerce::hooks::HookSet::TOP_UP_BONUS
+        "top-up-bonus"
     };
     (@hook $other:ident) => {
         ::core::compile_error!(::core::concat!(
@@ -166,8 +168,8 @@ macro_rules! export_product {
             use $crate::product::{Product as _, bindings::exports::gono::commerce as exports};
 
             impl exports::hooks::Guest for __GonoProduct {
-                fn implemented() -> exports::hooks::HookSet {
-                    exports::hooks::HookSet::empty() $(| $crate::export_product!(@hook $hook))*
+                fn implemented() -> ::std::vec::Vec<::std::string::String> {
+                    ::std::vec![$(::std::string::String::from($crate::export_product!(@hook $hook))),*]
                 }
             }
 
@@ -187,10 +189,9 @@ macro_rules! export_product {
 
             impl exports::licence_claims::Guest for __GonoProduct {
                 fn licence_claims(
-                    account: $crate::types::AccountId,
-                    device: $crate::product::Device,
+                    licence: $crate::product::Licence,
                 ) -> ::std::vec::Vec<$crate::product::Claim> {
-                    <$ty as $crate::product::Product>::licence_claims(account, device)
+                    <$ty as $crate::product::Product>::licence_claims(licence)
                 }
             }
 

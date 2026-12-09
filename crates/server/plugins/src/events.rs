@@ -9,7 +9,7 @@ use wasmtime::component::{ComponentType, Lift, Lower};
 types_only_interface!("gono:commerce/events@1.0.0");
 
 pub use crate::product_types::GrantSource;
-pub use crate::types::{AccountId, Money, Timestamp};
+pub use crate::types::{AccountId, Money, OrderKind, Timestamp};
 
 /// An event of the product. Plugins must be idempotent on `id`: delivery is at least once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +72,21 @@ pub enum EventKind {
     SeatAssigned(SeatEvent),
     #[cfg_attr(feature = "runtime", component(name = "seat-removed"))]
     SeatRemoved(SeatEvent),
+    /// An event the WIT has no case for (a later server's), or a reason it has none for.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(OtherEvent),
+}
+
+/// An event as the server keeps it: its kind (`order.paid`) and its facts as JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct OtherEvent {
+    pub name: String,
+    pub json: String,
 }
 
 /// `order.paid`.
@@ -84,7 +99,10 @@ pub enum EventKind {
 pub struct OrderPaid {
     pub order: i64,
     pub number: String,
+    pub kind: OrderKind,
     pub plan: String,
+    /// Add-on seats or codes: how many; 1 otherwise.
+    pub quantity: u32,
     pub price: Money,
     pub channel: String,
 }

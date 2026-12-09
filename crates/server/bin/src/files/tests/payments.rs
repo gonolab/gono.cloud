@@ -106,7 +106,7 @@ impl Payment for Fake {
         })
     }
 
-    async fn methods(&self, client: Client, _language: &str) -> Result<Vec<Method>, CallError> {
+    async fn methods(&self, client: &Client, _language: &str) -> Result<Vec<Method>, CallError> {
         let method = |id: &str, kind| Method {
             id: id.to_owned(),
             kind,
@@ -137,7 +137,7 @@ impl Payment for Fake {
             "app" => Action::ClientCall(
                 serde_json::json!({
                     "package": format!("prepay_id={}", order.number),
-                    "openid": payer.openid,
+                    "openid": payer.platform_id,
                 })
                 .to_string(),
             ),
@@ -713,12 +713,9 @@ impl hooks::Hooks for RefusingYears {
     async fn licence_claims(
         &self,
         product: &str,
-        user_id: i64,
-        device: &hooks::Device,
+        licence: &hooks::Licence,
     ) -> Result<Vec<hooks::Claim>, String> {
-        hooks::NoHooks
-            .licence_claims(product, user_id, device)
-            .await
+        hooks::NoHooks.licence_claims(product, licence).await
     }
 }
 

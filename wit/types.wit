@@ -1,6 +1,12 @@
 package gono:commerce@1.0.0;
 
 /// Types shared by the imports and both worlds.
+///
+/// The package is frozen as it is: wasmtime matches each type of a component with the host's
+/// exactly, so no record gains a field and no enum, variant or flags a case without breaking
+/// every plugin built before. Later servers add interfaces and functions (new hooks, new
+/// imports) or a new major version; what they add to the cases of a variant reaches plugins
+/// through its `other` case.
 interface types {
     /// An account: the server's id of it. Ids are never reused.
     type account-id = s64;
@@ -37,7 +43,7 @@ interface types {
     }
 
     /// The client a user is on, as far as the server can tell.
-    enum client {
+    variant client {
         /// A browser on a computer.
         browser,
         /// A browser on a phone or tablet, outside WeChat.
@@ -48,6 +54,63 @@ interface types {
         mini-program,
         /// An app of the product (a device signed in to the account API).
         app,
+        /// A client of a later server that this version of the package has no case for, by
+        /// its name in lower case, such as `alipay-mini-program`. A plugin treats one it does
+        /// not know as it would an unknown browser.
+        other(string),
+    }
+
+    /// What an order buys.
+    variant order-kind {
+        /// A plan for the buyer: a period of its tier, or a perpetual licence.
+        plan,
+        /// A plan of a higher tier, paid in part with what the time of lower tiers left is
+        /// worth.
+        upgrade,
+        /// Add-on seats until the time of the current tier ends: the order's quantity is how
+        /// many.
+        seats,
+        /// Activation codes of a plan, to give away: the order's quantity is how many.
+        codes,
+        /// Prepaid credits of a credits plan (template T5): the plan's list price buys as many.
+        credits,
+        /// A bill of postpaid usage (template T5): the order's plan is the bill's number.
+        bill,
+        /// A kind of a later server that this version of the package has no case for, by its
+        /// name in lower case.
+        other(string),
+    }
+
+    /// An account's entitlement to the plugin's product: what `commerce.get-entitlement`
+    /// returns, and what a licence token licenses (`licence-claims`).
+    record entitlement {
+        /// The plan of the period that runs now; of the last one that ran once it lapsed. Of a
+        /// perpetual licence, while no time of its tier or a higher one runs: the licence's.
+        plan: string,
+        /// That period's tier.
+        tier: string,
+        /// The end of the time paid (or granted), which may be past.
+        paid-until: timestamp,
+        /// When `tier` gives way to `next-tier`, such as a higher tier's time ending before a
+        /// lower tier's that waits behind it. None when `tier` runs until `paid-until` (or, of
+        /// a perpetual licence, for good).
+        tier-until: option<timestamp>,
+        /// The tier that follows at `tier-until`.
+        next-tier: option<string>,
+        /// The period that runs now is a free trial's.
+        trial: bool,
+        /// Devices that may hold a licence at once, add-on seats included.
+        seats: u32,
+        /// It holds a perpetual licence (template T2): it never lapses, and while no time of a
+        /// higher tier runs, its tier and plan are the licence's.
+        perpetual: bool,
+        /// Of a perpetual licence: the end of its update period. Time of its tier or a higher
+        /// one counts (a renewal of the updates, a subscription of such a tier); time of a
+        /// lower tier does not. None without a licence.
+        updates-until: option<timestamp>,
+        /// Of a perpetual licence: its own tier, which `tier` names only while no time of that
+        /// tier or a higher one runs (such as a higher tier's trial). None without a licence.
+        licence-tier: option<string>,
     }
 
     /// An HTTP method.

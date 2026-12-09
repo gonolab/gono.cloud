@@ -50,7 +50,7 @@ use gono_server_core::{
     },
     orders::{self, Kind, NewOrder, Order, Status},
     organizations::{self, HandedOver},
-    products::{Product, Products},
+    products::{Length, Product, Products},
     quotes,
     receipts::{self, Applied},
     sales::Sale,
@@ -61,8 +61,8 @@ use gono_server_plugins::{
     Plugins,
     payment_types::{
         Action, Client, Error as ChannelError, Mandate as ChannelMandate, MandateKind,
-        MandateReport, MandateReportKind, Money, Payer, ReceiptRequest, ReportKind, StorePurchase,
-        Support,
+        MandateReport, MandateReportKind, Money, Payer, Period, ReceiptRequest, ReportKind,
+        StorePurchase, Support,
     },
 };
 use tokio::task::JoinHandle;
@@ -110,7 +110,7 @@ pub const MAX_RECEIPT_BYTES: usize = 64 * 1024;
 pub const RECEIPTS_PATH: &str = "/gono/v1/payments/{channel}/receipts";
 
 /// What starting auto-renewal needs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Sign<'a> {
     /// The buyer's account.
     pub user_id: i64,
@@ -145,7 +145,7 @@ pub struct Signing {
 }
 
 /// What starting automatic payment of bills needs (D42).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SignBills<'a> {
     /// The account whose bills it pays: the signer's own, or the holder of the organization it
     /// pays for.
@@ -329,6 +329,17 @@ impl Engine {
                 Pays::Plan => MandateKind::Renewal,
                 Pays::Bills => MandateKind::Bills,
             },
+            // The plan's length; bills come monthly.
+            period: match (
+                mandate.pays,
+                self.products.plan(&mandate.product, &mandate.plan),
+            ) {
+                (Pays::Plan, Some((_, plan))) => match plan.length() {
+                    Length::Months(months) => Period::Months(months),
+                    Length::Days(days) => Period::Days(days),
+                },
+                _ => Period::Months(1),
+            },
         }
     }
 
@@ -393,15 +404,17 @@ impl Engine {
             }
             let purchase = hooks::Purchase {
                 user_id: sign.user_id,
+                kind: hooks::OrderKind::Plan,
                 plan: trial.to_owned(),
                 tier: product
                     .plan(trial)
                     .map(|plan| plan.tier.clone())
                     .unwrap_or_default(),
+                quantity: 1,
                 channel: sign.channel.to_owned(),
                 amount: 0,
                 currency: String::new(),
-                client: payments::hook_client(sign.client),
+                client: payments::hook_client(&sign.client),
                 organization: hooks::holder_of(&self.db, sign.user_id).await?,
             };
             if let Err(refusal) = hooks::may_buy(&self.products, sign.product, &purchase).await? {
@@ -438,7 +451,7 @@ impl Engine {
                     &self.db,
                     &self.products,
                     &new,
-                    payments::hook_client(sign.client),
+                    payments::hook_client(&sign.client),
                     now,
                 )
                 .await?
@@ -484,9 +497,9 @@ impl Engine {
             mandates::set_first_order(&self.db, mandate.id, order.id).await?;
         }
         let payer = Payer {
-            client: sign.client,
+            client: sign.client.clone(),
             ip: sign.ip.to_string(),
-            openid: sign.openid.map(str::to_owned),
+            platform_id: sign.openid.map(str::to_owned),
             language: language(sign.lang).to_owned(),
         };
         let first_wire = first.as_ref().map(|order| self.wire(order, sign.lang));
@@ -616,9 +629,9 @@ impl Engine {
             Err(mandates::Refusal::Price) => return Ok(Err(SignError::Cap)),
         };
         let payer = Payer {
-            client: sign.client,
+            client: sign.client.clone(),
             ip: sign.ip.to_string(),
-            openid: sign.openid.map(str::to_owned),
+            platform_id: sign.openid.map(str::to_owned),
             language: language(sign.lang).to_owned(),
         };
         let holder = organizations::of_holder(&self.db, sign.user_id)
@@ -925,6 +938,7 @@ impl Engine {
                     at: purchase.at,
                     expires: purchase.expires,
                     revoked: purchase.revoked,
+                    account: purchase.account,
                 },
                 client_ip,
                 now,
@@ -1841,7 +1855,7 @@ impl Renewer {
 /// The name of `channel` for people: the label of its first method in a browser, or its ID.
 pub async fn channel_label(plugins: &Plugins, channel: &str, lang: Lang) -> String {
     if let Some(plugin) = plugins.payment(channel)
-        && let Ok(methods) = plugin.methods(Client::Browser, language(lang)).await
+        && let Ok(methods) = plugin.methods(&Client::Browser, language(lang)).await
         && let Some(method) = methods.into_iter().find(|method| !method.label.is_empty())
     {
         return method.label;
