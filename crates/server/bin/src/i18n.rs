@@ -1559,7 +1559,7 @@ texts! {
     a_seats_note: "Fewer seats take none away: devices that hold one keep it.", "减少席位不会收回已占用的席位，持有席位的设备会继续持有。";
     a_notice_granted: "The plan was granted.", "已授予。";
     a_notice_seats: "The seats were changed.", "席位已修改。";
-    a_err_plan: "Choose a plan: monthly, quarterly or yearly.", "请选择周期：按月、按季或按年。";
+    a_err_plan: "Choose a plan of the product to grant.", "请选择要授予的周期。";
     a_err_seats: "Seats must be a number from 1 to {}.", "席位数必须是 1 到 {} 之间的数字。";
     a_err_not_subscribed: "The account has no subscription to {}: grant a plan first.", "这个账号还没有 {} 的订阅，请先授予周期。";
 
