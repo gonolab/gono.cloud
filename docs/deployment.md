@@ -490,6 +490,13 @@ quota = "200 GB"   # while a plan of this tier runs
   up or paid since the last review keeps what now fits; a file written after the list was made
   stays. Each account cleaned up is audited as `quota.cleaned` (files, uploads and bytes) and
   told by mail. Folders stay, emptied or not.
+- **Taking files out.** While its file services are closed (a plan or a seat that lapsed, usage
+  not paid for), an account cannot read its files through the server, during the grace period
+  too: they stay stored until a cleanup deletes them. Laws on access to personal data, such as
+  article 45 of China's Personal Information Protection Law, may require letting people take a
+  copy of their data. Check what applies to you before you sell storage (the products of
+  `templates/service-membership`, `templates/storage-plans` and `templates/metered-usage`); an
+  admin can switch an account's file services on for it to download its files.
 
 ```sh
 gono quota show                      # the accounts in a grace period, and when it ends
@@ -537,7 +544,7 @@ credits = true           # a top-up, priced in [products.my-cloud.sale.prices.CN
 due_days = 7             # how long an issued bill waits for its payment, 1 to 90
 ```
 
-- **Several products.** Several products may have meters (D45). Each meters the usage of the
+- **Several products.** Several products may have meters. Each meters the usage of the
   services it grants (`services`; the relay's traffic is the relay's): a request of WebDAV is
   metered by the product that grants WebDAV, a download of the web file UI by the one that
   grants the web files. Usage is charged once, so `config check` refuses two products with
@@ -552,16 +559,26 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   every instance wrote its counts) at the meters' prices, in the currency of the account's billing
   account of the product. Fractions of a minor unit carry over to the next hour. Storage is
   sampled every hour and priced per size stored for a day (`unit = "1 GB-day"`): 24 hours of
-  1 GB are one GB-day, and the bills and the usage page show GB-days. The allowance (`included`)
+  1 GB are one GB-day, and the bills and the usage page show GB-days. It is sampled only while
+  the billing account that pays for it is not at its free tier: the hours an account (or its
+  organization) has no billing account of the product, has spent its credits, reached its cap
+  or has a bill overdue are not charged for storage. The allowance (`included`)
   holds each month, in the sale's `utc_offset`, for the hours a plan of the product ran; for
   storage it is in GB-days too (`"300 GB-days"`: 10 GB stored all month).
+- **Who pays an hour.** An hour's usage is charged to whoever pays for the account's usage when
+  the hour is charged, a few minutes after it ends, not when the usage happened: when a member
+  joins or leaves a postpaid organization, the organization is dissolved or its postpaid terms
+  change, up to about an hour of usage, and that hour's storage sample, may go to the
+  organization's bill or to the member's own billing account rather than the other.
 - **Billing accounts.** An account is charged for a product once it has a billing account of
   it, which a first top-up of the product or an admin (setting its currency) opens; until then
   its usage is counted and shown but not charged. Each billing account has one currency, which
   stays while it holds credits or owes a bill.
 - **Services.** While its usage of a product is paid for (credits above zero, or postpaid within
   its cap and with no bill of the product overdue) an account may use the product's `services`
-  without an admin switching them on. Every account with a billing account keeps the **free
+  without an admin switching them on. What counts is the billing account that pays for the
+  account's usage now: its own, or its postpaid organization's
+  ([Organizations](#organizations)). Every account with a billing account keeps the **free
   tier**: direct connections, with the relay at the limited rate, when the product's services
   include the relay or direct connections. The server reads the products' services when it
   starts.
@@ -581,11 +598,16 @@ due_days = 7             # how long an issued bill waits for its payment, 1 to 9
   with an optional cap a month. Its usage then goes on the bill of the month. When the month
   ends the bill is issued (a mail, `bill-issued`), due `due_days` later, with a reminder a day
   before. A bill not paid by its due date is overdue (a mail, `bill-overdue`) and the services
-  its product meters fall to their free tier until it pays; what its entitlements and other
-  products grant (their services, licences, its files) and an admin's switches hold. Usage beyond the cap is not
-  billed, and the account is
-  at its free tier for the rest of the month. A bill is paid as an order through the payment
-  channels (`/account/billing`, the mini program); a full refund of that order reopens it.
+  its product meters fall to their free tier, until it is paid, for the accounts whose usage
+  that billing account pays now: an account's own bill for itself while it pays for itself, an
+  organization's bill for its members while it pays theirs. A member that pays for itself is
+  not held back by its organization's overdue bill, nor by an old bill of its own while its
+  organization pays. What its entitlements and other products grant (their services, licences,
+  its files) and an admin's switches hold. A bill that automatic payment is charging turns
+  overdue only once that charge failed. Usage beyond the cap is not billed, and the account is
+  at its free tier for the rest of the month; the next month lifts it within a minute. A bill
+  is paid as an order through the payment channels (`/account/billing`, the mini program); a
+  full refund of that order reopens it.
   The account may also have its bills charged as they are issued ([Automatic payment of
   bills](#automatic-payment-of-bills)).
 - **Deleting an account.** Its own deletion (the account page, the mini program) is refused
@@ -604,12 +626,8 @@ prices, the bills and the ledger), which switches between the products with mete
 `gono-cloud config check` lists the meters. Counters are kept for
 400 days. [templates/metered-usage](../templates/metered-usage/) is a metered product to copy.
 
-Upgrading from a server where one product had meters: migration 80 keeps the credits, ledger,
-bills and counters, and the server gives them to its first product with meters (by slug) when it
-starts. Start it once with the configuration it ran with before adding a second product with
-meters whose slug comes first. Storage meters change unit: `unit` and `included` of
-`storage_gb_days` are now sizes stored for days (`"1 GB-day"`, `"300 GB-days"`), and
-`config check` refuses a plain size there.
+Storage meters count sizes stored for days: `unit` and `included` of `storage_gb_days` are such
+sizes (`"1 GB-day"`, `"300 GB-days"`), and `config check` refuses a plain size there.
 
 ## Service management
 
@@ -1526,6 +1544,9 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   once, and the seat goes back to the organization. When an organization has fewer seats than
   it assigned (add-on seats ended, a tier with fewer seats), the latest assignments are taken
   back within a minute; a lapsed entitlement keeps its assignments for when it is renewed.
+  Add-on seats bought or refunded while the organization's auto-renewal waits to charge its
+  next period replace that renewal's order with one at what the seats cost now (asking for
+  consent first when that is more than agreed to); a charge already under way is left to it.
 - **Seat history.** The server keeps who held which seat of which organization and product,
   of which tier, from when to when, and why it ended: taken back, left, removed, reduced (fewer
   seats), lapsed (the organization's entitlement ended; the seat stays assigned, and a renewal
@@ -1558,7 +1579,13 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   then goes on the organization's monthly bill of the product instead of their own credits or
   bills, the payer pays it (or has it charged as it is issued, [Automatic payment of
   bills](#automatic-payment-of-bills)), and while one is overdue every member's services of
-  that product fall to their free tier.
+  that product fall to their free tier (a member's own old bill does not count meanwhile). When
+  a member leaves or is removed, the organization is dissolved or it is no longer postpaid for
+  the product, the member pays its own usage again; the file services the organization's
+  metering opened close unless something else opens them, and if the member stores files
+  through them its grace period of storage starts ([Quotas](#quotas), reason "service"). The
+  hour around such a change may be charged to either side ("Who pays an hour" under
+  [Metered usage](#metered-usage)).
 - **Deleting.** A member's deletion makes it leave. The payer's deletion is refused (on the
   account page, in the mini program, by an admin and by `gono-cloud user delete`) until it
   hands the organization over or dissolves it. Dissolving (the payer on the tab, an admin, or
@@ -1570,6 +1597,17 @@ default = "30"            # an add-on seat a month, prorated to the end of the p
   with the account, the mini program, the admin or the CLI as actor. `gono-cloud org list` and
   `gono-cloud org show Acme` print the organizations, their members, seats, seat history and
   bills.
+
+```sh
+gono-cloud org create "Acme" --payer alice
+gono-cloud org rename Acme "Acme Ltd"           # by its number or its name
+gono-cloud org set-payer Acme bob               # bob joins if needed; alice stays a member
+gono-cloud org assign Acme carol --product example-team
+gono-cloud org unassign Acme carol --product example-team
+gono-cloud org remove Acme carol                # a member, not the payer, with its seats
+gono-cloud org history carol                    # the seats carol held, latest first
+gono-cloud org dissolve Acme --yes
+```
 
 ## Licences
 
@@ -1697,13 +1735,17 @@ sudo systemctl restart gono-cloud
   and paying keeps no price. The licence moves to the higher tier at once, and the update
   period starts again with the higher plan's: the update time the lower licence has left is
   cut, not credited. Refunding the upgrade in `full` gives the lower licence back with its old
-  update period; the orders of the lower licence and its renewals are refunded only after the
-  upgrade. A lower plan without a price in the page's currency is no upgrade in that currency
+  update period. The order that made the lower licence, and those of its renewals whose update
+  time had not run out when the upgrade was paid, are refunded only after the upgrade (refused
+  as `refund_upgrade_first` before); a renewal whose update time had ended is refunded on its
+  own. A lower plan without a price in the page's currency is no upgrade in that currency
   (`not_sold`), and the higher plan can still be bought at its price: then the higher licence
   counts and the lower one's update time waits behind the higher one's. A licence gives no
   credit toward a subscription, and a subscription none toward a perpetual plan (an upgrade to
-  one without a lower licence is refused as `perpetual`); an auto-renewal of the lower plan is
-  not changed by the upgrade.
+  one without a lower licence is refused as `perpetual`). An auto-renewal of the lower plan's
+  updates moves to the higher plan, as for any upgrade ("Upgrades" under
+  [Auto-renewal](#auto-renewal)); it waits for the account's consent until the update period
+  ends when the higher plan's renewal price is above the one agreed to.
 
   ```toml
   [products.example-app.plans.pro-licence]
@@ -1726,7 +1768,7 @@ sudo systemctl restart gono-cloud
   at its list price even when an offer or a coupon lowered the price. Time that cost nothing
   (codes, admin grants, trials) or was paid in another currency moves to the new tier,
   shortened by the ratio of the tiers' prices. Tokens end when the tier does, so devices take
-  the next tier's at once. Currencies are never converted (D35, kept as built): the upgrade is
+  the next tier's at once. Currencies are never converted: the upgrade is
   sold in the page's currency, whatever the lower tier's time was paid in; only time paid in
   that currency is credit, and the ratio of the tiers' prices is taken from that currency's
   price list, the lowest price per day of each tier's plans; time of a tier without a price in
@@ -1791,7 +1833,9 @@ sudo systemctl restart gono-cloud
   too, which the mail names as such), its account is told once per end: the products tab and the
   purchase page say so, and the server mails the account's address (in Chinese and English, the
   end given in the sale's `utc_offset`, with the link to the purchase page). For a perpetual
-  licence the mail says that its updates end soon instead; the licence itself does not end. The
+  licence the mail says that its updates end soon instead, five days before its update period
+  ends; the licence itself does not end. Time of a lower tier that runs after the update period
+  (a subscription beside the licence) is told of again before it ends, as a subscription. The
   mail needs `[smtp]` and is sent by the background cleanup, at most 100 messages every ten
   minutes; a message that cannot be sent is tried again ten minutes later. Accounts without an
   address are told on their pages only. For a subscription that renews automatically, a WeChat
@@ -1837,7 +1881,7 @@ terms_url = "https://example.com/terms"
 Keep the key files in `/etc/gono-cloud/keys`, owned by root, group `gono-cloud`, mode `0640`.
 `serve`, `config check` and `plugin reload` warn about a key file every user of the host may
 read; they say nothing about one the group may read, since `0640 root:gono-cloud` is the setup
-above (kept as built). The official channels are built into the binary (`builtin:wechat-pay`,
+above. The official channels are built into the binary (`builtin:wechat-pay`,
 `builtin:alipay`) and have no `plugin_sha256`: they come with the binary, whose release is what
 the operator checks; a plugin file of the operator's is pinned by its hash
 ([plugins.md](plugins.md)).
@@ -1925,10 +1969,13 @@ its `channels` charges.
   account pays for that plan now is not above the price it agreed to, it renews at that price
   from then on, with a mail. If it is higher, auto-renewal waits for the account's consent as
   for any higher price (mail, mini program message, "Accept the new price"), and ends when the
-  time paid ends without it; a plan not sold in auto-renewal's currency ends it. A renewal
-  order of the lower plan waiting for its charge is closed. A full refund of the upgrade moves
-  auto-renewal back to the plan and the price it had before, with a mail; a partial refund
-  leaves it on the higher plan. The audit log records `mandate.plan_changed`.
+  time paid ends without it (for a perpetual licence, when its update period ends); a plan not
+  sold in auto-renewal's currency ends it. A renewal order of the lower plan waiting for its
+  charge is closed; one whose charge the channel already took up waits for the channel's
+  answer and, paid, renews as it was placed. A full refund of the upgrade moves auto-renewal
+  back to the plan and the price it had before, with a mail, if it still renews the upgrade's
+  plan; a partial refund leaves it on the higher plan. Two upgrades are refunded latest first,
+  each moving it back one step. The audit log records `mandate.plan_changed`.
 - **Cancelling.** "Cancel auto-renewal" on the purchase page or in the mini program ends it at
   once, at the channel too (asked again every hour until it confirms); the time paid stays.
   Cancelling at the channel (in WeChat) is reported and ends it here, with a mail. Deleting
@@ -1967,7 +2014,9 @@ its `channels` charges.
 - **Events.** The product's plugin hears `mandate-created`, `mandate-cancelled` and
   `mandate-charge-failed` ([plugins.md](plugins.md#events)); the audit log records
   `mandate.signed`, `mandate.cancelled`, `mandate.ended`, `mandate.charge_failed`,
-  `mandate.price_changed` and `mandate.price_accepted`.
+  `mandate.price_changed`, `mandate.price_accepted`, `mandate.plan_changed` (an upgrade, or its
+  refund) and `mandate.renewal_replaced` (add-on seats changed while a renewal waited for its
+  charge).
 
 ### Automatic payment of bills
 
@@ -2012,9 +2061,11 @@ signing, charging, failing or cancelling one leaves the others alone.
   the overdue rules apply as to any bill. Two bills in a row that could not be charged end
   automatic payment, with a mail.
 - **Cancelling.** "Cancel automatic payment" on the panel or in the mini program ends it at
-  once, at the channel too; bills already paid stay paid, and a bill being charged then is
-  paid on its page. Cancelling at the channel ends it here with a mail. Deleting the account,
-  handing an organization over and dissolving it end it too.
+  once, at the channel too; bills already paid stay paid, and a bill whose charge had not
+  started is paid on its page. A charge the channel already took up is not dropped: the bill
+  waits ("Being charged automatically") for the channel's answer, paid by the charge or back on
+  its page once the channel says it was not paid. Cancelling at the channel ends it here with
+  a mail. Deleting the account, handing an organization over and dissolving it end it too.
 - **Admins** see it among the account's mandates ("Bills, up to ¥500.00 each") and cancel it
   there or with `gono-cloud mandates cancel`, as auto-renewal.
 
@@ -2039,7 +2090,7 @@ http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
   most 64 KiB; [account-api.md](account-api.md)). The plugin verifies it with the store; each
   purchase it holds is taken once: an order of the channel at the store's amount, paid at
   once, which grants the plan's time. A receipt another account sent first is refused.
-- **Plans, never upgrades** (kept as built): a receipt is an order of kind `plan` of the SKU's
+- **Plans, never upgrades**: a receipt is an order of kind `plan` of the SKU's
   plan. A SKU of a higher tier's plan runs at once on the time line, and the lower tier's time
   resumes after it; the server credits nothing and cuts nothing, since the store charged its
   own price, and it sells no add-on seats or codes to give. An upgrade with credit is bought on
