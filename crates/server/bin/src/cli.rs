@@ -76,7 +76,7 @@ pub enum Command {
     #[command(subcommand)]
     Orders(OrdersCommand),
 
-    /// Auto-renewals (mandates): list them, show one, cancel one at its payment channel.
+    /// Mandates, per product: auto-renewals of a plan and automatic payment of postpaid bills.
     #[command(subcommand)]
     Mandates(MandatesCommand),
 
@@ -277,7 +277,7 @@ pub enum UserCommand {
     },
 
     /// List a user's billing accounts of metered usage, one per product with meters it was
-    /// charged for or an admin opened (D45): currency, credits, prepaid or postpaid with its
+    /// charged for or an admin opened: currency, credits, prepaid or postpaid with its
     /// cap, whether its metered services are limited, and its bills to be paid. An
     /// organization's holder account lists the organization's.
     Billing {
@@ -568,11 +568,13 @@ pub enum PluginCommand {
         fixture: PathBuf,
     },
 
-    /// Load the plugins of the configuration, then make the running server reload them.
+    /// Load the plugins of the configuration, then make the running servers reload them.
     ///
-    /// The server re-reads the `[payments.*]` tables of its configuration file within five
-    /// seconds and replaces its plugins, or keeps the old ones when one does not load. SIGHUP
-    /// does the same.
+    /// Every server of the database re-reads its configuration file's plugins within five
+    /// seconds: the `[payments.*]` channels and the products' `plugin`, `plugin_sha256`,
+    /// `allow_grant`, `http_hosts`, `keys` and `settings` (plans and prices need a restart). It
+    /// replaces them all at once, or keeps the old ones when one does not load; calls under way
+    /// finish with the plugins they started with. SIGHUP does the same for one server.
     Reload,
 }
 
@@ -725,7 +727,10 @@ pub enum CouponsCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum MandatesCommand {
-    /// List the latest auto-renewals, newest first.
+    /// List the latest mandates, newest first.
+    ///
+    /// Each shows its product and the plan it renews; a mandate of bills shows `<product>
+    /// bills`, with its cap as its price.
     List {
         /// Only those of this account.
         #[arg(long, value_name = "USERNAME")]
@@ -741,15 +746,17 @@ pub enum MandatesCommand {
         limit: i64,
     },
 
-    /// Show an auto-renewal with its history and the orders it paid.
+    /// Show a mandate: what it pays (a plan or the bills), its state and the orders it paid.
     Show {
         /// Its number in the list (`12`) or the one its payment channel knows (`M…`).
         mandate: String,
     },
 
-    /// Cancel a live auto-renewal as an admin. It is cancelled at its payment channel too (a
-    /// running server asks the channel again until it confirms), the account is told by mail
-    /// and in the mini program, and the time already paid stays.
+    /// Cancel a live mandate as an admin.
+    ///
+    /// It is cancelled at its payment channel too (a running server asks the channel again
+    /// until it confirms), and the account is told by mail, of an auto-renewal in the mini
+    /// program too. The time already paid stays; later bills are paid by hand.
     Cancel {
         /// Its number in the list (`12`) or the one its payment channel knows (`M…`).
         mandate: String,
@@ -841,13 +848,13 @@ pub enum OrgCommand {
     },
 
     /// Set the organization's billing account for metered usage: its currency, and postpaid
-    /// monthly bills with an optional cap a month, which its members' usage goes on (D24).
+    /// monthly bills with an optional cap a month, which its members' usage goes on.
     Billing {
         /// Its number or its name.
         org: String,
 
         /// The product with meters whose billing account changes; needed when several products
-        /// have meters, each paid for on its own (D45).
+        /// have meters, each paid for on its own.
         #[arg(long, value_name = "SLUG")]
         product: Option<String>,
 
