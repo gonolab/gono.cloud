@@ -1842,36 +1842,54 @@ pub async fn channel_label(plugins: &Plugins, channel: &str, lang: Lang) -> Stri
     channel.to_owned()
 }
 
-/// The mandate of account `user_id` for `product` at the reminder before the end of its time
-/// paid (`paid_until`). A price that went up since the account consented is noticed here, not
-/// only when the renewal order is placed: the mandate waits for the account's consent from now
-/// on (D28), so the reminder asks for it instead of quoting the old price.
+/// The mandate of account `user_id` for `product` at the reminder before an end: of a perpetual
+/// licence's update period if `perpetual`, else of the time paid. A mandate renews one or the
+/// other (D44): the updates of a perpetual licence when its plan is perpetual, the time paid
+/// otherwise, so a mandate of the other kind has nothing to do with this end, and is left to
+/// its own reminder. A price that went up since the account consented is noticed here, not only
+/// when the renewal order is placed: the mandate waits for the account's consent from now on
+/// (D28), until the end of the time it renews ([`mandates::renews_from`]), so the reminder asks
+/// for it instead of quoting the old price.
 async fn mandate_at_reminder(
     db: &Pool,
     products: &Products,
     user_id: i64,
     product: &str,
-    paid_until: i64,
+    perpetual: bool,
     now: i64,
 ) -> Result<Option<Mandate>, Error> {
     let Some(mandate) = mandates::current(db, user_id, product).await? else {
         return Ok(None);
     };
-    if mandate.state == MandateState::Active
-        && mandate.renewal_order_id.is_none()
-        && let Some(price) = mandates::renewal_price(
-            db,
-            products,
-            user_id,
-            product,
-            &mandate.plan,
-            &mandate.currency,
-            now,
-        )
+    let renews_perpetual = products
+        .plan(product, &mandate.plan)
+        .is_some_and(|(_, plan)| plan.is_perpetual());
+    if renews_perpetual != perpetual {
+        return Ok(None);
+    }
+    if mandate.state != MandateState::Active || mandate.renewal_order_id.is_some() {
+        return Ok(Some(mandate));
+    }
+    let Some(price) = mandates::renewal_price(
+        db,
+        products,
+        user_id,
+        product,
+        &mandate.plan,
+        &mandate.currency,
+        now,
+    )
+    .await?
+    else {
+        return Ok(Some(mandate));
+    };
+    if price <= mandate.price {
+        return Ok(Some(mandate));
+    }
+    let next_at = mandates::renews_from(db, products, &mandate, now)
         .await?
-        && price > mandate.price
-        && mandates::ask_consent(db, mandate.id, price, paid_until.max(now), now).await?
-    {
+        .max(now);
+    if mandates::ask_consent(db, mandate.id, price, next_at, now).await? {
         tracing::info!(
             mandate = mandate.id,
             price,
@@ -1882,27 +1900,21 @@ async fn mandate_at_reminder(
     Ok(Some(mandate))
 }
 
-/// The reminder before the end of `renewal`'s time paid when `user_id` renews it
-/// automatically: what is charged and through which channel, or the request to accept a
-/// higher price ([`mandate_at_reminder`]). `None` without a signed mandate: the usual reminder
-/// then.
+/// The reminder before the end of `renewal`'s time paid (of a perpetual licence's update
+/// period if `perpetual`) when `user_id` renews it automatically: what is charged and through
+/// which channel, or the request to accept a higher price ([`mandate_at_reminder`]). `None`
+/// without a signed mandate that renews what ends: the usual reminder then.
 pub async fn reminder(
     db: &Pool,
     products: &Products,
     plugins: &Plugins,
     renewal: &mail::Renewal<'_>,
+    perpetual: bool,
     user_id: i64,
     now: i64,
 ) -> Result<Option<mail::Composed>, Error> {
-    let Some(mandate) = mandate_at_reminder(
-        db,
-        products,
-        user_id,
-        &renewal.product.slug,
-        renewal.paid_until,
-        now,
-    )
-    .await?
+    let Some(mandate) =
+        mandate_at_reminder(db, products, user_id, &renewal.product.slug, perpetual, now).await?
     else {
         return Ok(None);
     };
@@ -1922,14 +1934,16 @@ pub async fn reminder(
 }
 
 /// The mini program's reminder before the end of the time paid (`paid_until`) of `product`
-/// when account `user_id` renews it automatically: what is charged and through which channel,
-/// or the request to accept a higher price ([`mandate_at_reminder`]). Nothing without a signed
-/// mandate, or for a WeChat that did not subscribe to it.
+/// (of a perpetual licence's update period if `perpetual`) when account `user_id` renews it
+/// automatically: what is charged and through which channel, or the request to accept a
+/// higher price ([`mandate_at_reminder`]). Nothing without a signed mandate that renews what
+/// ends, or for a WeChat that did not subscribe to it.
 pub async fn remind_mini_program(
     engine: &Engine,
     user_id: i64,
     product: &str,
     paid_until: i64,
+    perpetual: bool,
     now: i64,
 ) -> Result<(), Error> {
     let Some(mandate) = mandate_at_reminder(
@@ -1937,7 +1951,7 @@ pub async fn remind_mini_program(
         &engine.products,
         user_id,
         product,
-        paid_until,
+        perpetual,
         now,
     )
     .await?

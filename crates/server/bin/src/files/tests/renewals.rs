@@ -1144,6 +1144,99 @@ async fn the_reminder_asks_for_consent_to_a_higher_price() {
     );
 }
 
+/// [`renewing`], with a perpetual licence of the higher tier on sale as well, whose updates are
+/// renewed for ¥20 a year.
+async fn renewing_with_a_licence() -> (Fixture, Arc<MemoryMailer>) {
+    let (mut f, _, mailer) = renewing().await;
+    let registry = format!(
+        "{REGISTRY}
+[products.example-app.plans.pro-licence]
+kind = \"perpetual\"
+tier = \"pro\"
+updates_months = 12
+name = \"Pro licence\"
+
+[products.example-app.sale]
+channels = [\"{CHANNEL}\"]
+
+[products.example-app.sale.renewal_prices.CNY]
+pro-licence = \"20\"
+"
+    )
+    .replace(
+        "pro-month = \"30\"\n",
+        "pro-month = \"30\"\npro-licence = \"100\"\n",
+    );
+    f.state.products = Arc::new(Products::from_toml(&registry).unwrap());
+    (f, mailer)
+}
+
+/// Grants alice `plan` of example-app at `at`.
+async fn grant_at(f: &Fixture, plan: &str, at: i64) {
+    use gono_server_core::entitlements::{self, NewGrant, Source};
+
+    let (product, plan) = f.state.products.plan("example-app", plan).unwrap();
+    entitlements::grant(
+        &f.state.db,
+        &f.state.products,
+        alice(f).await,
+        &NewGrant::of(product, plan, Source::Admin, Actor::Cli),
+        at,
+    )
+    .await
+    .unwrap();
+}
+
+/// The reminder before a perpetual licence's updates end looks at a mandate of a perpetual
+/// plan only: a mandate of a subscription renews the time paid, which ends later. And the
+/// reminder before a subscription ends looks at a mandate of a subscription only.
+#[tokio::test]
+async fn the_reminder_takes_only_a_mandate_of_what_ends() {
+    let (f, mailer) = renewing_with_a_licence().await;
+    let now = db::unix_now();
+    // The licence's updates end within two or three days; a month of the lower tier runs after
+    // them.
+    grant_at(&f, "pro-licence", now - 363 * DAY).await;
+    grant_at(&f, "month", now - 363 * DAY).await;
+    // Auto-renewal of the month, consented to at ¥8 while it costs ¥10 now.
+    let monthly = signed(&f, "month", 800).await;
+    alice_subscribes(&f, 1).await;
+    reminding(&f, &mailer).run_once().await;
+    let sent = mails(&mailer, 1).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].subject.ends_with("Example App updates end soon"),
+        "{}",
+        sent[0].subject
+    );
+    // The month's mandate is left alone: neither quoted nor asked to consent.
+    let left = mandate(&f, monthly.id).await;
+    assert_eq!(left.state, MandateState::Active);
+    assert_eq!(left.new_price, None);
+    assert_eq!(left.next_at, monthly.next_at);
+    assert!(queued(&f).await.is_empty());
+
+    // A month of its own, ending soon, with auto-renewal of the licence's updates at ¥15
+    // (¥20 now): the subscription's reminder, and the licence's mandate left alone too.
+    let (f, mailer) = renewing_with_a_licence().await;
+    month_ending_soon(&f, now).await;
+    let updates = signed(&f, "pro-licence", 1500).await;
+    alice_subscribes(&f, 1).await;
+    reminding(&f, &mailer).run_once().await;
+    let sent = mails(&mailer, 1).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        !sent[0].subject.contains("renews automatically")
+            && !sent[0].subject.contains("accept the new price"),
+        "{}",
+        sent[0].subject
+    );
+    let left = mandate(&f, updates.id).await;
+    assert_eq!(left.state, MandateState::Active);
+    assert_eq!(left.new_price, None);
+    assert!(queued(&f).await.is_empty());
+}
+
 #[tokio::test]
 async fn the_channel_cancelling_a_mandate_ends_it_and_mails() {
     let (f, signer, mailer) = renewing().await;

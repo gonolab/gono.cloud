@@ -494,6 +494,7 @@ impl Janitor {
                     &reminders.products,
                     &reminders.plugins,
                     &renewal,
+                    due.perpetual,
                     due.user_id,
                     now,
                 )
@@ -529,6 +530,7 @@ impl Janitor {
                 due.user_id,
                 &due.product,
                 due.paid_until,
+                due.perpetual,
                 now,
             )
             .await
