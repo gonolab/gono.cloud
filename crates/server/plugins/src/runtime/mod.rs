@@ -294,6 +294,22 @@ fn inspect(
     })
 }
 
+/// What a failed `Component::new` means. wasmtime publishes the code it compiled by making
+/// its memory executable; when the system refuses (wasmtime's "unable to" or "failed to make
+/// memory executable"), the plugin is not at fault. Anything else is a component that does not
+/// validate or compile.
+fn compile_error(error: &wasmtime::Error) -> LoadError {
+    let refused = error
+        .chain()
+        .any(|cause| cause.to_string().contains("make memory executable"));
+    let text = format!("{error:#}");
+    if refused {
+        LoadError::NotExecutable(text)
+    } else {
+        LoadError::Invalid(text)
+    }
+}
+
 impl Host {
     /// Sets up the engine. Fails only when wasmtime cannot run on this machine.
     pub fn new(services: Services) -> Result<Host, LoadError> {
@@ -340,7 +356,7 @@ impl Host {
         let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
             .await
             .map_err(|error| LoadError::Compile(error.to_string()))?
-            .map_err(|error| LoadError::Invalid(format!("{error:#}")))?;
+            .map_err(|error| compile_error(&error))?;
         self.inner
             .compiled
             .lock()
@@ -527,5 +543,29 @@ impl Wasm {
             .map_err(|error| LoadError::Compile(format!("{error:#}")))?;
         let (_, result) = check(store, instance).await;
         result.map_err(|error| LoadError::Invalid(format!("{error:#}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sandbox_that_refuses_executable_memory_is_not_the_plugins_fault() {
+        // As wasmtime reports an mprotect that systemd's MemoryDenyWriteExecute refused.
+        let refused = wasmtime::Error::msg("Operation not permitted (os error 1)")
+            .context("failed to make memory executable")
+            .context("unable to make memory executable");
+        let error = compile_error(&refused);
+        assert!(matches!(error, LoadError::NotExecutable(_)), "{error}");
+        let text = error.to_string();
+        assert!(text.contains("MemoryDenyWriteExecute"), "{text}");
+        assert!(text.contains("Operation not permitted"), "{text}");
+        assert!(!text.contains("not a plugin"), "{text}");
+
+        // A component that does not validate is still the plugin's.
+        let invalid =
+            wasmtime::Error::msg("type mismatch: expected i32").context("invalid component");
+        assert!(matches!(compile_error(&invalid), LoadError::Invalid(_)));
     }
 }

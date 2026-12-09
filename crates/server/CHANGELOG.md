@@ -582,7 +582,8 @@ before offering it to buyers.
 - The systemd unit no longer sets `MemoryDenyWriteExecute=yes`: plugins, the built-in payment
   channels too, are compiled to executable memory, which it forbids. The install script
   replaces the unit; a drop-in of your own in `/etc/systemd/system/gono-cloud.service.d` must
-  not set it again.
+  not set it again. A plugin that cannot load for that reason says a sandbox forbids
+  executable memory, instead of calling the plugin invalid.
 
 ## [3.3.0] - 2026-12-07
 

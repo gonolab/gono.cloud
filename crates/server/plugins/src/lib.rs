@@ -324,6 +324,14 @@ pub enum LoadError {
     },
     #[error("cannot compile or link the plugin: {0}")]
     Compile(String),
+    /// The system would not let wasmtime make the compiled code executable, which no plugin
+    /// causes: a sandbox forbids it.
+    #[error(
+        "the system refuses to make the plugin's compiled code executable, which a sandbox \
+         forbids (such as systemd's MemoryDenyWriteExecute=yes, which gono-cloud's unit leaves \
+         out, or SELinux's deny_execmem); the plugin itself is not at fault: {0}"
+    )]
+    NotExecutable(String),
 }
 
 /// Why a call of a plugin failed. Each fails that one operation only.
