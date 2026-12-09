@@ -722,7 +722,8 @@ above. `400 bad_kind` for another `kind`.
 
 **`POST /gono/v1/wechat/products/<product>/trial`** `{"plan", "organization"}`: starts the
 free trial, once per account and product (with `"organization": true`, once per organization
-and product, for the organization the account pays for). `200` with the product's summary afterwards, as `products` of
+and product, for the organization the account pays for; `403 not_payer` for an account that
+pays for none). `200` with the product's summary afterwards, as `products` of
 [`GET account`](#get-gonov1wechataccount) lists it (`entitlement.trial` is `true`);
 `409 trial_used` once the account had it; `404 no_trial` for a plan that is not a trial on
 offer; `403 {"error": "refused", "reason", "message"}` when the product's plugin refuses it
@@ -854,7 +855,8 @@ and signing starts the trial. `201 {"renewal", "order", "call"}`: `order` the fi
 mini program). Then call `renewal/check` (and `orders/<id>/check` for the order) until it is
 `active`. `409` with `renewing` (on already), `free_first` (the first period costs nothing:
 buy it once instead), `trial_used`, `no_trial`, or a checkout's refusals; `403 refused` (the
-product's plugin), `503 channel_unavailable`.
+product's plugin), `403 not_payer` (`organization` for an account that pays for none), `503
+channel_unavailable`.
 
 **`POST .../renewal/check`** `{"mandate"}`: asks the channel whether the user signed:
 `{"renewal"}` afterwards (`null` when it ended during the call, unsigned within a day).
@@ -1031,7 +1033,8 @@ showing it with an unticked box). Nothing is paid.
 `wx.navigateToMiniProgram`, WeChat's signing mini program, then call `billing/autopay/check`
 until it is `active`. A new try replaces one never signed. `409` with `agree` (not agreed),
 `not_postpaid`, `cap` (left out without a postpaid cap, not above zero, or above the postpaid
-cap), `renewing` (on already) or a checkout's refusals; `503 channel_unavailable`.
+cap), `renewing` (on already) or a checkout's refusals; `403 not_payer` (`organization` for an
+account that pays for none); `503 channel_unavailable`.
 
 **`POST .../autopay/check`** `{"mandate"}`: asks the channel whether the user signed:
 `{"autopay"}` afterwards (`null` when it ended during the call, unsigned within a day).
@@ -1367,7 +1370,7 @@ are limited like `bind`.
 | `not_awaiting` | 409 | `products/<product>/renewal/accept`: the auto-renewal waits for no consent to a price. |
 | `refused` | 403, 422 | `products/<product>/trial` and `products/<product>/orders` (403): the product's plugin refused it; a store receipt (422): its channel's plugin refused it (`reason`, `message`). |
 | `not_sold`, `nothing_to_upgrade`, `perpetual`, `no_seats`, `bad_quantity`, `coupon_*`, `not_for_organizations` | 409 | `products/<product>/quote` and `orders`: why it cannot be bought ([Buying](#buying-prices-quote-trial-orders)); `not_for_organizations` for a purchase with `organization=true` of a product not sold to organizations, or of credits or codes. |
-| `not_payer` | 403 | `organization/...` and purchases with `organization=true`: the account is not the payer of an organization. |
+| `not_payer` | 403 | `organization/...`, and purchases, trials, `renewal` and `billing/autopay` with `organization=true`: the account is not the payer of an organization. |
 | `holder` | 403 | `organization/...`: the account is an organization's holder. |
 | `unknown_code` | 404 | `organization/join`: no such invitation code. |
 | `in_organization`, `not_member`, `payer`, `expired`, `used`, `too_many_invitations`, `not_for_organizations`, `not_held`, `no_seat`, `assigned`, `unpaid_bill`, `name` | 409 | `organization/...`: why the change cannot be made ([Organizations](#organizations-organization)). |
