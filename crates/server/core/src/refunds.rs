@@ -509,18 +509,27 @@ async fn take_back_in(
     }
 }
 
-/// Gives back the add-on seats of `order`: the entitlement loses as many extra seats as the
-/// order added, and if no paid order added seats since, their end goes back to what it was
-/// before the order.
-async fn restore_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
-    let latest: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(id) FROM orders WHERE user_id = ? AND product = ? AND kind = 'seats' \
-         AND status = 'paid'",
+/// Whether a paid order of `order`'s account and product changed its add-on seats (an order of
+/// seats, a renewal that renewed them) after `order` was paid: by paid time, since a renewal is
+/// placed days before it is paid.
+async fn seats_changed_since_in(tx: &mut Tx, order: &Order) -> Result<bool> {
+    let later: Option<i64> = sqlx::query_scalar(
+        "SELECT o.id FROM orders o, orders r WHERE r.id = ? AND o.user_id = r.user_id \
+         AND o.product = r.product AND o.id <> r.id AND o.status = 'paid' \
+         AND (o.kind = 'seats' OR o.seats > 0) \
+         AND (o.paid_at > r.paid_at OR (o.paid_at = r.paid_at AND o.id > r.id)) LIMIT 1",
     )
-    .bind(order.user_id)
-    .bind(&order.product)
-    .fetch_one(&mut **tx)
+    .bind(order.id)
+    .fetch_optional(&mut **tx)
     .await?;
+    Ok(later.is_some())
+}
+
+/// Gives back the add-on seats of `order`: the entitlement loses as many extra seats as the
+/// order added, and if no order paid since changed the seats, their end goes back to what it
+/// was before the order.
+async fn restore_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
+    let changed_since = seats_changed_since_in(tx, order).await?;
     let until_before = order
         .replaces
         .as_deref()
@@ -537,7 +546,7 @@ async fn restore_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
     .bind(&order.product)
     .execute(&mut **tx)
     .await?;
-    if let Some(until) = until_before.filter(|_| latest == Some(order.id)) {
+    if let Some(until) = until_before.filter(|_| !changed_since) {
         sqlx::query(
             "UPDATE entitlements SET extra_seats_until = ? WHERE user_id = ? AND product = ?",
         )
@@ -550,25 +559,17 @@ async fn restore_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Gives back the add-on seats renewal `order` renewed with its plan: unless a paid order
-/// changed the seats since, they are again what they were before the order, until their end
+/// Gives back the add-on seats renewal `order` renewed with its plan: unless an order paid
+/// since changed the seats, they are again what they were before the order, until their end
 /// then.
 async fn restore_renewed_seats_in(tx: &mut Tx, order: &Order, now: i64) -> Result<()> {
-    let later: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM orders WHERE user_id = ? AND product = ? AND id > ? \
-         AND status = 'paid' AND (kind = 'seats' OR seats > 0) LIMIT 1",
-    )
-    .bind(order.user_id)
-    .bind(&order.product)
-    .bind(order.id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let changed_since = seats_changed_since_in(tx, order).await?;
     let before = order
         .replaces
         .as_deref()
         .and_then(|text| text.split_once('@'))
         .and_then(|(seats, until)| Some((seats.parse::<i64>().ok()?, until.parse::<i64>().ok()?)));
-    if let (None, Some((seats, until))) = (later, before) {
+    if let (false, Some((seats, until))) = (changed_since, before) {
         sqlx::query(
             "UPDATE entitlements SET extra_seats = ?, extra_seats_until = ?, updated_at = ? \
              WHERE user_id = ? AND product = ?",

@@ -1280,3 +1280,69 @@ async fn a_seat_change_places_an_organizations_waiting_renewal_again() {
     assert_eq!(pending.status, Status::Pending);
     assert_eq!(get(&pool, mandate.id).await.renewal_order_id, Some(last.id));
 }
+
+#[tokio::test]
+async fn a_seat_refund_looks_at_the_orders_paid_after_it() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let carol = user(&pool, "carol").await;
+    let (holder, ends) = team(&pool, &products, carol).await;
+    buy_seats(&pool, &products, holder, 2, NOW).await;
+    let mandate = signed(&pool, holder, Pays::Plan, "team", "team-month", 20_000, NOW).await;
+    let renew_at = ends - mandates::RENEW_LEAD_SECS;
+    let Placed::Order(renewal) = mandates::place_renewal(&pool, &products, mandate.id, renew_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    assert_eq!(renewal.seats, 2);
+    orders::set_payment(&pool, renewal.id, "mandate", None, renew_at + 10)
+        .await
+        .unwrap();
+    // A seat ordered after the renewal was placed and paid before it.
+    let seat = buy_seats(&pool, &products, holder, 1, renew_at + 60).await;
+    assert!(seat.id > renewal.id);
+    orders::fulfil(
+        &pool,
+        &products,
+        renewal.id,
+        "T-renew",
+        None,
+        renew_at + 120,
+    )
+    .await
+    .unwrap();
+    let renewed = entitlements::get(&pool, &products, holder, "team", renew_at + 120)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(renewed.extra_seats, 3);
+    assert_eq!(renewed.extra_seats_until, Some(renewed.paid_until));
+
+    // Refunding the seat keeps the end the renewal paid after it gave the seats.
+    refunds::refund(
+        &pool,
+        &products,
+        &NewRefund {
+            order_id: seat.id,
+            amount: seat.amount,
+            effect: Effect::Full,
+            reason: "test",
+            actor: Actor::Admin,
+            admin: None,
+            channel_ref: None,
+            client_ip: None,
+        },
+        renew_at + 180,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let refunded = entitlements::get(&pool, &products, holder, "team", renew_at + 180)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refunded.extra_seats, 2);
+    assert_eq!(refunded.extra_seats_until, Some(renewed.paid_until));
+}

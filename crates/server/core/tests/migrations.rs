@@ -121,6 +121,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         100,
         "3b74eb1047887bb885f16c71ad0e697647b149465f167a4fb08fb80a9fc750927f70ee47945bdf571cbecd17476418e3",
     ),
+    (
+        101,
+        "56c969485b72a2f7dd55f09395e6ae228cb688e22126cd1b8de07cd0b1ddcf6a54e6202af00316fdaa7bde6c2ec52623",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -221,6 +225,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
         100,
         "3f03d7566880a36ccb341d9807a710e37157f31a4975f270704974752214d9c2d7a8b33b580efb04e04745ae5639f025",
+    ),
+    (
+        101,
+        "b8b1aa5f660dbcf73d32173fdda89965698350ef8302304e13775f50fc2c8959596af5b545117025755566d4866f7d7c",
     ),
 ];
 

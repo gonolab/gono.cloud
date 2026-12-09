@@ -648,10 +648,11 @@ pub async fn fulfil(
         ));
     }
     sqlx::query(
-        "UPDATE orders SET status = 'paid', channel_ref = ?, updated_at = ?, \
+        "UPDATE orders SET status = 'paid', channel_ref = ?, updated_at = ?, paid_at = ?, \
          next_check_at = NULL WHERE id = ? AND status = 'pending'",
     )
     .bind(channel_ref)
+    .bind(now)
     .bind(now)
     .bind(id)
     .execute(&mut *tx)
