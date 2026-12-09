@@ -931,7 +931,8 @@ another device. A WeChat bound to no account is told so, and nothing is granted.
 **Subscription messages.** The server can tell the WeChat bound to an account that a device
 was added to it (`device_added`), that devices were revoked (`device_revoked`), that an
 administrator turned services on (`services_enabled`), and what its auto-renewals do
-(`renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price`, `renewal_ended`;
+(`renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price`, `renewal_ended`,
+`renewal_changed`;
 [Auto-renewal](#auto-renewal)), as one-time subscription messages: the
 mini program asks the user to accept them, and each acceptance lets the server send one
 ([wechat-miniprogram.md](wechat-miniprogram.md#subscription-messages-get-and-post-subscriptions)).
@@ -967,6 +968,7 @@ keywords = { product = "thing1", amount = "amount2", until = "time3", time = "ti
 | `renewal_failed` | `product`, `amount` and `time` as above; `reason`: the channel's words, such as 余额不足 (`thing`). |
 | `renewal_price` | `product` and `time` as above; `price` and `new_price`: the price consented to and the higher one (the types of `amount`); `until`: when auto-renewal ends without consent. |
 | `renewal_ended` | `product` and `time` as above; `reason`: why, such as 多次扣款失败 (`thing`); `until`: the end of the time paid. |
+| `renewal_changed` | `product`, `amount` and `time` as above; `plan`: the name of the plan it renews now, such as 专业版（月付） (`thing`); `amount`: its price per period; `until`: when it is charged next. |
 
 - Every keyword of the template needs a value, or WeChat refuses the message; a value without a
   keyword is left out. `config check` refuses unknown values, keywords of a type that cannot
@@ -1967,13 +1969,14 @@ its `channels` charges.
 - **Upgrades.** An upgrade paid while auto-renewal renews a plan of a lower tier (both
   perpetual licences, or neither) moves auto-renewal to the upgrade's plan. If what the
   account pays for that plan now is not above the price it agreed to, it renews at that price
-  from then on, with a mail. If it is higher, auto-renewal waits for the account's consent as
+  from then on, with a mail and the mini program's `renewal_changed`. If it is higher, auto-renewal waits for the account's consent as
   for any higher price (mail, mini program message, "Accept the new price"), and ends when the
   time paid ends without it (for a perpetual licence, when its update period ends); a plan not
   sold in auto-renewal's currency ends it. A renewal order of the lower plan waiting for its
   charge is closed; one whose charge the channel already took up waits for the channel's
   answer and, paid, renews as it was placed. A full refund of the upgrade moves auto-renewal
-  back to the plan and the price it had before, with a mail, if it still renews the upgrade's
+  back to the plan and the price it had before, with a mail and `renewal_changed`, if it still
+  renews the upgrade's
   plan; a partial refund leaves it on the higher plan. Two upgrades are refunded latest first,
   each moving it back one step. The audit log records `mandate.plan_changed`.
 - **Cancelling.** "Cancel auto-renewal" on the purchase page or in the mini program ends it at

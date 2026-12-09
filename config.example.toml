@@ -477,8 +477,8 @@ key_file = "two-factor.key"
 # keywords = { services = "thing1", time = "time2" }
 # The messages of auto-renewals: renewal_reminder (product, amount, channel, until, time),
 # renewal_charged (product, amount, until, time), renewal_failed (product, amount, reason,
-# time), renewal_price (product, price, new_price, until, time) and renewal_ended (product,
-# reason, until, time).
+# time), renewal_price (product, price, new_price, until, time), renewal_ended (product,
+# reason, until, time) and renewal_changed (product, plan, amount, until, time).
 # [wechat.templates.renewal_charged]
 # id = "Rk3nTq8vW2yZ5aB7cD9eF1gH3jK5mN7pQ9rS1tU3vW5"
 # keywords = { product = "thing1", amount = "amount2", until = "time3", time = "time4" }

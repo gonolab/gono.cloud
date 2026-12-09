@@ -989,6 +989,9 @@ pub struct WeChatTemplates {
     pub renewal_price: Option<WeChatTemplate>,
     /// An auto-renewal ended without the account cancelling it.
     pub renewal_ended: Option<WeChatTemplate>,
+    /// The plan an auto-renewal renews changed without a price to accept (an upgrade, or a
+    /// refund of one).
+    pub renewal_changed: Option<WeChatTemplate>,
 }
 
 impl WeChatTemplates {
@@ -1004,6 +1007,7 @@ impl WeChatTemplates {
             Message::RenewalFailed => self.renewal_failed.as_ref(),
             Message::RenewalPrice => self.renewal_price.as_ref(),
             Message::RenewalEnded => self.renewal_ended.as_ref(),
+            Message::RenewalChanged => self.renewal_changed.as_ref(),
         }
     }
 }

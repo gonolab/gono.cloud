@@ -986,8 +986,8 @@ impl Engine {
 
     /// Tells the account (an organization's payer) that a paid upgrade moved its auto-renewal
     /// to the higher plan (D50): a mail, and the mini program's message of a price to accept
-    /// when the new plan's is higher; an end ([`Followed::Ended`]) as any end. Failures are
-    /// logged.
+    /// when the new plan's is higher, else of the plan it renews now; an end
+    /// ([`Followed::Ended`]) as any end. Failures are logged.
     pub(crate) async fn tell_followed(&self, followed: &Followed) {
         let mandate = followed.mandate();
         tracing::info!(
@@ -1034,11 +1034,38 @@ impl Engine {
                 now,
             )
             .await;
+        } else {
+            self.tell_plan_changed(mandate, now).await;
         }
     }
 
+    /// Queues the mini program's message that `mandate` renews another plan now, at its price
+    /// (`renewal_changed`): after an upgrade moved it without a price to accept, or a refund of
+    /// the upgrade moved it back.
+    async fn tell_plan_changed(&self, mandate: &Mandate, now: i64) {
+        let zh = Lang::Zh;
+        let plan = self
+            .products
+            .plan(&mandate.product, &mandate.plan)
+            .map_or_else(
+                || mandate.plan.clone(),
+                |(_, plan)| crate::files::account::products::plan_name(zh.t(), zh, plan),
+            );
+        let until = mandates::renews_from(&self.db, &self.products, mandate, now)
+            .await
+            .unwrap_or(now);
+        self.tell_mini_program(
+            mandate,
+            Message::RenewalChanged,
+            serde_json::json!({ "plan": plan, "amount": mandate.price, "until": until }),
+            now,
+        )
+        .await;
+    }
+
     /// Tells the account (an organization's payer) that a full refund of the upgrade moved its
-    /// auto-renewal back to the plan before (D50), by mail. Failures are logged.
+    /// auto-renewal back to the plan before (D50), by mail and with the mini program's message
+    /// of the plan it renews now. Failures are logged.
     pub(crate) async fn tell_moved_back(&self, moved: &MovedBack) {
         let mandate = &moved.mandate;
         tracing::info!(
@@ -1047,7 +1074,9 @@ impl Engine {
             plan = %mandate.plan,
             "a mandate moved back from a refunded upgrade"
         );
-        let Some((mailer, to, parts)) = self.renewal_mail(mandate, db::unix_now()).await else {
+        let now = db::unix_now();
+        self.tell_plan_changed(mandate, now).await;
+        let Some((mailer, to, parts)) = self.renewal_mail(mandate, now).await else {
             return;
         };
         let name = |lang: Lang, id: &str| {

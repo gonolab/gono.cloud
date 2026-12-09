@@ -451,6 +451,7 @@ async fn alice_subscribes(f: &Fixture, sends: usize) {
         Message::RenewalFailed,
         Message::RenewalPrice,
         Message::RenewalEnded,
+        Message::RenewalChanged,
     ]
     .into_iter()
     .map(|message| (message, "tpl"))
@@ -1333,6 +1334,54 @@ async fn devices_send_store_receipts_and_notifications_renew_them() {
 }
 
 #[tokio::test]
+async fn an_upgrade_at_the_price_agreed_moves_auto_renewal_and_tells_the_mini_program() {
+    let (f, signer, _mailer) = renewing().await;
+    alice_subscribes(&f, 1).await;
+    // A month of basic, renewing automatically at a price agreed as high as pro monthly's.
+    super::commerce::paid(&f, orders::Kind::Plan, "month", 1).await;
+    let active = signed(&f, "month", 3000).await;
+
+    let upgrade = orders::create(
+        &f.state.db,
+        &f.state.products,
+        &orders::NewOrder {
+            user_id: alice(&f).await,
+            product: "example-app",
+            kind: orders::Kind::Upgrade,
+            plan: "pro-month",
+            quantity: 1,
+            currency: "CNY",
+            coupon: None,
+            channel: CHANNEL,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    signer.pay(&upgrade.number);
+    let paid = Engine::of(&f.state).check(&upgrade, None).await.unwrap();
+    assert_eq!(paid.status, Status::Paid);
+
+    // No price to accept: it renews pro monthly at once, and the mini program says so.
+    let moved = mandate(&f, active.id).await;
+    assert_eq!(
+        (
+            moved.plan.as_str(),
+            moved.state,
+            moved.price,
+            moved.new_price
+        ),
+        ("pro-month", MandateState::Active, 3000, None)
+    );
+    let told = queued(&f).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, Message::RenewalChanged);
+    assert_eq!(told[0].1["plan"], "Pro monthly");
+    assert_eq!(told[0].1["amount"], 3000);
+}
+
+#[tokio::test]
 async fn an_upgrade_moves_auto_renewal_to_the_higher_plan_and_asks_for_its_price() {
     let (f, signer, mailer) = renewing().await;
     let mut browser = Browser::new(&f.state);
@@ -1438,4 +1487,11 @@ async fn an_upgrade_moves_auto_renewal_to_the_higher_plan_and_asks_for_its_price
     ] {
         assert!(sent[1].text.contains(said), "{said} in {}", sent[1].text);
     }
+    // The mini program is told too: the plan it renews now, at its price.
+    let told = queued(&f).await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[1].0, Message::RenewalChanged);
+    assert_eq!(told[1].1["plan"], "Monthly");
+    assert_eq!(told[1].1["amount"], 1000);
+    assert!(told[1].1["until"].as_i64().unwrap() > 0, "{told:?}");
 }

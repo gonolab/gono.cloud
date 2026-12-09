@@ -1,6 +1,6 @@
 -- Subscription messages of auto-renewal (docs/wechat-miniprogram.md, "Subscription messages"):
--- `renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price` and `renewal_ended`
--- join the messages of migration 2. `../mysql/0060_renewal_messages.sql` is its MySQL twin.
+-- `renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price`, `renewal_ended` and
+-- `renewal_changed` join the messages of migration 2. `../mysql/0060_renewal_messages.sql` is its MySQL twin.
 --
 -- SQLite cannot change a CHECK constraint, so `mp_subscriptions` and `mp_messages` are rebuilt
 -- with the longer list, as migration 2 made them otherwise. No table refers to them, so the
@@ -11,7 +11,8 @@ CREATE TABLE mp_subscriptions_new (
     message     TEXT    NOT NULL COLLATE BINARY
                         CHECK (message IN ('device_added', 'device_revoked', 'services_enabled',
                                            'renewal_reminder', 'renewal_charged',
-                                           'renewal_failed', 'renewal_price', 'renewal_ended')),
+                                           'renewal_failed', 'renewal_price', 'renewal_ended',
+                                           'renewal_changed')),
     template_id TEXT    NOT NULL COLLATE BINARY CHECK (length(template_id) BETWEEN 1 AND 128),
     remaining   INTEGER NOT NULL CHECK (remaining > 0),
     updated_at  INTEGER NOT NULL,
@@ -28,7 +29,8 @@ CREATE TABLE mp_messages_new (
     message     TEXT    NOT NULL COLLATE BINARY
                         CHECK (message IN ('device_added', 'device_revoked', 'services_enabled',
                                            'renewal_reminder', 'renewal_charged',
-                                           'renewal_failed', 'renewal_price', 'renewal_ended')),
+                                           'renewal_failed', 'renewal_price', 'renewal_ended',
+                                           'renewal_changed')),
     template_id TEXT    NOT NULL COLLATE BINARY CHECK (length(template_id) BETWEEN 1 AND 128),
     -- What the message says, as a JSON object; see migration 2.
     body        TEXT    NOT NULL,

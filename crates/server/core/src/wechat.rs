@@ -1237,11 +1237,15 @@ pub enum Message {
     RenewalPrice,
     /// An auto-renewal ended without the account cancelling it.
     RenewalEnded,
+    /// The plan an auto-renewal renews changed without a price to accept: an upgrade moved it
+    /// to the higher plan at a price not above the one agreed, or a full refund of the upgrade
+    /// moved it back (D50).
+    RenewalChanged,
 }
 
 impl Message {
     /// Every message, in the order of the configuration.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::DeviceAdded,
         Self::DeviceRevoked,
         Self::ServicesEnabled,
@@ -1250,11 +1254,12 @@ impl Message {
         Self::RenewalFailed,
         Self::RenewalPrice,
         Self::RenewalEnded,
+        Self::RenewalChanged,
     ];
 
     /// The stored form and the name in the configuration and the API: `device_added`,
     /// `device_revoked`, `services_enabled`, `renewal_reminder`, `renewal_charged`,
-    /// `renewal_failed`, `renewal_price`, `renewal_ended`.
+    /// `renewal_failed`, `renewal_price`, `renewal_ended`, `renewal_changed`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DeviceAdded => "device_added",
@@ -1265,6 +1270,7 @@ impl Message {
             Self::RenewalFailed => "renewal_failed",
             Self::RenewalPrice => "renewal_price",
             Self::RenewalEnded => "renewal_ended",
+            Self::RenewalChanged => "renewal_changed",
         }
     }
 
@@ -1323,6 +1329,14 @@ impl Message {
                 ("product", THING),
                 // Why: `多次扣款失败`, longer than a `phrase` takes.
                 ("reason", THING),
+                ("until", TIME),
+                ("time", TIME),
+            ],
+            Self::RenewalChanged => &[
+                ("product", THING),
+                // The plan it renews now, by its name.
+                ("plan", THING),
+                ("amount", AMOUNT),
                 ("until", TIME),
                 ("time", TIME),
             ],

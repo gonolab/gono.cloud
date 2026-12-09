@@ -26,7 +26,8 @@ SET @gono_alter = IF(@gono_check IS NULL, 'DO 0',
     CONCAT('ALTER TABLE mp_subscriptions DROP CHECK `', @gono_check, '`, ',
            'ADD CONSTRAINT mp_subscriptions_message CHECK (message IN (''device_added'', ',
            '''device_revoked'', ''services_enabled'', ''renewal_reminder'', ',
-           '''renewal_charged'', ''renewal_failed'', ''renewal_price'', ''renewal_ended''))'));
+           '''renewal_charged'', ''renewal_failed'', ''renewal_price'', ''renewal_ended'', ',
+           '''renewal_changed''))'));
 PREPARE gono_statement FROM @gono_alter;
 EXECUTE gono_statement;
 DEALLOCATE PREPARE gono_statement;
@@ -48,7 +49,8 @@ SET @gono_alter = IF(@gono_check IS NULL, 'DO 0',
     CONCAT('ALTER TABLE mp_messages DROP CHECK `', @gono_check, '`, ',
            'ADD CONSTRAINT mp_messages_message CHECK (message IN (''device_added'', ',
            '''device_revoked'', ''services_enabled'', ''renewal_reminder'', ',
-           '''renewal_charged'', ''renewal_failed'', ''renewal_price'', ''renewal_ended''))'));
+           '''renewal_charged'', ''renewal_failed'', ''renewal_price'', ''renewal_ended'', ',
+           '''renewal_changed''))'));
 PREPARE gono_statement FROM @gono_alter;
 EXECUTE gono_statement;
 DEALLOCATE PREPARE gono_statement;

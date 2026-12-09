@@ -375,8 +375,8 @@ a MySQL database with `mysqldump` before upgrading**.
   live one, at its channel too; `gono-cloud mandates list`, `show` and `cancel` do the same. The
   end reason is `admin`, the account is told, and the audit log names the admin or the CLI.
 - **Mini program messages of auto-renewal** (`docs/wechat-miniprogram.md`, "Subscription
-  messages"): `renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price` and
-  `renewal_ended` templates in `[wechat.templates]`, sent beside the mails to a WeChat that
+  messages"): `renewal_reminder`, `renewal_charged`, `renewal_failed`, `renewal_price`,
+  `renewal_ended` and `renewal_changed` templates in `[wechat.templates]`, sent beside the mails to a WeChat that
   accepted them and opening the product's page. The renewal reminder runs without `[smtp]` when
   those templates are set.
 - Perpetual plans have their own date: the purchase page's column says "Updates until, if
@@ -493,11 +493,11 @@ a MySQL database with `mysqldump` before upgrading**.
 - **Auto-renewal follows an upgrade** (`docs/deployment.md`, "Auto-renewal"): an upgrade paid
   while auto-renewal renews a plan of a lower tier, of an account or an organization, perpetual
   licences included, moves it to the upgrade's plan. At a price not above the one agreed to it
-  renews at that price, with a mail; a higher one waits for consent (mail, mini program
-  message, "Accept the new price"; for a perpetual licence until its update period ends); a plan
+  renews at that price, with a mail and the mini program's `renewal_changed`; a higher one
+  waits for consent (mail, mini program message, "Accept the new price"; for a perpetual licence until its update period ends); a plan
   not sold in its currency ends it. A renewal waiting for its charge is closed, unless the
   channel already took the charge up. A full refund of the upgrade moves it back to the plan and
-  price before, with a mail; two upgrades are refunded latest first, each moving it back a step.
+  price before, with a mail and `renewal_changed`; two upgrades are refunded latest first, each moving it back a step.
   Audited as `mandate.plan_changed`.
 - Migration 86: `payment_mandates.upgrade_order_id`, `plan_before` and `price_before`.
 - Migration 100: `mandate_upgrades`, the plan and price before each upgrade that moved a

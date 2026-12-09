@@ -538,6 +538,9 @@ struct Renewal {
     channel: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    /// The name of the plan an auto-renewal renews now (`renewal_changed`).
+    #[serde(default)]
+    plan: Option<String>,
     #[serde(default)]
     until: Option<i64>,
     at: i64,
@@ -554,6 +557,10 @@ fn said_renewal(message: Message, body: &str) -> Option<Said> {
             values.push(("new_price", amount(renewal.new_amount)?));
         }
         Message::RenewalEnded => values.push(("reason", renewal.reason.clone()?)),
+        Message::RenewalChanged => {
+            values.push(("plan", renewal.plan.clone()?));
+            values.push(("amount", amount(renewal.amount)?));
+        }
         _ => values.push(("amount", amount(renewal.amount)?)),
     }
     if message == Message::RenewalFailed {
@@ -633,7 +640,8 @@ fn said(message: Message, body: &str) -> Option<Said> {
         | Message::RenewalCharged
         | Message::RenewalFailed
         | Message::RenewalPrice
-        | Message::RenewalEnded => said_renewal(message, body),
+        | Message::RenewalEnded
+        | Message::RenewalChanged => said_renewal(message, body),
     }
 }
 
@@ -943,6 +951,24 @@ mod tests {
             serde_json::json!({
                 "thing1": { "value": "示例应用" },
                 "thing2": { "value": "多次扣款失败" },
+            })
+        );
+        assert_eq!(
+            data(
+                Message::RenewalChanged,
+                serde_json::json!({ "plan": "专业版", "amount": 3000, "until": UNTIL }),
+                &[
+                    ("product", "thing1"),
+                    ("plan", "thing2"),
+                    ("amount", "amount3"),
+                    ("until", "date4"),
+                ],
+            ),
+            serde_json::json!({
+                "thing1": { "value": "示例应用" },
+                "thing2": { "value": "专业版" },
+                "amount3": { "value": "¥30.00" },
+                "date4": { "value": "2025年12月11日" },
             })
         );
         // A body without the value a message needs does not read.

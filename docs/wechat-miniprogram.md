@@ -842,7 +842,9 @@ auto-renewal of the product, or `null`:
 price went up to `new_price`: nothing is charged until the user accepts; without that the
 subscription ends at `paid_until`). An upgrade moves auto-renewal of a lower plan to the
 upgrade's plan: `plan` changes, and a higher price of that plan waits for consent the same
-way, with the `renewal_price` message.
+way, with the `renewal_price` message; otherwise it renews at its price, with the
+`renewal_changed` message. A full refund of the upgrade moves it back to the plan and price
+before, with `renewal_changed` too.
 
 **`POST /gono/v1/wechat/products/<product>/renewal`**
 `{"plan", "currency", "coupon", "channel", "trial", "organization", "agree"}`: once the user
@@ -1216,6 +1218,7 @@ With `[wechat.templates]` the server sends one-time subscription messages
 | `renewal_failed` | An auto-renewal charge failed and is tried again. | The product, the amount, why (the channel's words, such as 余额不足), the time. | The product's page |
 | `renewal_price` | The price of an auto-renewal went up and waits for the user's consent. | The product, the price, the new price, the end of the time paid (auto-renewal ends then without consent), the time. | The product's page |
 | `renewal_ended` | Auto-renewal ended without the user cancelling it: charges failed, a higher price was not accepted, the plan is no longer sold, it was cancelled in WeChat, or by the operator. | The product, why (多次扣款失败, 未接受新价格, 该时长已停售, 已被取消, 已被运营方取消), the end of the time paid, the time. | The product's page |
+| `renewal_changed` | Auto-renewal renews another plan without a price to accept: an upgrade moved it to the upgrade's plan, or a full refund of the upgrade moved it back. | The product, the plan it renews now, its price per period, when it is charged next, the time. | The product's page |
 
 Each acceptance of a template lets the server send one message of it, at any later time.
 WeChat does not tell the server how many the user has, so the mini program reports what the
