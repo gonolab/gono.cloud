@@ -1039,6 +1039,131 @@ async fn an_overdue_organization_bill_leaves_its_seats() {
     );
 }
 
+/// An issued bill of `user_id` for the `metered` product of `amount`, due at `due_at`.
+async fn issued_bill(pool: &Pool, user_id: i64, amount: i64, due_at: i64) {
+    let mut tx = db::begin_immediate(pool).await.unwrap();
+    let id = db::next_id(&mut tx, "bills").await.unwrap();
+    sqlx::query(
+        "INSERT INTO bills (id, number, user_id, product, currency, period_start, period_end, \
+         amount, state, issued_at, due_at, created_at, updated_at) \
+         VALUES (?, ?, ?, 'metered', 'CNY', ?, ?, ?, 'issued', ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(format!("{}{id:06}", bills::NUMBER_PREFIX))
+    .bind(user_id)
+    .bind(due_at - 40 * DAY)
+    .bind(due_at - 10 * DAY)
+    .bind(amount)
+    .bind(due_at - 7 * DAY)
+    .bind(due_at)
+    .bind(due_at - 7 * DAY)
+    .bind(due_at - 7 * DAY)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_the_billing_account_that_pays_closes_metered_services_when_overdue() {
+    let (_dir, pool) = fixture().await;
+    let products = &*METERED;
+    metering::keep_services(&pool, products).await.unwrap();
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let carol = user(&pool, "carol").await;
+    let acme = organizations::create(&pool, "Acme", alice, &by(), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    join(&pool, acme.id, bob, NOW).await;
+    join(&pool, acme.id, carol, NOW).await;
+    for user_id in [acme.holder_id, bob, carol] {
+        credits::set_currency(&pool, user_id, "metered", "CNY", Actor::Admin.into(), NOW)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    credits::set_postpaid(
+        &pool,
+        acme.holder_id,
+        "metered",
+        true,
+        None,
+        Actor::Admin.into(),
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(services(&pool, carol).await, Services::ALL);
+
+    // Carol's own bill of before she joined turns overdue: the organization pays her usage now,
+    // so her metered services stay open.
+    let due = NOW + DAY;
+    issued_bill(&pool, carol, 500, due).await;
+    let overdue = bills::mark_overdue(&pool, products, due, 10).await.unwrap();
+    assert_eq!(overdue.len(), 1);
+    assert_eq!(
+        credits::get(&pool, carol, "metered")
+            .await
+            .unwrap()
+            .unwrap()
+            .limit(),
+        Some(Limit::Overdue)
+    );
+    assert_eq!(services(&pool, carol).await, Services::ALL);
+    assert!(
+        credits::unfunded_among(&pool, &[carol])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // The organization's bill turns overdue: its members' metered services close.
+    let due = due + DAY;
+    issued_bill(&pool, acme.holder_id, 800, due).await;
+    let overdue = bills::mark_overdue(&pool, products, due, 10).await.unwrap();
+    assert_eq!(overdue.len(), 1);
+    assert_eq!(services(&pool, bob).await, of(&[Service::Direct]));
+    assert_eq!(services(&pool, carol).await, of(&[Service::Direct]));
+    let mut unfunded = credits::unfunded_among(&pool, &[bob, carol]).await.unwrap();
+    unfunded.sort_unstable();
+    assert_eq!(unfunded, [bob, carol]);
+
+    // It stops paying its members' usage; Bob pays his with credits of his own, which the
+    // organization's overdue bill does not close.
+    credits::set_postpaid(
+        &pool,
+        acme.holder_id,
+        "metered",
+        false,
+        None,
+        Actor::Admin.into(),
+        due + 60,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    credits::adjust(
+        &pool,
+        bob,
+        "metered",
+        1000,
+        None,
+        Actor::Admin.into(),
+        due + 120,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(services(&pool, bob).await, Services::ALL);
+    assert_eq!(
+        credits::unfunded_among(&pool, &[bob, carol]).await.unwrap(),
+        [carol]
+    );
+}
+
 /// The pending events of `user_id` as (kind, reason), oldest first.
 async fn events_of(pool: &Pool, user_id: i64) -> Vec<(String, String)> {
     events::list(pool, false, 1000)

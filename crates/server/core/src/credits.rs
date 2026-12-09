@@ -22,8 +22,10 @@
 //!   its devices at the limited rate, and its file services (the web files, WebDAV, S3) are
 //!   closed with the grace period of D18 ([`crate::quota::Reason::Unfunded`]). What
 //!   entitlements and other products grant and an admin's switches stay (D15: an overdue bill
-//!   downgrades its product's metered services only, [`crate::services::overdue_bill!`]). A
-//!   top-up, a payment or an admin lifts it at once.
+//!   downgrades its product's metered services only, [`crate::services::metering_funded!`]),
+//!   and only for the accounts whose usage the limited billing account pays now (D52: an
+//!   organization's postpaid members, or the account itself while it pays for itself). A
+//!   top-up, a payment or an admin lifts it at once; a new month lifts a cap's ([`lift_caps`]).
 //! - **Low credits.** A balance below a fifth of the last top-up is low: the account is told
 //!   once (event `credits.low`, a mail) until the next top-up.
 
@@ -247,9 +249,10 @@ pub async fn limited(pool: &Pool, limit: i64) -> Result<Vec<Account>> {
 }
 
 /// Of `users`, those whose file services lapsed for want of payment: a product with meters
-/// grants a file service (the web files, WebDAV or S3), the account's billing account of that
-/// product is limited (its credits ran out, its cap is reached or a bill is overdue), and no
-/// file service is open to it now, by the expression every check reads
+/// grants a file service (the web files, WebDAV or S3), the billing account of that product
+/// that pays for the account's usage now is limited (its credits ran out, its cap is reached or
+/// a bill of it is overdue; D52: its own while it pays for itself, its postpaid organization's
+/// otherwise), and no file service is open to it now, by the expression every check reads
 /// ([`crate::services::effective!`]): an admin's switch, an entitlement's grant or another
 /// product's metering keeps them (D15).
 pub async fn unfunded_among(pool: &Pool, users: &[i64]) -> Result<Vec<i64>> {
@@ -257,18 +260,16 @@ pub async fn unfunded_among(pool: &Pool, users: &[i64]) -> Result<Vec<i64>> {
     for chunk in users.chunks(db::MAX_LIST) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
         // A product's metering gave file services, and the billing account of the product that
-        // pays for it (its own, or its postpaid organization's) is limited, or a bill of the
-        // product, its own or its organization's, is overdue.
+        // pays for it (its own, or its postpaid organization's) is limited.
         let sql = format!(
             "SELECT u.id FROM users u WHERE u.id IN ({placeholders}) \
              AND EXISTS (SELECT 1 FROM metered_services ms \
                          WHERE ms.service IN ('files', 'webdav', 's3') \
-                         AND (EXISTS (SELECT 1 FROM billing_accounts b \
-                                      WHERE b.product = ms.product AND b.user_id = {} \
-                                      AND b.limited_since IS NOT NULL) OR {})) \
+                         AND EXISTS (SELECT 1 FROM billing_accounts b \
+                                     WHERE b.product = ms.product AND b.user_id = {} \
+                                     AND b.limited_since IS NOT NULL)) \
              AND NOT {} AND NOT {} AND NOT {}",
             crate::services::billed_to!("ms.product"),
-            crate::services::overdue_bill!("ms.product"),
             crate::services::effective!("files"),
             crate::services::effective!("webdav"),
             crate::services::effective!("s3"),
