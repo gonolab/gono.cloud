@@ -895,6 +895,50 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
 /// An overdue bill downgrades what metered usage grants only (D15, design 6.2): what an
 /// entitlement grants stays open, so the account keeps its files and no grace period starts.
 #[tokio::test]
+async fn a_cap_reached_in_one_month_is_lifted_in_the_next() {
+    let (_dir, pool) = fixture().await;
+    let dave = user_with(&pool, "dave", Services::NONE).await;
+    let erin = user_with(&pool, "erin", Services::NONE).await;
+    for user_id in [dave, erin] {
+        credits::set_currency(&pool, user_id, PRODUCT, "CNY", Actor::Admin.into(), NOW)
+            .await
+            .unwrap()
+            .unwrap();
+        credits::set_postpaid(
+            &pool,
+            user_id,
+            PRODUCT,
+            true,
+            Some(1000),
+            Actor::Admin.into(),
+            NOW,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    // Dave's ¥12 of relaying reaches his ¥10 cap: limited for the rest of the month.
+    let hour = metering::hour_of(NOW);
+    count(&pool, "a", hour, dave, Meter::RelayBytes, 15 * GB).await;
+    count(&pool, "a", hour, erin, Meter::RelayBytes, GB).await;
+    charge(&pool, after(hour)).await;
+    assert_eq!(limit(&pool, dave).await, Some(Limit::Cap));
+    assert_eq!(services(&pool, dave).await, FREE_TIER);
+    let (_, end) = metering::month_of(NOW, 8 * HOUR);
+    assert!(credits::lift_caps(&pool, end - 1).await.unwrap().is_empty());
+    assert_eq!(limit(&pool, dave).await, Some(Limit::Cap));
+
+    // The next month gives the cap back, though his closed services used nothing to charge.
+    assert_eq!(
+        credits::lift_caps(&pool, end).await.unwrap(),
+        [(dave, PRODUCT.to_owned())]
+    );
+    assert_eq!(limit(&pool, dave).await, None);
+    assert_eq!(services(&pool, dave).await, Services::ALL);
+    assert!(credits::lift_caps(&pool, end).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn overdue_bills_leave_what_entitlements_grant() {
     let (_dir, pool) = fixture().await;
     let products = &*WITH_MEMBERSHIP;

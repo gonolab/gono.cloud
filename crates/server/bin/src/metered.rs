@@ -168,6 +168,15 @@ impl Metering {
                 }
             }
         }
+        // A new month gives a capped account its cap again.
+        match credits::lift_caps(&self.db, now).await {
+            Ok(lifted) => {
+                for (user, product) in &lifted {
+                    tracing::info!(user, product, "a new month lifted a cap's limit");
+                }
+            }
+            Err(err) => tracing::warn!(error = %err, "cannot lift the limits of caps"),
+        }
         match bills::issue_due(&self.db, &self.products, self.due_days, now, PER_PASS).await {
             Ok(issued) => {
                 if !issued.is_empty() {

@@ -664,6 +664,35 @@ pub async fn refresh_in(
     }))
 }
 
+/// Lifts the limit of the postpaid billing accounts that their cap limited ([`Limit::Cap`])
+/// while the month whose bill reached it ran, once a new month gives them their cap again at
+/// `now` (months of each product's sale): an account whose metered services are closed uses
+/// nothing, so no charge would [`refresh_in`] it. The metered job runs it each pass. Returns the
+/// accounts and products whose limit changed.
+pub async fn lift_caps(pool: &Pool, now: i64) -> Result<Vec<(i64, String)>> {
+    let due: Vec<(i64, Text)> = sqlx::query_as(
+        "SELECT a.user_id, a.product FROM billing_accounts a WHERE a.limited_reason = 'cap' \
+         AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.user_id = a.user_id \
+         AND b.product = a.product AND b.state = 'open' AND b.period_start <= ? \
+         AND b.period_end > ? AND a.cap IS NOT NULL AND b.amount >= a.cap) \
+         ORDER BY a.user_id, a.product",
+    )
+    .bind(now)
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    let mut lifted = Vec::with_capacity(due.len());
+    for (user_id, product) in due {
+        let mut tx = db::begin_immediate(pool).await?;
+        let changed = refresh_in(&mut tx, user_id, &product.0, now).await?;
+        tx.commit().await?;
+        if changed.is_some() {
+            lifted.push((user_id, product.0));
+        }
+    }
+    Ok(lifted)
+}
+
 /// Who changes a billing account, for the audit log.
 #[derive(Debug, Clone, Copy)]
 pub struct By<'a> {
