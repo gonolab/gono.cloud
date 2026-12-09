@@ -526,3 +526,58 @@ async fn a_perpetual_upgrade_moves_a_mandate_of_the_lower_licence() {
     assert_eq!(moved.plan, "pro");
     assert_eq!((moved.price, moved.new_price), (6_800, Some(12_800)));
 }
+
+#[tokio::test]
+async fn a_renewal_whose_charge_is_under_way_waits_for_its_channel_when_the_mandate_moves() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let alice = user(&pool, "alice").await;
+    let (_, basic, _) = buy(
+        &pool,
+        &products,
+        alice,
+        ("app", Kind::Plan, "month"),
+        "CNY",
+        NOW,
+    )
+    .await;
+    let mandate = signed(&pool, alice, "app", "month", 1_000, NOW).await;
+    let renew_at = basic.paid_until - mandates::RENEW_LEAD_SECS;
+    let Placed::Order(renewal) = mandates::place_renewal(&pool, &products, mandate.id, renew_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no renewal order");
+    };
+    // The channel reports the charge under way.
+    assert!(
+        orders::set_payment(&pool, renewal.id, "mandate", None, renew_at + 10)
+            .await
+            .unwrap()
+    );
+
+    let at = renew_at + 60;
+    let (_, _, followed) = buy(
+        &pool,
+        &products,
+        alice,
+        ("app", Kind::Upgrade, "pro-month"),
+        "CNY",
+        at,
+    )
+    .await;
+    let Some(Followed::Consent { mandate: moved, .. }) = followed else {
+        panic!("{followed:?}");
+    };
+    assert_eq!(moved.renewal_order_id, None);
+    // Not closed: the channel may have taken the money. Its check is due now.
+    let pending = orders::get(&pool, renewal.id).await.unwrap().unwrap();
+    assert_eq!(pending.status, Status::Pending);
+    assert!(
+        orders::due(&pool, at, 10)
+            .await
+            .unwrap()
+            .iter()
+            .any(|due| due.id == renewal.id)
+    );
+}

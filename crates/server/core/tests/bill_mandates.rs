@@ -508,10 +508,18 @@ async fn a_failed_collection_leaves_the_bill_to_its_page() {
             .unwrap()
             .unwrap();
         assert!(open.state.unpaid());
-        let own = bills::order(&pool, &products, bob, &issued.number, CHANNEL, issued_at)
-            .await
-            .unwrap()
-            .unwrap();
+        let own = bills::order(
+            &pool,
+            &products,
+            bob,
+            &issued.number,
+            CHANNEL,
+            None,
+            issued_at,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         orders::fulfil(
             &pool,
             &products,
@@ -897,4 +905,223 @@ async fn each_metered_product_has_its_own_mandate_of_bills() {
             review.endings
         );
     }
+}
+
+#[tokio::test]
+async fn a_bill_being_collected_waits_for_the_answer_to_its_charge() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let bob = user(&pool, "bob").await;
+    postpaid(&pool, bob, None).await;
+    let mandate = signed(
+        &pool,
+        bob,
+        Pays::Bills,
+        "metered",
+        mandates::BILLS_PLAN,
+        20_000,
+        NOW,
+    )
+    .await;
+    let issued_at = NOW + 2 * DAY;
+    let issued = bill(&pool, bob, 5_000, NOW, issued_at).await;
+    assert!(matches!(
+        mandates::collect_bill(&pool, &issued, issued_at)
+            .await
+            .unwrap(),
+        Collected::Collecting(_)
+    ));
+    // Its page takes no payment while the mandate collects it.
+    assert!(matches!(
+        bills::order(
+            &pool,
+            &products,
+            bob,
+            &issued.number,
+            CHANNEL,
+            None,
+            issued_at
+        )
+        .await
+        .unwrap(),
+        Err(bills::Refused::Collecting)
+    ));
+    let PlacedBill::Order(order) = mandates::place_bill(&pool, &products, mandate.id, issued_at)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    // The channel reports the charge under way.
+    assert!(
+        orders::set_payment(&pool, order.id, "mandate", None, issued_at + 10)
+            .await
+            .unwrap()
+    );
+    // Past its due date it is not overdue: the charge may still succeed.
+    let late = issued_at + 8 * DAY;
+    assert!(
+        bills::mark_overdue(&pool, &products, late, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Ending the mandate does not close the charge under way: its channel is asked first.
+    mandates::end(
+        &pool,
+        &products,
+        mandate.id,
+        EndReason::Account,
+        Actor::User,
+        None,
+        late,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let pending = orders::get(&pool, order.id).await.unwrap().unwrap();
+    assert_eq!(pending.status, Status::Pending);
+    assert!(
+        orders::due(&pool, late, 10)
+            .await
+            .unwrap()
+            .iter()
+            .any(|due| due.id == order.id)
+    );
+    assert_eq!(
+        collection(&pool, &issued).await,
+        Some(Collection::Collecting)
+    );
+    assert!(
+        bills::mark_overdue(&pool, &products, late, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The channel says it was not paid: closed, the bill goes back to its page and turns
+    // overdue, and the page takes its payment again.
+    assert!(orders::close(&pool, order.id, late + 60).await.unwrap());
+    assert_eq!(collection(&pool, &issued).await, None);
+    let overdue = bills::mark_overdue(&pool, &products, late + 60, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        overdue.iter().map(|bill| bill.id).collect::<Vec<_>>(),
+        [issued.id]
+    );
+    assert!(
+        bills::order(
+            &pool,
+            &products,
+            bob,
+            &issued.number,
+            CHANNEL,
+            None,
+            late + 60
+        )
+        .await
+        .unwrap()
+        .is_ok()
+    );
+
+    // A charge under way that succeeds after its mandate ended still collects the bill.
+    let at = late + DAY;
+    let second = signed(
+        &pool,
+        bob,
+        Pays::Bills,
+        "metered",
+        mandates::BILLS_PLAN,
+        20_000,
+        at,
+    )
+    .await;
+    let issued = bill(&pool, bob, 6_000, at, at + 60).await;
+    mandates::collect_bill(&pool, &issued, at + 60)
+        .await
+        .unwrap();
+    let PlacedBill::Order(order) = mandates::place_bill(&pool, &products, second.id, at + 60)
+        .await
+        .unwrap()
+    else {
+        panic!("no order");
+    };
+    orders::set_payment(&pool, order.id, "mandate", None, at + 70)
+        .await
+        .unwrap();
+    mandates::end(
+        &pool,
+        &products,
+        second.id,
+        EndReason::Account,
+        Actor::User,
+        None,
+        at + 80,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    orders::fulfil(&pool, &products, order.id, "T-late", None, at + 90)
+        .await
+        .unwrap();
+    let paid = bills::get(&pool, issued.id).await.unwrap().unwrap();
+    assert_eq!(paid.state, bills::State::Paid);
+    assert_eq!(
+        collection(&pool, &issued).await,
+        Some(Collection::Collected)
+    );
+}
+
+#[tokio::test]
+async fn a_bill_paid_on_its_page_is_not_collected_meanwhile() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let bob = user(&pool, "bob").await;
+    postpaid(&pool, bob, None).await;
+    signed(
+        &pool,
+        bob,
+        Pays::Bills,
+        "metered",
+        mandates::BILLS_PLAN,
+        20_000,
+        NOW,
+    )
+    .await;
+    // The bill's page placed an order before the mandate looked at the bill (the instance
+    // stopped between issuing and collecting, say).
+    let issued_at = NOW + 2 * DAY;
+    let issued = bill(&pool, bob, 5_000, NOW, issued_at).await;
+    let own = bills::order(
+        &pool,
+        &products,
+        bob,
+        &issued.number,
+        CHANNEL,
+        None,
+        issued_at,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(bills::uncollected(&pool, 10).await.unwrap().is_empty());
+    assert_eq!(
+        mandates::collect_bill(&pool, &issued, issued_at + 60)
+            .await
+            .unwrap(),
+        Collected::Paying
+    );
+    assert_eq!(collection(&pool, &issued).await, None);
+    // Not paid there: the sweep finds the bill again.
+    assert!(orders::close(&pool, own.id, issued_at + 120).await.unwrap());
+    assert_eq!(
+        bills::uncollected(&pool, 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|bill| bill.id)
+            .collect::<Vec<_>>(),
+        [issued.id]
+    );
 }

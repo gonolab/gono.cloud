@@ -309,6 +309,10 @@ impl Metering {
                 mandate = mandate.id,
                 "a bill is above its mandate's cap; it is paid on its page"
             ),
+            Ok(Collected::Paying) => tracing::info!(
+                bill = %bill.number,
+                "a bill is being paid on its page; it is collected only if that payment fails"
+            ),
             Ok(Collected::NoMandate) => {}
             Err(err) => tracing::warn!(
                 bill = %bill.number,

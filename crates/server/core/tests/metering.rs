@@ -806,6 +806,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
         dave,
         &bill.number,
         "example-pay",
+        None,
         overdue_at,
     )
     .await
@@ -816,9 +817,17 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
         (1000, bill.number.as_str())
     );
     assert_eq!(
-        bills::order(&pool, products, dave, "B1NOPE", "example-pay", overdue_at)
-            .await
-            .unwrap(),
+        bills::order(
+            &pool,
+            products,
+            dave,
+            "B1NOPE",
+            "example-pay",
+            None,
+            overdue_at
+        )
+        .await
+        .unwrap(),
         Err(bills::Refused::NotFound)
     );
     pay(&pool, &order, overdue_at + 60).await;
@@ -834,6 +843,7 @@ async fn postpaid_usage_is_billed_monthly_up_to_the_cap() {
             dave,
             &bill.number,
             "example-pay",
+            None,
             overdue_at
         )
         .await

@@ -824,20 +824,16 @@ async fn end_in(
     .execute(&mut **tx)
     .await?;
     if let Some(order) = mandate.renewal_order_id {
-        sqlx::query(
-            "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
-             WHERE id = ? AND status = 'pending'",
-        )
-        .bind(now)
-        .bind(order)
-        .execute(&mut **tx)
-        .await?;
+        let_go_in(tx, order, now).await?;
     }
     if mandate.pays == Pays::Bills {
-        // The bills it was to charge go back to their pages, which take their payment again.
+        // The bills it was to charge go back to their pages, which take their payment again;
+        // one whose charge is under way waits for the channel's answer (`let_go_in`).
         sqlx::query(
             "UPDATE bills SET collection = NULL, updated_at = ? WHERE mandate_id = ? \
-             AND collection = 'collecting'",
+             AND collection = 'collecting' AND NOT EXISTS (SELECT 1 FROM orders o \
+             WHERE o.mandate_id = bills.mandate_id AND o.user_id = bills.user_id \
+             AND o.plan = bills.number AND o.status = 'pending' AND o.pay_method IS NOT NULL)",
         )
         .bind(now)
         .bind(mandate.id)
@@ -883,6 +879,34 @@ async fn end_in(
         }
     }
     Ok(())
+}
+
+/// Lets go of order `order_id`, which a live mandate charged a period or a bill with, inside
+/// `tx`, as the mandate ends or moves to another plan: an order whose charge never started is
+/// closed; one the channel was asked to charge (`pay_method` set) stays pending, and the payment
+/// watcher asks the channel about it now. The channel may have taken the charge: the order is
+/// fulfilled if it says paid, and closed once it says not ([`crate::orders::close`] then lets the
+/// bill it pays go back to its page). Returns whether the charge is under way.
+async fn let_go_in(tx: &mut Tx, order_id: i64, now: i64) -> Result<bool> {
+    sqlx::query(
+        "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
+         WHERE id = ? AND status = 'pending' AND pay_method IS NULL",
+    )
+    .bind(now)
+    .bind(order_id)
+    .execute(&mut **tx)
+    .await?;
+    let charging = sqlx::query(
+        "UPDATE orders SET next_check_at = ? WHERE id = ? AND status = 'pending' \
+         AND pay_method IS NOT NULL",
+    )
+    .bind(now)
+    .bind(order_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1;
+    Ok(charging)
 }
 
 /// Ends the trial that signing `mandate` started, inside `tx`, unless a period of it was paid
@@ -1157,14 +1181,7 @@ pub async fn ask_consent(
         return Ok(false);
     }
     if let Some(order) = mandate.renewal_order_id {
-        sqlx::query(
-            "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
-             WHERE id = ? AND status = 'pending'",
-        )
-        .bind(now)
-        .bind(order)
-        .execute(&mut *tx)
-        .await?;
+        let_go_in(&mut tx, order, now).await?;
     }
     sqlx::query(
         "UPDATE payment_mandates SET state = 'awaiting_consent', new_price = ?, \
@@ -1539,14 +1556,7 @@ pub(crate) async fn follow_upgrade_in(
         return Ok(None);
     }
     if let Some(renewal) = mandate.renewal_order_id {
-        sqlx::query(
-            "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
-             WHERE id = ? AND status = 'pending'",
-        )
-        .bind(now)
-        .bind(renewal)
-        .execute(&mut **tx)
-        .await?;
+        let_go_in(tx, renewal, now).await?;
     }
     let from = mandate.plan.clone();
     let price = renewal_price_in(
@@ -1678,14 +1688,7 @@ pub(crate) async fn move_back_in(
         return Ok(None);
     };
     if let Some(renewal) = mandate.renewal_order_id {
-        sqlx::query(
-            "UPDATE orders SET status = 'closed', updated_at = ?, next_check_at = NULL \
-             WHERE id = ? AND status = 'pending'",
-        )
-        .bind(now)
-        .bind(renewal)
-        .execute(&mut **tx)
-        .await?;
+        let_go_in(tx, renewal, now).await?;
     }
     let state = match mandate.state {
         State::Pending => State::Pending,
@@ -1794,17 +1797,31 @@ pub enum Collected {
     OverCap(Box<Mandate>),
     /// No mandate of bills that was signed before it was issued pays its currency.
     NoMandate,
+    /// An order of its page waits for its payment: not collected, unless that order closes
+    /// unpaid ([`crate::bills::uncollected`] finds it again then).
+    Paying,
 }
 
 /// Marks issued `bill` to be collected through its account's mandate of the bills of its
 /// product (D42), if the account has an active one that was signed before the bill was issued,
-/// in the bill's currency: collecting, and the renewal job looks at the mandate now; or over the cap, when
-/// the bill comes to more than the mandate's cap. A bill marked before is left as it is.
+/// in the bill's currency: collecting, and the renewal job looks at the mandate now; or over the
+/// cap, when the bill comes to more than the mandate's cap. A bill marked before is left as it
+/// is, and one whose page placed an order that waits for its payment is left to that order.
 pub async fn collect_bill(pool: &Pool, bill: &crate::bills::Bill, now: i64) -> Result<Collected> {
     let Some(issued_at) = bill.issued_at else {
         return Ok(Collected::NoMandate);
     };
     let mut tx = db::begin_immediate(pool).await?;
+    let paying: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM orders WHERE user_id = ? AND plan = ? AND status = 'pending' LIMIT 1",
+    )
+    .bind(bill.user_id)
+    .bind(&bill.number)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if paying.is_some() {
+        return Ok(Collected::Paying);
+    }
     let sql = format!(
         "SELECT {COLUMNS} FROM payment_mandates WHERE user_id = ? AND product = ? \
          AND kind = 'bills' AND state = 'active' AND currency = ? AND signed_at <= ? \
@@ -1928,6 +1945,7 @@ pub async fn place_bill(pool: &Pool, products: &Products, id: i64, now: i64) -> 
             mandate.user_id,
             &number,
             &mandate.channel,
+            Some(mandate.id),
             now,
         )
         .await?

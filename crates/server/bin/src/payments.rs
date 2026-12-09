@@ -564,18 +564,27 @@ impl Engine {
         if !offered {
             return Ok(Err(CheckoutError::NoMethod));
         }
+        // The pages refuse a bill a mandate collects already; this refuses it under the lock.
         let order = match bills::order(
             &self.db,
             &self.products,
             purchase.user_id,
             number,
             channel,
+            None,
             db::unix_now(),
         )
         .await?
         {
             Ok(order) => order,
-            Err(_) => return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotSold))),
+            Err(refused) => {
+                tracing::info!(
+                    bill = number,
+                    refused = refused.as_str(),
+                    "a bill cannot be paid"
+                );
+                return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotSold)));
+            }
         };
         self.start(order, purchase).await
     }

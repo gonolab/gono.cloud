@@ -537,7 +537,10 @@ pub(crate) async fn insert_plain_in(tx: &mut Tx, plain: &Plain<'_>, now: i64) ->
 }
 
 /// Closes pending order `id` unpaid (cancelled, or its payment expired) and releases its
-/// coupon. Returns `false` if it does not exist or is not pending.
+/// coupon. A bill that a mandate of bills was collecting with it goes back to its page when the
+/// mandate no longer charges it (it ended meanwhile, [`crate::mandates`]); while it does, the
+/// renewal job marks the failed collection. Returns `false` if it does not exist or is not
+/// pending.
 pub async fn close(pool: &Pool, id: i64, now: i64) -> Result<bool> {
     let mut tx = db::begin_immediate(pool).await?;
     let closed = sqlx::query(
@@ -552,6 +555,28 @@ pub async fn close(pool: &Pool, id: i64, now: i64) -> Result<bool> {
         == 1;
     if closed {
         coupons::release_in(&mut tx, id).await?;
+        let paying: Option<(i64, i64, db::Text)> = sqlx::query_as(
+            "SELECT mandate_id, user_id, plan FROM orders WHERE id = ? AND mandate_id IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((mandate, user, number)) = paying {
+            sqlx::query(
+                "UPDATE bills SET collection = NULL, updated_at = ? WHERE mandate_id = ? \
+                 AND user_id = ? AND number = ? AND collection = 'collecting' \
+                 AND NOT EXISTS (SELECT 1 FROM payment_mandates m WHERE m.id = ? \
+                 AND m.renewal_order_id = ?)",
+            )
+            .bind(now)
+            .bind(mandate)
+            .bind(user)
+            .bind(&number.0)
+            .bind(mandate)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     tx.commit().await?;
     Ok(closed)

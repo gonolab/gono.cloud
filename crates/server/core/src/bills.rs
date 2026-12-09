@@ -175,8 +175,9 @@ async fn select_in<'q>(
 /// Bills to be paid (issued or overdue) that no mandate collects though one would: their
 /// account has an active mandate of their product's bills in their currency, signed before they
 /// were issued, and no mandate ever marked them ([`crate::mandates::collect_bill`] failed for
-/// them, or the instance stopped before it ran). The oldest first, at most `limit`, for the metered
-/// job to collect again.
+/// them, or the instance stopped before it ran, or an order of the bill's page waited for its
+/// payment then). Bills with a pending order are left to it. The oldest first, at most `limit`,
+/// for the metered job to collect again.
 pub async fn uncollected(pool: &Pool, limit: i64) -> Result<Vec<Bill>> {
     let mut conn = pool.acquire().await?;
     select_in(
@@ -186,6 +187,8 @@ pub async fn uncollected(pool: &Pool, limit: i64) -> Result<Vec<Bill>> {
          AND EXISTS (SELECT 1 FROM payment_mandates m WHERE m.user_id = bills.user_id \
          AND m.product = bills.product AND m.kind = 'bills' AND m.state = 'active' \
          AND m.currency = bills.currency AND m.signed_at <= bills.issued_at) \
+         AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = bills.user_id \
+         AND o.plan = bills.number AND o.status = 'pending') \
          ORDER BY id LIMIT ?",
         |query| query.bind(limit),
     )
@@ -444,7 +447,9 @@ pub async fn issue_due(
 }
 
 /// Marks the issued bills past their due date at `now` overdue, at most `limit`: the services
-/// their products' metering grants their accounts fall to their free tier. Returns them.
+/// their products' metering grants their accounts fall to their free tier. A bill that a
+/// mandate is collecting (`collecting`, D42) is not: its page takes no payment meanwhile, and
+/// it turns overdue once its collection failed. Returns them.
 pub async fn mark_overdue(
     pool: &Pool,
     products: &Products,
@@ -455,7 +460,8 @@ pub async fn mark_overdue(
     let due = select_in(
         &mut conn,
         // Bills of deleted accounts (a negative ID) are books only.
-        "state = 'issued' AND user_id > 0 AND due_at <= ? ORDER BY due_at, id LIMIT ?",
+        "state = 'issued' AND user_id > 0 AND due_at <= ? \
+         AND (collection IS NULL OR collection <> 'collecting') ORDER BY due_at, id LIMIT ?",
         |query| query.bind(now).bind(limit),
     )
     .await?;
@@ -465,7 +471,8 @@ pub async fn mark_overdue(
         let mut tx = db::begin_immediate(pool).await?;
         let changed = sqlx::query(
             "UPDATE bills SET state = 'overdue', overdue_at = ?, updated_at = ? \
-             WHERE id = ? AND state = 'issued'",
+             WHERE id = ? AND state = 'issued' \
+             AND (collection IS NULL OR collection <> 'collecting')",
         )
         .bind(now)
         .bind(now)
@@ -595,17 +602,34 @@ pub enum Refused {
     NotUnpaid,
     /// The bill's product is no longer in the configuration to sell it under.
     NotSold,
+    /// A mandate of bills collects it (D42): its page takes no payment until the collection
+    /// failed or the mandate ended.
+    Collecting,
+}
+
+impl Refused {
+    /// The stored form, for the logs and the mini program.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::NotUnpaid => "not_unpaid",
+            Self::NotSold => "not_sold",
+            Self::Collecting => "collecting",
+        }
+    }
 }
 
 /// Places a pending order paying bill `number` of `user_id` through `channel`: the bill's
 /// amount in its currency, under the bill's product. Fulfilling it ([`orders::fulfil`]) marks
-/// the bill paid.
+/// the bill paid. A bill a mandate collects is ordered only by that mandate (`mandate`,
+/// [`crate::mandates::place_bill`]).
 pub async fn order(
     pool: &Pool,
     products: &Products,
     user_id: i64,
     number: &str,
     channel: &str,
+    mandate: Option<i64>,
     now: i64,
 ) -> Result<std::result::Result<Order, Refused>> {
     let mut tx = db::begin_immediate(pool).await?;
@@ -618,6 +642,16 @@ pub async fn order(
     };
     if !bill.state.unpaid() {
         return Ok(Err(Refused::NotUnpaid));
+    }
+    let collector: Option<i64> = sqlx::query_scalar(
+        "SELECT mandate_id FROM bills WHERE id = ? AND collection = 'collecting'",
+    )
+    .bind(bill.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if collector.is_some() && collector != mandate {
+        return Ok(Err(Refused::Collecting));
     }
     let Some(product) = products.find(&bill.product) else {
         return Ok(Err(Refused::NotSold));
