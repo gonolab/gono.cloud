@@ -1041,8 +1041,11 @@ impl Engine {
 
     /// Queues the mini program's message that `mandate` renews another plan now, at its price
     /// (`renewal_changed`): after an upgrade moved it without a price to accept, or a refund of
-    /// the upgrade moved it back.
+    /// the upgrade moved it back. Nothing for a mandate never signed, which renews nothing yet.
     async fn tell_plan_changed(&self, mandate: &Mandate, now: i64) {
+        if mandate.signed_at.is_none() {
+            return;
+        }
         let zh = Lang::Zh;
         let plan = self
             .products

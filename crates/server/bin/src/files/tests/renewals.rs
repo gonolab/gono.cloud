@@ -1474,6 +1474,62 @@ async fn an_upgrade_at_the_price_agreed_moves_auto_renewal_and_tells_the_mini_pr
     assert_eq!(told[0].1["amount"], 3000);
 }
 
+/// A mandate the account began to sign but never signed follows an upgrade too, but renews
+/// nothing yet: the mini program is not told of a plan it renews.
+#[tokio::test]
+async fn an_upgrade_tells_nothing_of_a_mandate_never_signed() {
+    let (f, signer, _mailer) = renewing().await;
+    alice_subscribes(&f, 1).await;
+    super::commerce::paid(&f, orders::Kind::Plan, "month", 1).await;
+    let pending = mandates::create(
+        &f.state.db,
+        &mandates::NewMandate {
+            user_id: alice(&f).await,
+            product: "example-app",
+            plan: "month",
+            currency: "CNY",
+            price: 3000,
+            channel: CHANNEL,
+            method: None,
+            trial: None,
+            pays: mandates::Pays::Plan,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let upgrade = orders::create(
+        &f.state.db,
+        &f.state.products,
+        &orders::NewOrder {
+            user_id: alice(&f).await,
+            product: "example-app",
+            kind: orders::Kind::Upgrade,
+            plan: "pro-month",
+            quantity: 1,
+            currency: "CNY",
+            coupon: None,
+            channel: CHANNEL,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    signer.pay(&upgrade.number);
+    let paid = Engine::of(&f.state).check(&upgrade, None).await.unwrap();
+    assert_eq!(paid.status, Status::Paid);
+    let moved = mandate(&f, pending.id).await;
+    assert_eq!(
+        (moved.plan.as_str(), moved.state),
+        ("pro-month", MandateState::Pending)
+    );
+    let told = queued(&f).await;
+    assert!(told.is_empty(), "{told:?}");
+}
+
 #[tokio::test]
 async fn an_upgrade_moves_auto_renewal_to_the_higher_plan_and_asks_for_its_price() {
     let (f, signer, mailer) = renewing().await;
