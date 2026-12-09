@@ -2105,9 +2105,12 @@ http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
   the server's own purchase page; a store that prorates an upgrade itself reports the new SKU
   as a purchase of its plan.
 - **Notifications** of the store (renewals, refunds) come to the channel's notify route. A
-  renewal is the account's whose receipt started the subscription; one nobody sent a receipt
-  for waits until somebody does. A purchase the store refunded or revoked is refunded here in
-  full, which takes its time back.
+  renewal is the account's whose receipt started the subscription. For a subscription nobody
+  sent a receipt for, it is the account the store's data names, when the plugin reads one
+  (`store-purchase.account` in [plugins.md](plugins.md): an id the app set when the buyer paid,
+  such as Apple's `appAccountToken`) and the account exists; otherwise it waits until somebody
+  sends the receipt. A purchase the store refunded
+  or revoked is refunded here in full, which takes its time back.
 - A store's product ID the table does not map is answered `unknown_sku` and logged.
 
 ## Product pages
