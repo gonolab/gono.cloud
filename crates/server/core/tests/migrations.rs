@@ -117,6 +117,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         86,
         "00c4398f86ab52e88a8f94e812143575c45dd624957979ab746d4120d74f4303c868f0040519b659fda56a97bac348b5",
     ),
+    (
+        100,
+        "3b74eb1047887bb885f16c71ad0e697647b149465f167a4fb08fb80a9fc750927f70ee47945bdf571cbecd17476418e3",
+    ),
 ];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -214,6 +218,10 @@ const MYSQL_MIGRATIONS: &[(i64, &str)] = &[
         86,
         "46dcd272793ce887de313a8aee1c3039531be4333c3d1d4ad94a02b206c7d01670b75374f4a38bf0134961545de94f33",
     ),
+    (
+        100,
+        "3f03d7566880a36ccb341d9807a710e37157f31a4975f270704974752214d9c2d7a8b33b580efb04e04745ae5639f025",
+    ),
 ];
 
 /// The tables of the schema on both backends.
@@ -246,6 +254,7 @@ const TABLES: &[&str] = &[
     "licences",
     "locks",
     "login_flows",
+    "mandate_upgrades",
     "metered_services",
     "mp_messages",
     "mp_sessions",

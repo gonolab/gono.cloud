@@ -2,8 +2,9 @@
 //! `GONO_TEST_MYSQL_URL`): an upgrade paid while a mandate renews a plan of a lower tier moves
 //! the mandate to the upgrade's plan, at its price when that is not above the consented one,
 //! waiting for consent when it is, ending when the plan is not sold in the mandate's currency;
-//! a renewal of the lower plan waiting for its charge is closed; a full refund of the upgrade
-//! moves the mandate back; an organization's price includes its add-on seats; a perpetual
+//! a renewal of the lower plan waiting for its charge is closed, one whose charge is under way
+//! waits for its channel's answer; a full refund of the upgrade moves the mandate back, two
+//! upgrades refunded latest first each to the plan before it; an organization's price includes its add-on seats; a perpetual
 //! upgrade moves a mandate of the lower perpetual plan.
 
 use gono_server_core::{
@@ -24,8 +25,9 @@ const NOW: i64 = 1_796_428_800;
 const DAY: i64 = 86_400;
 const CHANNEL: &str = "example-pay";
 
-/// An app with two tiers (`pro-year` sold in USD only), a team product sold to organizations
-/// with add-on seats in two tiers, and a tool sold as perpetual licences.
+/// An app with three tiers (`pro-year` sold in USD only), a team product sold to organizations
+/// with add-on seats in two tiers, and a tool sold as perpetual licences with a subscription of
+/// a lower tier.
 fn registry() -> Products {
     Products::from_toml(
         r#"
@@ -38,6 +40,9 @@ rank = 1
 
 [products.app.tiers.pro]
 rank = 2
+
+[products.app.tiers.max]
+rank = 3
 
 [products.app.plans.month]
 tier = "basic"
@@ -55,10 +60,15 @@ months = 1
 tier = "pro"
 months = 12
 
+[products.app.plans.max-month]
+tier = "max"
+months = 1
+
 [products.app.sale.prices.CNY]
 month = "10"
 year = "100"
 pro-month = "30"
+max-month = "50"
 
 [products.app.sale.prices.USD]
 month = "2"
@@ -525,6 +535,89 @@ async fn a_perpetual_upgrade_moves_a_mandate_of_the_lower_licence() {
     assert_eq!((moved.id, from.as_str()), (mandate.id, "standard"));
     assert_eq!(moved.plan, "pro");
     assert_eq!((moved.price, moved.new_price), (6_800, Some(12_800)));
+}
+
+#[tokio::test]
+async fn two_upgrades_refunded_latest_first_each_move_the_mandate_back() {
+    let (_dir, pool) = fixture().await;
+    let products = registry();
+    let alice = user(&pool, "alice").await;
+    buy(
+        &pool,
+        &products,
+        alice,
+        ("app", Kind::Plan, "month"),
+        "CNY",
+        NOW,
+    )
+    .await;
+    let mandate = signed(&pool, alice, "app", "month", 1_000, NOW).await;
+
+    let mut upgrades = Vec::new();
+    for (step, plan, price) in [(1, "pro-month", 3_000), (2, "max-month", 5_000)] {
+        let at = NOW + step * DAY;
+        let (upgrade, _, followed) = buy(
+            &pool,
+            &products,
+            alice,
+            ("app", Kind::Upgrade, plan),
+            "CNY",
+            at,
+        )
+        .await;
+        assert!(
+            matches!(followed, Some(Followed::Consent { .. })),
+            "{followed:?}"
+        );
+        let accepted = mandates::accept(&pool, mandate.id, alice, Actor::User, None, at + 60)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((accepted.plan.as_str(), accepted.price), (plan, price));
+        upgrades.push(upgrade);
+    }
+
+    // The earlier upgrade is refunded only after the later one.
+    let refused = refunds::refund(
+        &pool,
+        &products,
+        &NewRefund {
+            order_id: upgrades[0].id,
+            amount: upgrades[0].amount,
+            effect: Effect::Full,
+            reason: "test",
+            actor: Actor::Admin,
+            admin: None,
+            channel_ref: None,
+            client_ip: None,
+        },
+        NOW + 3 * DAY,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        refused.err(),
+        Some(refunds::Refusal::UpgradeFirst(upgrades[1].id))
+    );
+
+    // Each refund moves the mandate back to the plan and price before its own upgrade.
+    refund_in_full(&pool, &products, &upgrades[1], NOW + 3 * DAY).await;
+    let back = get(&pool, mandate.id).await;
+    assert_eq!(
+        (back.plan.as_str(), back.price, back.state),
+        ("pro-month", 3_000, State::Active)
+    );
+    refund_in_full(&pool, &products, &upgrades[0], NOW + 4 * DAY).await;
+    let back = get(&pool, mandate.id).await;
+    assert_eq!(
+        (back.plan.as_str(), back.price, back.state),
+        ("month", 1_000, State::Active)
+    );
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mandate_upgrades")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[tokio::test]

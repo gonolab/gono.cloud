@@ -1285,15 +1285,20 @@ pub(crate) async fn anonymize_in(tx: &mut Tx, user_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the orders of deleted accounts, with their refunds (those of payment channels too)
-/// and coupon uses, whose last change is `retention_years` before `now` or earlier, and their
+/// Deletes the orders of deleted accounts, with their refunds (those of payment channels too),
+/// coupon uses and mandate moves, whose last change is `retention_years` before `now` or earlier, and their
 /// mandates and store receipts as old. Returns how many orders there were.
 pub async fn purge(pool: &Pool, retention_years: u32, now: i64) -> Result<u64> {
     let cutoff = now.saturating_sub(i64::from(retention_years).saturating_mul(YEAR_SECS));
     let gone = "updated_at <= ? AND (user_id < 0 \
                 OR NOT EXISTS (SELECT 1 FROM users WHERE users.id = orders.user_id))";
     let mut tx = db::begin_immediate(pool).await?;
-    for table in ["refunds", "coupon_uses", "payment_refunds"] {
+    for table in [
+        "refunds",
+        "coupon_uses",
+        "payment_refunds",
+        "mandate_upgrades",
+    ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE order_id IN (SELECT id FROM orders WHERE {gone})"
         )))

@@ -50,8 +50,12 @@
 //!   renews the upgrade's plan from then on. At what the account pays for it now, if that is
 //!   not above the consented price (which becomes it); above, it waits for the account's
 //!   consent to that price ([`State::AwaitingConsent`], D28) and ends with the time paid without
-//!   it; a plan not sold in the mandate's currency ends it. The plan and price before are kept:
-//!   a full refund of the upgrade moves the mandate back to them ([`move_back_in`]).
+//!   it; a plan not sold in the mandate's currency ends it. The plan and price before are kept
+//!   for each upgrade: a full refund of the upgrade moves the mandate back to them
+//!   ([`move_back_in`]), one upgrade at a time, the latest first.
+//! - **A charge under way** is never closed here: when a mandate ends or moves while the
+//!   channel was asked to charge its order, the order stays pending and the payment watcher
+//!   asks the channel about it; a bill it pays stays `collecting` until the channel answers.
 
 use std::net::IpAddr;
 
@@ -1514,9 +1518,11 @@ impl Followed {
 
 /// Moves the live mandate of the product of upgrade `order`, paid in `tx`, to the upgrade's
 /// plan (D50), if it renews a plan of a lower tier: both perpetual, or neither. `paid_until`
-/// is the end of the time paid after the upgrade. A renewal order of the lower plan that waits
-/// for its charge is closed, and the renewal job looks at the mandate again; the plan and price
-/// before are kept for [`move_back_in`]. Written to the audit log as `mandate.plan_changed`.
+/// is the end of the time paid after the upgrade (of a perpetual licence, the end of its update
+/// period): a consent the higher price asks for is waited for until then. A renewal order of
+/// the lower plan is let go (closed unless its charge is under way), and the renewal job looks
+/// at the mandate again; the plan and price before are kept, per upgrade order, for
+/// [`move_back_in`]. Written to the audit log as `mandate.plan_changed`.
 pub(crate) async fn follow_upgrade_in(
     tx: &mut Tx,
     products: &Products,
@@ -1606,8 +1612,7 @@ pub(crate) async fn follow_upgrade_in(
     };
     sqlx::query(
         "UPDATE payment_mandates SET plan = ?, price = ?, new_price = ?, state = ?, \
-         renewal_order_id = NULL, failures = 0, next_at = ?, updated_at = ?, \
-         upgrade_order_id = ?, plan_before = ?, price_before = ? WHERE id = ?",
+         renewal_order_id = NULL, failures = 0, next_at = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&higher.id)
     .bind(consented)
@@ -1615,10 +1620,20 @@ pub(crate) async fn follow_upgrade_in(
     .bind(state.as_str())
     .bind(next_at)
     .bind(now)
+    .bind(mandate.id)
+    .execute(&mut **tx)
+    .await?;
+    // Kept per upgrade: a second upgrade keeps its own, and refunds, the latest first
+    // (`refunds::Refusal::UpgradeFirst`), move the mandate back one step each.
+    sqlx::query(
+        "INSERT INTO mandate_upgrades (order_id, mandate_id, plan_before, price_before, \
+         created_at) VALUES (?, ?, ?, ?, ?)",
+    )
     .bind(order.id)
+    .bind(mandate.id)
     .bind(&mandate.plan)
     .bind(mandate.price)
-    .bind(mandate.id)
+    .bind(now)
     .execute(&mut **tx)
     .await?;
     if mandate.user_id > 0 {
@@ -1663,20 +1678,21 @@ pub struct MovedBack {
 }
 
 /// Moves the live mandate that upgrade order `order_id` moved ([`follow_upgrade_in`]) back to
-/// the plan and the price it had before, inside `tx`: the upgrade was refunded in full, and the
-/// account holds the lower tier again. It is active again (unless not signed yet) and the
-/// renewal job looks at it now; a higher price of that plan asks for consent then, as always.
-/// Written to the audit log as `mandate.plan_changed`. Returns the mandate afterwards, if one
-/// moved back, for the account to be told.
+/// the plan and the price it had before that upgrade, inside `tx`: the upgrade was refunded in
+/// full, and the account holds the tier before again. Each upgrade keeps its own
+/// (`mandate_upgrades`): of two upgrades, refunded the latest first, each moves the mandate back
+/// one step. Only a mandate that still renews the upgrade's plan moves. It is active again
+/// (unless not signed yet) and the renewal job looks at it now; a higher price of that plan asks
+/// for consent then, as always. A renewal order of the upgrade's plan is let go as when the
+/// mandate ends. Written to the audit log as `mandate.plan_changed`. Returns the mandate
+/// afterwards, if one moved back, for the account to be told.
 pub(crate) async fn move_back_in(
     tx: &mut Tx,
     order_id: i64,
     now: i64,
 ) -> Result<Option<MovedBack>> {
     let row: Option<(i64, db::Text, i64)> = sqlx::query_as(
-        "SELECT id, plan_before, price_before FROM payment_mandates WHERE upgrade_order_id = ? \
-         AND plan_before IS NOT NULL AND price_before IS NOT NULL \
-         AND state IN ('pending', 'active', 'awaiting_consent') LIMIT 1",
+        "SELECT mandate_id, plan_before, price_before FROM mandate_upgrades WHERE order_id = ?",
     )
     .bind(order_id)
     .fetch_optional(&mut **tx)
@@ -1684,7 +1700,20 @@ pub(crate) async fn move_back_in(
     let Some((id, plan, price)) = row else {
         return Ok(None);
     };
-    let Some(mandate) = get_in(tx, id).await? else {
+    sqlx::query("DELETE FROM mandate_upgrades WHERE order_id = ?")
+        .bind(order_id)
+        .execute(&mut **tx)
+        .await?;
+    let upgraded_to: Option<db::Text> = sqlx::query_scalar("SELECT plan FROM orders WHERE id = ?")
+        .bind(order_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(mandate) = get_in(tx, id).await?.filter(|mandate| {
+        mandate.state.is_live()
+            && upgraded_to
+                .as_ref()
+                .is_some_and(|upgraded| upgraded.0 == mandate.plan)
+    }) else {
         return Ok(None);
     };
     if let Some(renewal) = mandate.renewal_order_id {
@@ -1696,8 +1725,7 @@ pub(crate) async fn move_back_in(
     };
     sqlx::query(
         "UPDATE payment_mandates SET plan = ?, price = ?, new_price = NULL, state = ?, \
-         renewal_order_id = NULL, failures = 0, next_at = ?, updated_at = ?, \
-         upgrade_order_id = NULL, plan_before = NULL, price_before = NULL WHERE id = ?",
+         renewal_order_id = NULL, failures = 0, next_at = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&plan.0)
     .bind(price)
