@@ -217,6 +217,92 @@ fn config_check_rejects_unknown_keys() {
     assert!(text(&output.stderr).contains("max_conections"));
 }
 
+/// Whether `line`, a commented line of `config.example.toml` without its `# `, is a sample's
+/// TOML (a table header or a `key = value` line) rather than prose.
+fn is_sample_line(line: &str) -> bool {
+    let key = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-.\"".contains(c))
+    };
+    match line.strip_prefix('[') {
+        Some(header) => header.strip_suffix(']').is_some_and(key),
+        None => line.split_once(" = ").is_some_and(|(name, _)| key(name)),
+    }
+}
+
+/// `text` with the commented samples that start at a `# [<prefix>` line of `prefixes`
+/// uncommented, as an operator uncomments them: each runs to the next line that is not a
+/// comment, and only its TOML lines lose their `# `, the prose stays a comment. A placeholder
+/// hash (`plugin_sha256 = "..."`) becomes one that fits.
+fn uncomment_samples(text: &str, prefixes: &[&str]) -> String {
+    let mut uncommented = String::new();
+    let mut in_sample = false;
+    for line in text.lines() {
+        let sample = line.strip_prefix("# ");
+        if !line.starts_with('#') {
+            in_sample = false;
+        } else if sample.is_some_and(|sample| prefixes.iter().any(|p| sample.starts_with(p))) {
+            in_sample = true;
+        }
+        match sample {
+            Some(sample) if in_sample && sample.starts_with("plugin_sha256 = ") => {
+                uncommented.push_str(&format!("plugin_sha256 = \"{}\"\n", "0".repeat(64)));
+            }
+            Some(sample) if in_sample && is_sample_line(sample) => {
+                uncommented.push_str(sample);
+                uncommented.push('\n');
+            }
+            _ => {
+                uncommented.push_str(line);
+                uncommented.push('\n');
+            }
+        }
+    }
+    uncommented
+}
+
+/// The commented samples of `config.example.toml` (the licence key, the product with its
+/// tiers, plans, sale, coupons and meters, billing and the payment channels) pass the checks of
+/// `config check` once uncommented, without warnings. Loading the plugins, which the samples
+/// only name, is left out.
+#[test]
+fn config_example_samples_are_valid_uncommented() {
+    let example = std::fs::read_to_string(example_config()).unwrap();
+    let uncommented = uncomment_samples(
+        &example,
+        &["[licence]", "[products.", "[billing]", "[payments."],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, &uncommented).unwrap();
+
+    let config = gono_server_core::Config::load(&path).unwrap_or_else(|err| {
+        let cause = std::error::Error::source(&err).map(ToString::to_string);
+        panic!("{err} {}", cause.unwrap_or_default())
+    });
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+
+    // Every sample was uncommented.
+    assert!(config.licence.is_some());
+    assert!(config.payments.contains_key("wechat-pay"));
+    assert!(config.payments.contains_key("example-store"));
+    let product = config
+        .products
+        .find("example-app")
+        .expect("the sample product");
+    assert!(product.sale.is_some() && !product.coupons.is_empty());
+    assert!(!product.meters.is_empty() && !product.services.is_empty());
+    assert!(product.plans.iter().any(|plan| plan.credits));
+    assert!(
+        product
+            .plans
+            .iter()
+            .any(|plan| plan.trial_mandate && plan.converts_to.is_some())
+    );
+}
+
 /// `config check` shows the mail server and names its password file, never the password, and
 /// `serve` does not start without that file.
 #[test]
