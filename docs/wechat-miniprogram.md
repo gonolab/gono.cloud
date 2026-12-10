@@ -1232,8 +1232,8 @@ natural tap keeps a small stock.
 ```json
 {
   "messages": {
-    "device_added": { "template_id": "bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80", "remaining": 2 },
-    "services_enabled": { "template_id": "6Wb2E0_BZ5n6V8Hf8tPeAr0P3SLSMp2nvVWKtBJYkYI", "remaining": 0 }
+    "device_added": { "template_id": "Dv1aB2cD3eF4gH5jK6mN7pQ8rS9tU0vW1xY2zA3bC4d", "remaining": 2 },
+    "services_enabled": { "template_id": "Sv9zY8xW7vU6tS5rQ4pN3mK2jH1gF0eD9cB8aZ7yX6w", "remaining": 0 }
   }
 }
 ```
@@ -1247,7 +1247,7 @@ natural tap keeps a small stock.
 `wx.requestSubscribeMessage`'s `success` is `accept`:
 
 ```json
-{ "accepted": ["bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80"] }
+{ "accepted": ["Dv1aB2cD3eF4gH5jK6mN7pQ8rS9tU0vW1xY2zA3bC4d"] }
 ```
 
 - At most 10 ids, each 1 to 128 letters, digits, `-` and `_`, else `bad_request`. Each listed

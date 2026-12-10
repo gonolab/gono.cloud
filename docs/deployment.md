@@ -943,7 +943,7 @@ carries each value of the message:
 
 ```toml
 [wechat.templates.device_added]
-id = "bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80"
+id = "Dv1aB2cD3eF4gH5jK6mN7pQ8rS9tU0vW1xY2zA3bC4d"
 keywords = { device = "thing1", system = "thing2", time = "time3" }
 
 [wechat.templates.device_revoked]
@@ -951,7 +951,7 @@ id = "Xh1eTpSl9a0BbLq3dZkTb2Lq4mVwP7vGRrYzQ1uM8s0"
 keywords = { device = "thing1", by = "phrase2", time = "time3" }
 
 [wechat.templates.services_enabled]
-id = "6Wb2E0_BZ5n6V8Hf8tPeAr0P3SLSMp2nvVWKtBJYkYI"
+id = "Sv9zY8xW7vU6tS5rQ4pN3mK2jH1gF0eD9cB8aZ7yX6w"
 keywords = { services = "thing1", time = "time2" }
 
 [wechat.templates.renewal_charged]
