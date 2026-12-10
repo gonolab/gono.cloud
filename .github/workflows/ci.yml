@@ -253,7 +253,7 @@ jobs:
   # refused installs, a fresh install as a systemd service, WebDAV through the service, a
   # built-in payment plugin loaded under the unit's sandbox (wasmtime needs executable memory, so
   # the unit has no MemoryDenyWriteExecute), the CLI's root guard, a graceful stop, an upgrade,
-  # a refused upgrade from 1.x and the uninstall.
+  # refused upgrades from 1.x, 2.x and 3.x and the uninstall.
   # It also checks that the binary is static and runs without glibc. See
   # packaging/server/test-install.sh and test-static.sh.
   install:

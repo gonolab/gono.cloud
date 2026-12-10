@@ -88,9 +88,10 @@ jobs:
 
           \`https://gono.dev/cloud.server.sh\` serves the script of the newest server release. To
           install exactly this release, add \`--version ${VERSION}\` or use the \`cloud.server.sh\`
-          attached here. Download the script again and run it without \`--base-url\` to upgrade.
-          See \`docs/deployment.md\` for manual installation, the reverse proxy, backups and
-          uninstalling.
+          attached here. Download the script again and run it without \`--base-url\` to upgrade
+          a server of the same major version; the changelog above says when a release starts a
+          new database schema and is installed fresh instead. See \`docs/deployment.md\` for
+          manual installation, the reverse proxy, backups and uninstalling.
 
           ## Verify
 

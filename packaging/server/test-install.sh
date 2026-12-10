@@ -2,7 +2,8 @@
 # End-to-end test of cloud.server.sh on a throwaway machine: refused installs, a fresh install, the
 # running service, WebDAV through the (sandboxed) service, a built-in plugin loaded under the
 # unit's sandbox, the root guard of the CLI, a graceful stop, an upgrade, an upgrade refused for
-# a product the configuration leaves out, refused upgrades from 1.x and 2.x and the uninstall.
+# a product the configuration leaves out, refused upgrades from 1.x, 2.x and 3.x and the
+# uninstall.
 #
 # Usage: packaging/server/test-install.sh <cloud.server.sh> <archive> [<SHA256SUMS>]
 #
@@ -274,9 +275,9 @@ sudo rm "$key"
 sudo mv "$key.saved" "$key"
 wait_until_healthy
 
-# 2.0.0 and 3.0.0 each started a new database schema: stand-in binaries of the last release
-# before each must not be upgraded in place.
-for old in 1.2.0 2.0.2; do
+# 2.0.0, 3.0.0 and 4.0.0 each started a new database schema: stand-in binaries of the last
+# release before each must not be upgraded in place.
+for old in 1.2.0 2.0.2 3.3.0; do
 	step "An upgrade from $old stops before it changes anything"
 	sudo cp -p "$BIN" "$work/gono-cloud.real"
 	printf '#!/bin/sh\necho "gono-cloud %s"\n' "$old" >"$work/gono-cloud.old"
