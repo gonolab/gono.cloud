@@ -30,7 +30,7 @@ sudo sh cloud.server.sh --base-url https://cloud.example.com
 ```
 
 To install a particular release, take its script instead
-(`https://github.com/gonolab/gono.cloud/releases/download/server-v4.0.0/cloud.server.sh`) or
+(`https://github.com/gonolab/gono.cloud/releases/download/server-v4.0.1/cloud.server.sh`) or
 pass `--version`. Release 1.0.0 also carries the same script under its original name,
 `install.sh`.
 
@@ -72,7 +72,7 @@ hand, and that they were built by this repository's release workflow:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify gono-cloud-4.0.0-x86_64-unknown-linux-musl.tar.gz --repo gonolab/gono.cloud
+gh attestation verify gono-cloud-4.0.1-x86_64-unknown-linux-musl.tar.gz --repo gonolab/gono.cloud
 ```
 
 ### Paths
@@ -97,8 +97,8 @@ users.
 The release archive contains everything the script uses. On Linux:
 
 ```sh
-tar -xzf gono-cloud-4.0.0-x86_64-unknown-linux-musl.tar.gz
-cd gono-cloud-4.0.0-x86_64-unknown-linux-musl
+tar -xzf gono-cloud-4.0.1-x86_64-unknown-linux-musl.tar.gz
+cd gono-cloud-4.0.1-x86_64-unknown-linux-musl
 
 sudo useradd --system --user-group --home-dir /var/lib/gono-cloud --no-create-home \
   --shell /usr/sbin/nologin gono-cloud
@@ -192,9 +192,11 @@ follow the steps above, and start the service with `sudo systemctl start gono-cl
 with the install script work as with SQLite, except that it does not back up a MySQL database:
 do that yourself first ([Backup and restore](#backup-and-restore)).
 
-`init` refuses a database that holds tables of something else, and `serve` and the other
-commands refuse a database without Gono Cloud's tables, so that a typo in `db.url` never starts
-from an empty database. At every start the server also refuses, with a message that says what
+`init` creates Gono Cloud's tables next to any others the database holds, but refuses, without
+changing anything, a database where a table or constraint already takes a name of Gono Cloud's
+schema; `serve` and the other commands refuse a database without Gono Cloud's tables, so that
+a typo in `db.url` never starts from an empty database. The size the admin pages show is that
+of Gono Cloud's tables. At every start the server also refuses, with a message that says what
 to change: MySQL older than 5.7.44, a database whose default character set is not utf8mb4,
 tables that are not InnoDB, InnoDB without index keys of 3072 bytes (keep
 `innodb_default_row_format = DYNAMIC`, the default), and binary logging with
@@ -2257,16 +2259,31 @@ the products the server knows, and their plans, come from `[products.<slug>]`
    ```
 
    (`storage.data_dir` and `db.path` in the configuration say where they are, if you moved
-   them.) With MySQL, move only the data directory away, keep the old database, and create a
-   new, empty one for 4.0 and point `db.url` at it ([Setting up MySQL](#setting-up-mysql),
-   steps 1 to 3).
+   them.) With MySQL, move only the data directory away, and either create a new, empty
+   database for 4.0 and point `db.url` at it ([Setting up MySQL](#setting-up-mysql), steps 1
+   to 3), or keep the database and rename its 3.x tables, which 4.0 then leaves alone. To give
+   every table of the database the prefix `todel_`, sqlx's `_sqlx_migrations` included, print
+   the statement and run it (as an account that may alter and drop the tables):
+
+   ```sh
+   mysql -N -h 127.0.0.1 -u root -p -e "SET SESSION group_concat_max_len = 1000000;
+     SELECT CONCAT('RENAME TABLE ', GROUP_CONCAT(CONCAT('\`', TABLE_NAME, '\` TO \`todel_',
+     TABLE_NAME, '\`') SEPARATOR ', '), ';') FROM information_schema.TABLES
+     WHERE TABLE_SCHEMA = 'gono_cloud'" > rename-3x.sql
+   mysql -h 127.0.0.1 -u root -p gono_cloud < rename-3x.sql
+   ```
+
+   On MySQL 8, drop the one check constraint that keeps its name when its table is renamed:
+   `ALTER TABLE todel_users DROP CHECK users_created_via;` (`init` names any table or
+   constraint that still takes a name 4.0 needs). The renamed tables stay in the database, in
+   its backups too, until you drop them.
 3. Declare the products the server is to know in `/etc/gono-cloud/config.toml`
    ([Products](#products)): a product it does not know is a remote one, so a licence-only
    product needs `class = "licence-only"` before its devices sign in again.
 4. Run the new install script without `--base-url`, from a terminal: it keeps the configuration,
    finds no database, creates one with a new admin account (`--admin`, `admin` by default) as a
    fresh install does, and starts the service. With MySQL, first create the tables and the
-   first admin account in the new database with the new release's binary, from its archive
+   first admin account in the database with the new release's binary, from its archive
    ([Installing by hand](#installing-by-hand)), as the service user: `sudo -u gono-cloud
    ./gono-cloud --config /etc/gono-cloud/config.toml init`; then run the install script.
 5. Turn the admin account's services on and create the other accounts again

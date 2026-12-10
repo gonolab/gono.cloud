@@ -10,6 +10,18 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-11
+
+### Changed
+
+- `init` creates the schema in a MySQL database that holds other tables, as long as none of
+  them, and none of their constraints, takes a name of Gono Cloud's schema; it used to refuse
+  any database with tables of its own. A 3.x database can so be kept for 4.0 with its tables
+  renamed (`docs/deployment.md`, "Upgrading from 3.x"). When a name is taken, `init` says which
+  tables and constraints take it, and changes nothing.
+- The storage engine check and the database size on the admin pages look only at Gono Cloud's
+  tables, not at others in the same database.
+
 ## [4.0.0] - 2026-12-11
 
 A commerce engine with WebAssembly plugins: the server no longer knows products of its own.
@@ -1371,7 +1383,8 @@ their tags stay as they are.
 - Documentation: deployment (`docs/deployment.md`), reverse proxies (`docs/reverse-proxy.md`),
   v1 scope and the mobile test checklist.
 
-[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v4.0.0...HEAD
+[Unreleased]: https://github.com/gonolab/gono.cloud/compare/server-v4.0.1...HEAD
+[4.0.1]: https://github.com/gonolab/gono.cloud/compare/server-v4.0.0...server-v4.0.1
 [4.0.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.3.0...server-v4.0.0
 [3.3.0]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.1...server-v3.3.0
 [3.2.1]: https://github.com/gonolab/gono.cloud/compare/server-v3.2.0...server-v3.2.1

@@ -42,7 +42,7 @@
 //! comparison rules every query must follow.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     ops::{Deref, DerefMut},
     path::Path,
@@ -291,12 +291,88 @@ pub fn migrator(backend: Backend) -> &'static Migrator {
     }
 }
 
+/// The names Gono Cloud's MySQL schema takes in its database: its tables (sqlx's record among
+/// them) and its constraints, whose names MySQL keeps per database, not per table. A database
+/// may hold other tables next to the schema, so long as none takes one of these names.
+pub struct SchemaNames {
+    tables: BTreeSet<String>,
+    constraints: BTreeSet<String>,
+}
+
+impl SchemaNames {
+    /// The names of the MySQL schema, read from the migrations once.
+    pub fn mysql() -> &'static Self {
+        static NAMES: OnceLock<SchemaNames> = OnceLock::new();
+        NAMES.get_or_init(|| Self::of(&MYSQL_MIGRATOR))
+    }
+
+    /// Reads `CREATE TABLE <name>` and `CONSTRAINT <name>` from the SQL of `migrator`, outside
+    /// `--` comments. Names are compared in lower case: MySQL ignores their case on some
+    /// systems (`lower_case_table_names`).
+    fn of(migrator: &Migrator) -> Self {
+        let mut tables = BTreeSet::from(["_sqlx_migrations".to_owned()]);
+        let mut constraints = BTreeSet::new();
+        for migration in migrator.iter() {
+            let words: Vec<String> = migration
+                .sql
+                .as_str()
+                .lines()
+                .map(|line| line.split("--").next().unwrap_or_default())
+                .flat_map(str::split_whitespace)
+                .map(str::to_ascii_lowercase)
+                .collect();
+            let name = |word: &str| {
+                word.split('(')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches('`')
+                    .to_owned()
+            };
+            for (at, word) in words.iter().enumerate() {
+                let next = |n: usize| words.get(at + n).map(String::as_str).unwrap_or_default();
+                if word == "create" && next(1) == "table" {
+                    let skip = if next(2) == "if" { 5 } else { 2 };
+                    tables.insert(name(next(skip)));
+                } else if word == "constraint" {
+                    constraints.insert(name(next(1)));
+                }
+            }
+        }
+        tables.remove("");
+        constraints.remove("");
+        Self {
+            tables,
+            constraints,
+        }
+    }
+
+    /// Whether `table` is one of the schema's tables.
+    pub fn has_table(&self, table: &str) -> bool {
+        self.tables.contains(&table.to_ascii_lowercase())
+    }
+
+    /// Whether the schema would create a constraint named `name`: one it names, or one MySQL
+    /// names after a table of the schema (`<table>_ibfk_<n>` for a foreign key,
+    /// `<table>_chk_<n>` for a check).
+    pub fn has_constraint(&self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        self.constraints.contains(&name)
+            || ["_ibfk_", "_chk_"].iter().any(|infix| {
+                name.rsplit_once(infix).is_some_and(|(table, number)| {
+                    !number.is_empty()
+                        && number.bytes().all(|b| b.is_ascii_digit())
+                        && self.tables.contains(table)
+                })
+            })
+    }
+}
+
 /// Whether [`connect`] may start from a database without the schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenMode {
     /// SQLite: create the file (and its parent directories) if needed. MySQL: the database
-    /// must exist (Gono Cloud never creates one) and be empty or hold Gono Cloud's schema.
-    /// Used by `init`.
+    /// must exist (Gono Cloud never creates one) and hold Gono Cloud's schema, or no table or
+    /// constraint of a name the schema needs ([`SchemaNames`]). Used by `init`.
     CreateIfMissing,
     /// The database must exist and hold Gono Cloud's schema: SQLite fails with
     /// [`Error::DatabaseMissing`] if the file does not exist, MySQL with
@@ -549,16 +625,20 @@ async fn check_mysql(pool: &Pool, database: &str, mode: OpenMode) -> Result<()> 
         ));
     }
 
+    // Only the schema's own tables count: the database may hold others (those of 3.x renamed,
+    // for one), whose engine is none of Gono Cloud's business.
+    let names = SchemaNames::mysql();
     let tables: Vec<(Text, Option<Text>)> = sqlx::query_as(
         "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES \
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'",
     )
     .fetch_all(pool)
     .await?;
-    if let Some((table, engine)) = tables.iter().find(|(_, engine)| {
-        !engine
-            .as_deref()
-            .is_some_and(|e| e.eq_ignore_ascii_case("InnoDB"))
+    if let Some((table, engine)) = tables.iter().find(|(table, engine)| {
+        names.has_table(table)
+            && !engine
+                .as_deref()
+                .is_some_and(|e| e.eq_ignore_ascii_case("InnoDB"))
     }) {
         return Err(Error::DatabaseUnsupported(format!(
             "table {} of MySQL database {database} uses the {} storage engine; Gono Cloud needs \
@@ -575,9 +655,46 @@ async fn check_mysql(pool: &Pool, database: &str, mode: OpenMode) -> Result<()> 
         OpenMode::MustExist if !migrated => Err(Error::DatabaseUninitialized {
             database: database.to_owned(),
         }),
-        OpenMode::CreateIfMissing if !migrated && !tables.is_empty() => {
+        OpenMode::CreateIfMissing if !migrated => {
+            // `init` creates the schema next to whatever else the database holds, but only if
+            // nothing there takes a name the schema needs: the migrations would stop halfway.
+            let mut taken: Vec<String> = tables
+                .iter()
+                .filter(|(table, _)| names.has_table(table))
+                .map(|(table, _)| format!("table {}", &**table))
+                .collect();
+            // Renaming a table keeps the names of its constraints unless they start with
+            // `<table>_ibfk_` or `<table>_chk_` (MySQL 8 keeps check constraints; 5.7 none).
+            let constraints: Vec<(Text, Text)> = sqlx::query_as(
+                "SELECT CONSTRAINT_NAME, TABLE_NAME FROM information_schema.TABLE_CONSTRAINTS \
+                 WHERE TABLE_SCHEMA = DATABASE() \
+                 AND CONSTRAINT_TYPE IN ('FOREIGN KEY', 'CHECK')",
+            )
+            .fetch_all(pool)
+            .await?;
+            taken.extend(
+                constraints
+                    .iter()
+                    .filter(|(name, _)| names.has_constraint(name))
+                    .map(|(name, table)| format!("constraint {} of table {}", &**name, &**table)),
+            );
+            if taken.is_empty() {
+                return Ok(());
+            }
+            taken.sort();
+            const SHOWN: usize = 5;
+            let mut listed = taken
+                .iter()
+                .take(SHOWN)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if taken.len() > SHOWN {
+                listed.push_str(&format!(" and {} more", taken.len() - SHOWN));
+            }
             Err(Error::DatabaseForeign {
                 database: database.to_owned(),
+                names: listed,
             })
         }
         _ => Ok(()),
@@ -796,19 +913,25 @@ pub async fn next_ids(tx: &mut Tx, table: &'static str, count: u32) -> Result<i6
     Ok(last - count + 1)
 }
 
-/// The bytes MySQL holds for the tables and indexes of the database, or `None` for SQLite, whose
-/// size is that of its files.
+/// The bytes MySQL holds for the tables and indexes of Gono Cloud's schema (not of other tables
+/// the database holds), or `None` for SQLite, whose size is that of its files.
 pub async fn size_on_server(pool: &Pool) -> Result<Option<u64>> {
     if Backend::of(pool) == Backend::Sqlite {
         return Ok(None);
     }
-    let bytes: i64 = sqlx::query_scalar(
-        "SELECT CAST(COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) AS SIGNED) \
+    let tables: Vec<(Text, i64)> = sqlx::query_as(
+        "SELECT TABLE_NAME, CAST(COALESCE(DATA_LENGTH + INDEX_LENGTH, 0) AS SIGNED) \
          FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()",
     )
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?;
-    Ok(Some(u64::try_from(bytes).unwrap_or(0)))
+    let names = SchemaNames::mysql();
+    let bytes = tables
+        .iter()
+        .filter(|(table, _)| names.has_table(table))
+        .map(|(_, bytes)| u64::try_from(*bytes).unwrap_or(0))
+        .sum();
+    Ok(Some(bytes))
 }
 
 /// Runs a trivial query to check that the database is reachable.

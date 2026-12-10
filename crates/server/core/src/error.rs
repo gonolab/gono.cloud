@@ -40,14 +40,19 @@ pub enum Error {
         database: String,
     },
 
-    /// `init` found a MySQL database that holds the tables of something else.
+    /// `init` found a MySQL database without Gono Cloud's schema whose tables or constraints
+    /// take names the schema needs.
     #[error(
-        "MySQL database {database} is not empty and holds no Gono Cloud schema; give Gono Cloud \
-         a database of its own"
+        "MySQL database {database} holds no Gono Cloud schema, but names that Gono Cloud's \
+         schema needs are taken: {names}; rename or drop those tables and constraints \
+         (RENAME TABLE, ALTER TABLE ... DROP CHECK or DROP FOREIGN KEY), or give Gono Cloud a \
+         database of its own"
     )]
     DatabaseForeign {
         /// The database named by `db.url`.
         database: String,
+        /// The tables and constraints that take the schema's names, the first few of them.
+        names: String,
     },
 
     /// The database server, or a setting of the database, is not supported.
@@ -58,8 +63,9 @@ pub enum Error {
     /// before its release): 4.0.0 started the schema anew, and cannot migrate it.
     #[error(
         "the database was created by Gono Cloud 3.x or earlier, whose schema this release cannot \
-         migrate: 4.0.0 started with a new database schema and is installed fresh, with a new \
-         database (see \"Upgrading from 3.x\" in docs/deployment.md). Nothing was changed"
+         migrate: 4.0.0 started with a new database schema and is installed fresh, in a new \
+         database or, with MySQL, next to the 3.x tables renamed (see \"Upgrading from 3.x\" in \
+         docs/deployment.md). Nothing was changed"
     )]
     DatabaseOfEarlierSchema,
 

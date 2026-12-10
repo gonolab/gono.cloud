@@ -288,8 +288,8 @@ async fn sqlite_must_exist_never_creates_a_database() {
     assert!(!config.path.exists());
 }
 
-/// MySQL databases are never created: `init` needs an empty one (or one with the schema), and
-/// `serve` one with the schema.
+/// MySQL databases are never created: `init` needs one with the schema or without any table or
+/// constraint of the schema's names, and `serve` one with the schema.
 #[tokio::test]
 async fn mysql_databases_must_be_empty_or_ours() {
     if is_sqlite() {
@@ -303,11 +303,12 @@ async fn mysql_databases_must_be_empty_or_ours() {
         "{err:?}"
     );
 
-    // A table of something else: not a database for `init`.
+    // A table of the schema's name, of something else or left by 3.x: not a database for
+    // `init`, which says which name is taken.
     let pool = db::connect(&config, OpenMode::CreateIfMissing)
         .await
         .unwrap();
-    sqlx::query("CREATE TABLE wp_posts (id BIGINT PRIMARY KEY) ENGINE=InnoDB")
+    sqlx::query("CREATE TABLE users (id BIGINT PRIMARY KEY) ENGINE=InnoDB")
         .execute(&pool)
         .await
         .unwrap();
@@ -315,7 +316,10 @@ async fn mysql_databases_must_be_empty_or_ours() {
     let err = db::connect(&config, OpenMode::CreateIfMissing)
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::DatabaseForeign { .. }), "{err:?}");
+    assert!(
+        matches!(&err, Error::DatabaseForeign { names, .. } if names == "table users"),
+        "{err:?}"
+    );
 
     // A database that does not exist at all.
     let mut missing = config.clone();
@@ -330,6 +334,112 @@ async fn mysql_databases_must_be_empty_or_ours() {
 }
 
 #[cfg(unix)]
+/// The names the schema takes: its tables, sqlx's record, the constraints it names and those
+/// MySQL names after its tables.
+#[test]
+fn the_schema_names_come_from_the_migrations() {
+    let names = db::SchemaNames::mysql();
+    for table in ["users", "files", "_sqlx_migrations", "USERS"] {
+        assert!(names.has_table(table), "{table}");
+    }
+    for table in [
+        "todel_users",
+        "todel__sqlx_migrations",
+        "wp_posts",
+        "table",
+        "if",
+    ] {
+        assert!(!names.has_table(table), "{table}");
+    }
+    for constraint in [
+        "users_created_via",
+        "users_ibfk_1",
+        "files_ibfk_12",
+        "users_chk_4",
+    ] {
+        assert!(names.has_constraint(constraint), "{constraint}");
+    }
+    for constraint in [
+        "todel_users_ibfk_1",
+        "todel_users_chk_1",
+        "users_ibfk_",
+        "users_ibfk_x",
+        "wp_posts_ibfk_1",
+    ] {
+        assert!(!names.has_constraint(constraint), "{constraint}");
+    }
+}
+
+/// `init` creates the schema next to tables of other names, the 3.x tables renamed with a
+/// prefix among them, whatever their engine; a constraint that keeps one of the schema's names
+/// stops it before it changes anything. The other tables stay, and the size of the database is
+/// that of the schema's tables.
+#[tokio::test]
+async fn mysql_schema_goes_next_to_tables_of_other_names() {
+    if is_sqlite() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = db::testing::config(dir.path()).await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    for sql in [
+        "CREATE TABLE todel__sqlx_migrations (version BIGINT PRIMARY KEY) ENGINE=InnoDB",
+        "INSERT INTO todel__sqlx_migrations VALUES (1), (7)",
+        "CREATE TABLE todel_users (id BIGINT PRIMARY KEY) ENGINE=InnoDB",
+        "CREATE TABLE todel_files (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, \
+         CONSTRAINT files_ibfk_1 FOREIGN KEY (user_id) REFERENCES todel_users (id)) ENGINE=InnoDB",
+        "CREATE TABLE wp_posts (id BIGINT PRIMARY KEY) ENGINE=MyISAM",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    let err = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::DatabaseForeign { names, .. }
+            if names == "constraint files_ibfk_1 of table todel_files"),
+        "{err:?}"
+    );
+
+    // `connect` refuses the database as it stands: drop the constraint over a plain connection.
+    let pool = Pool::connect(config.url.as_ref().unwrap().as_str())
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE todel_files DROP FOREIGN KEY files_ibfk_1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let pool = db::connect(&config, OpenMode::CreateIfMissing)
+        .await
+        .unwrap();
+    db::migrate(&pool).await.unwrap();
+    pool.close().await;
+
+    let pool = db::connect(&config, OpenMode::MustExist).await.unwrap();
+    db::check_migrations(&pool).await.unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() \
+         AND TABLE_NAME IN ('todel__sqlx_migrations', 'todel_users', 'todel_files', 'wp_posts')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 4);
+    let old: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todel__sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(old, 2);
+    // MySQL counts at least one page of 16 KiB for every table; the schema has dozens.
+    let size = db::size_on_server(&pool).await.unwrap().unwrap();
+    assert!(size > 0);
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn sqlite_database_file_is_private() {
     use std::os::unix::fs::PermissionsExt;
