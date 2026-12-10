@@ -136,10 +136,10 @@ pub struct PasswordSource {
 pub enum ConfigCommand {
     /// Validate the configuration file and print the effective settings.
     Check {
-        /// Also check the database against the configuration, without changing it: what
-        /// `serve` checks before it migrates the database, such as products and plans of a 3.x
-        /// database that the configuration must declare first (docs/deployment.md, "Upgrading
-        /// from 3.x to 4.0"). Run it as the service user.
+        /// Also check the database, without changing it: what `serve` checks before it
+        /// migrates the database, such as a database this release cannot run on (one of 3.x,
+        /// or one a newer release migrated) and products that the configuration must declare
+        /// first. Run it as the service user.
         #[arg(long)]
         database: bool,
     },

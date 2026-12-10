@@ -2138,33 +2138,68 @@ fn organizations_are_managed_from_the_command_line() {
     assert!(history.contains("taken_back"), "{history}");
 }
 
-/// The schema of 3.3.0 (migrations 1 to 7) at the instance's database, with an account
-/// entitled to Input Show's `quarter` and a batch of one unredeemed `year` code.
-async fn database_of_3_3_0(instance: &Instance) {
-    use gono_server_core::{
-        config::DbConfig,
-        db::{self, Backend, OpenMode},
-        declared::LAST_3X_MIGRATION,
-    };
+/// The checksums sqlx recorded for the SQLite migrations 1 to 7 of 3.3.0.
+const MIGRATIONS_OF_3_3_0: [(i64, &str); 7] = [
+    (
+        1,
+        "125b02652d4b67ff1e27ea8ea73e39c7ece5ed4777d6d83e9f12ff01bfa56a5418f6d67e2ffd96af8fa2d24e3e7696ef",
+    ),
+    (
+        2,
+        "c217d39ddcbbffbab390ceea69b41fe63b84632fe9e18813586af3ab0e7bdcbe93818cac8f9dad375ec3e447ef1a1c3f",
+    ),
+    (
+        3,
+        "455085f00b753af390e83ae0a2d84b339d1f76e41c8f00f39ffc745bfe1d7519236f88dbab18dd111559ebe7b8203e29",
+    ),
+    (
+        4,
+        "0e97c8abe827e16ed9697ca4c9bcf3490772e08f7f5bd435b24e67efdb95882567d87c4e230246078ba35414ca0fa7e5",
+    ),
+    (
+        5,
+        "f93e294cd29aaae714ba0d123ba3061cd031b4e547e2f24075b1908b48930657da4ad4bc3b8d43e1eec2b538bed514e2",
+    ),
+    (
+        6,
+        "594b18fad6d3273fc3c21b3aaca9235f3dc7025c3f7bf460b2179fb5830d7c7ee993c54573ed4b1bbc6b0b7c86108c04",
+    ),
+    (
+        7,
+        "cea56e701aa68876dcb7479b4e9cf15e8710444b7b03db3532ea79fe32b7feb4597d994c80a7e5581ed010aea43d3a35",
+    ),
+];
 
-    let pool = db::connect(&DbConfig::sqlite(instance.db()), OpenMode::CreateIfMissing)
+/// Records `migrations` (versions and hex checksums) as applied at the instance's database,
+/// as sqlx records them, creating the database and sqlx's table where they are missing.
+async fn record_migrations(instance: &Instance, migrations: &[(i64, &str)]) {
+    std::fs::create_dir_all(instance.db().parent().unwrap()).unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(instance.db())
+        .create_if_missing(true);
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (version BIGINT PRIMARY KEY, \
+         description TEXT NOT NULL, installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, \
+         success BOOLEAN NOT NULL, checksum BLOB NOT NULL, execution_time BIGINT NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (version, checksum) in migrations {
+        let checksum: Vec<u8> = (0..checksum.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&checksum[at..at + 2], 16).unwrap())
+            .collect();
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, success, checksum, \
+             execution_time) VALUES (?, 'recorded', TRUE, ?, 0)",
+        )
+        .bind(version)
+        .bind(checksum)
+        .execute(&pool)
         .await
         .unwrap();
-    db::migrator(Backend::Sqlite)
-        .run_to(LAST_3X_MIGRATION, &pool)
-        .await
-        .unwrap();
-    for sql in [
-        "INSERT INTO users (id, username, display_name, password_hash, created_at, updated_at, \
-         created_via, is_admin) VALUES (1, 'admin', 'admin', 'x', 0, 0, 'cli', 1)",
-        "INSERT INTO entitlements (user_id, product, account_ref, plan, paid_until, seats, \
-         created_at, updated_at) VALUES (1, 'input-show', 'a_0123456789abcdef', 'quarter', \
-         2000, 5, 10, 20)",
-        "INSERT INTO code_batches (id, name, product, plan, size, created_by, created_at) \
-         VALUES (2, 'launch', 'input-show', 'year', 1, 'cli', 0)",
-        "INSERT INTO codes (digest, batch_id) VALUES (zeroblob(32), 2)",
-    ] {
-        sqlx::query(sql).execute(&pool).await.unwrap();
     }
     pool.close().await;
 }
@@ -2182,69 +2217,73 @@ async fn latest_migration(instance: &Instance) -> i64 {
     latest
 }
 
-/// Upgrading from 3.3.0: until the configuration declares the products of the database, as
-/// licence-only ones, with the plans it names, `config check --database`, `serve` and the
-/// management commands refuse it, and leave it at 3.3.0's schema.
+/// The tables of the instance's database.
+async fn tables(instance: &Instance) -> Vec<String> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", instance.db().display()))
+        .await
+        .unwrap();
+    let tables =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    pool.close().await;
+    tables
+}
+
+/// `config check --database`, `serve`, a command that migrates and `init` all refuse the
+/// database with a message that has `expected`.
+fn refused_everywhere(instance: &Instance, expected: &str) {
+    for args in [
+        &["config", "check", "--database"][..],
+        &["serve"],
+        &["user", "list"],
+    ] {
+        let output = run(&mut instance.command(args));
+        let stderr = text(&output.stderr);
+        assert!(!output.status.success(), "{args:?} ran");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    let output = instance.init();
+    assert!(!output.status.success(), "init ran");
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains(expected), "init: {stderr}");
+}
+
+/// 4.0 started the database schema anew: a database of 3.x is refused, with what to do, by
+/// everything that would open it, and nothing changes it.
 #[tokio::test]
-async fn a_database_of_3_3_0_is_refused_before_it_is_migrated() {
+async fn a_database_of_3_x_is_refused_before_anything_changes() {
     let instance = Instance::new();
-    std::fs::create_dir_all(instance.db().parent().unwrap()).unwrap();
     std::fs::create_dir_all(instance.dir.path().join("data")).unwrap();
-    database_of_3_3_0(&instance).await;
-    let base = std::fs::read_to_string(instance.config()).unwrap();
-    let configure = |products: &str| {
-        std::fs::write(instance.config(), format!("{base}\n{products}")).unwrap();
-    };
-    let refused = |expected: &str| {
-        for args in [
-            &["config", "check", "--database"][..],
-            &["serve"],
-            &["user", "list"],
-        ] {
-            let output = run(&mut instance.command(args));
-            let stderr = text(&output.stderr);
-            assert!(!output.status.success(), "{args:?} ran");
-            assert!(stderr.contains(expected), "{args:?}: {stderr}");
-        }
-    };
-
-    refused("input-show (1 entitlements, 1 batches of codes)");
-    configure(
-        "[products.input-show]\nname = \"Input Show\"\n\
-         [products.input-show.plans.quarter]\nmonths = 3\n\
-         [products.input-show.plans.year]\nmonths = 12\n",
-    );
-    refused("Add class = \"licence-only\" to each ([products.input-show])");
-    configure(
-        "[products.input-show]\nname = \"Input Show\"\nclass = \"licence-only\"\n\
-         [products.input-show.plans.quarter]\nmonths = 3\n",
-    );
-    refused("declare [products.input-show.plans.year] with months = 12 (1 unredeemed codes)");
+    record_migrations(&instance, &MIGRATIONS_OF_3_3_0).await;
+    refused_everywhere(&instance, "created by Gono Cloud 3.x or earlier");
+    refused_everywhere(&instance, "\"Upgrading from 3.x\" in docs/deployment.md");
     assert_eq!(latest_migration(&instance).await, 7, "nothing migrated");
+    assert_eq!(tables(&instance).await, ["_sqlx_migrations"]);
+}
 
-    configure(
-        "[products.input-show]\nname = \"Input Show\"\nclass = \"licence-only\"\n\
-         [products.input-show.plans.quarter]\nmonths = 3\n\
-         [products.input-show.plans.year]\nmonths = 6\n",
-    );
+/// A database that a newer release migrated (an older release installed over it) is refused
+/// before anything changes: `config check --database`, which the installer runs before it stops
+/// the running server, says so, and the server is not stopped for a release that cannot start.
+#[tokio::test]
+async fn a_database_a_newer_release_migrated_is_refused_before_anything_changes() {
+    let instance = Instance::new();
+    assert!(instance.init().status.success());
     let output = run(&mut instance.command(&["config", "check", "--database"]));
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
-        text(&output.stdout).contains("It is of a 3.x release"),
+        text(&output.stdout).contains("Database OK"),
         "{}",
         text(&output.stdout)
     );
-    assert!(
-        text(&output.stderr).contains("warning: plan year of input-show added 12 months in 3.x"),
-        "{}",
-        text(&output.stderr)
+    let newest = latest_migration(&instance).await;
+    let newer = newest + 1000;
+    let checksum = "00".repeat(48);
+    record_migrations(&instance, &[(newer, &checksum)]).await;
+    refused_everywhere(
+        &instance,
+        &format!("migrated by a newer release of Gono Cloud (migration {newer}"),
     );
-    assert_eq!(
-        latest_migration(&instance).await,
-        7,
-        "a check changes nothing"
-    );
-    let output = run(&mut instance.command(&["user", "list"]));
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(latest_migration(&instance).await > 7, "migrated");
+    assert_eq!(latest_migration(&instance).await, newer);
 }

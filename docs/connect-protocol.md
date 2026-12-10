@@ -122,10 +122,6 @@ Moving into a remote product appends `device.added` for that product's devices. 
 the product it left drop it from their view at their next `welcome`; its control connection
 ends at the next check (5.4), because registering again replaced its credential.
 
-**Server 3.1.0.** Before it, every product was remote. Its migration 3 moved the devices and
-pending registrations of one slug to another; events logged before it carry no product and are
-heard by the devices of every product.
-
 ---
 
 ## 2. Conventions
@@ -1683,8 +1679,9 @@ describes it next to backups.
 
 ## 14. Storage
 
-The tables are in `crates/server/core/migrations/0001_initial.sql`, which follows the conventions
-of that file (STRICT tables, UNIX seconds, digests of secrets):
+The tables are in `crates/server/core/migrations/sqlite/0001_initial.sql` (and its MySQL twin in
+`migrations/mysql/`), which follows the conventions of that file (STRICT tables, UNIX seconds,
+digests of secrets):
 
 | Table | Content |
 |---|---|
