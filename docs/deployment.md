@@ -2108,8 +2108,15 @@ http_hosts = ["orders-drcn.iap.cloud.huawei.com.cn"]
   sent a receipt for, it is the account the store's data names, when the plugin reads one
   (`store-purchase.account` in [plugins.md](plugins.md): an id the app set when the buyer paid,
   such as Apple's `appAccountToken`) and the account exists; otherwise it waits until somebody
-  sends the receipt. A purchase the store refunded
-  or revoked is refunded here in full, which takes its time back.
+  sends the receipt. A purchase the store refunded or revoked in full is refunded here in
+  full, which takes its time back; a partial refund leaves the time and is noted in the audit
+  log. A purchase the store reinstates (such as Apple's refund reversed) is granted again,
+  with a new order.
+- **Units, family sharing and test purchases.** A purchase of several units grants the plan
+  that many times. One the buyer holds through family sharing is granted and booked at 0.
+  A purchase in the store's test environment is taken only with `sandbox = true` in
+  `[payments.<id>]`, for a test server; without it, like a purchase of a kind this server does
+  not know, it is not taken and is logged ([plugins.md](plugins.md), "Configuration").
 - A store's product ID the table does not map is answered `unknown_sku` and logged.
 
 ## Product pages
