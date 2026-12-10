@@ -1512,6 +1512,11 @@ impl Renewer {
                     self.give_notice(mandate, &order, now).await
                 }
             }
+            // Charged, but the channel never answered (no check is due): charged again, as
+            // channels charge an order once. Once it expired it is asked about instead.
+            Status::Pending if order.next_check_at.is_none() && !order.expired(now) => {
+                self.charge(mandate, &order, now).await
+            }
             Status::Pending => {
                 // A charge under way: ask, and give up once the order expired.
                 let order = engine.check(&order, None).await?;
@@ -1538,7 +1543,7 @@ impl Renewer {
 
     /// The next period of active `mandate`, which charges none yet: wait until the lead time,
     /// then place its order, ask for consent to a higher price, or end the mandate.
-    async fn next_period(&self, mandate: &Mandate, now: i64) -> Result<(), Error> {
+    pub(crate) async fn next_period(&self, mandate: &Mandate, now: i64) -> Result<(), Error> {
         let engine = &self.engine;
         let db = &engine.db;
         let paid_until = mandates::renews_from(db, &engine.products, mandate, now).await?;
@@ -1644,7 +1649,13 @@ impl Renewer {
         }
     }
 
-    /// Charges `order` of active `mandate`.
+    /// Charges `order` of active `mandate`, again if the channel did not answer the last time.
+    ///
+    /// The order is marked charged by mandate (`pay_method`) before the channel is asked:
+    /// whatever comes of the call, the channel may have taken the charge, so the order stays
+    /// pending when the mandate lets it go (moving to another plan or ending closes only an
+    /// order never charged), and no second order of the period is placed while it is pending
+    /// ([`mandates::place_renewal`]).
     async fn charge(&self, mandate: &Mandate, order: &Order, now: i64) -> Result<(), Error> {
         let engine = &self.engine;
         let db = &engine.db;
@@ -1657,13 +1668,18 @@ impl Renewer {
         let Some(plugin) = engine.plugins.payment(&mandate.channel) else {
             return mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await;
         };
+        if order.pay_method.is_none()
+            && !orders::set_payment(db, order.id, "mandate", None, now).await?
+        {
+            // Paid or closed meanwhile: looked at again in the next pass.
+            return mandates::schedule(db, mandate.id, now, now).await;
+        }
         let wire = engine.wire_with(order, Lang::Zh, mandate.channel_ref.clone());
         match plugin
             .mandate_charge(&engine.wire_mandate(mandate, Lang::Zh), &wire)
             .await
         {
             Ok(Ok(report)) if report.order == order.number => {
-                orders::set_payment(db, order.id, "mandate", None, now).await?;
                 match report.kind {
                     ReportKind::Paid => {
                         match engine.apply(&mandate.channel, &report, None).await? {
@@ -1676,6 +1692,9 @@ impl Renewer {
                                     ?outcome,
                                     "a renewal charge's report was not taken"
                                 );
+                                // Answered: asked about from now on, not charged again.
+                                orders::checked(db, order.id, now + orders::FIRST_CHECK_SECS)
+                                    .await?;
                                 mandates::schedule(db, mandate.id, now + CHARGE_WAIT_SECS, now)
                                     .await
                             }
