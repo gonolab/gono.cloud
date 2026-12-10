@@ -1881,13 +1881,19 @@ mod tests {
         let at = attempts.await.unwrap();
         // The first attempt, then one per change but spaced, until the cap; then the backoff.
         assert_eq!(at.len(), EARLY_ATTEMPTS_PER_MINUTE, "{at:?}");
-        for pair in at.windows(2) {
-            let gap = pair[1] - pair[0];
-            assert!(
-                gap >= FAST.spacing - Duration::from_millis(10) && gap < Duration::from_secs(1),
-                "{gap:?}"
-            );
-        }
+        let gaps: Vec<Duration> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        // The client starts the attempts `spacing` apart; this side sees each when it accepts
+        // it, which a busy machine may delay: a late accept makes the gap before it longer and
+        // the one after it shorter. Spaced attempts span that much over all, within one spacing
+        // for a late first or last accept; attempts at every change (20 ms apart) would span a
+        // fifth of it.
+        let span = at[at.len() - 1] - at[0];
+        let spaced = FAST.spacing * (gaps.len() as u32 - 1);
+        assert!(span >= spaced, "{span:?} over {gaps:?}");
+        assert!(
+            gaps.iter().all(|gap| *gap < Duration::from_secs(1)),
+            "{gaps:?}"
+        );
     }
 
     #[tokio::test]
