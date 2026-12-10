@@ -519,7 +519,7 @@ CREATE TABLE device_events (
     kind       VARCHAR(32) NOT NULL,
     body       MEDIUMTEXT  NOT NULL,
     created_at BIGINT      NOT NULL,
-    product    VARCHAR(32) NULL,
+    product    VARCHAR(32) NOT NULL,
     CHECK (kind IN ('device.added', 'device.revoked', 'pair.approved')),
     INDEX device_events_user_id (user_id, seq),
     INDEX device_events_created_at (created_at),

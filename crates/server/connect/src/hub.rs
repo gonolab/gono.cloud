@@ -363,9 +363,8 @@ impl Hub {
         }
     }
 
-    /// Queues the logged event `seq` for every connected device of `user_id` of `product`, or
-    /// for all of them for `None` (an event from before 3.1.0).
-    pub fn broadcast_logged(&self, user_id: i64, product: Option<&str>, seq: i64, text: &str) {
+    /// Queues the logged event `seq` for every connected device of `user_id` of `product`.
+    pub fn broadcast_logged(&self, user_id: i64, product: &str, seq: i64, text: &str) {
         let mut accounts = self.lock();
         let Some(account) = accounts.get_mut(&user_id) else {
             return;
@@ -373,7 +372,7 @@ impl Hub {
         let devices: Vec<EndpointId> = account
             .conns
             .iter()
-            .filter(|(_, conn)| product.is_none_or(|product| conn.product == product))
+            .filter(|(_, conn)| conn.product == product)
             .map(|(device, _)| *device)
             .collect();
         for device in devices {

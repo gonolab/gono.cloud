@@ -743,8 +743,7 @@ Some events must reach devices that are offline when they happen. These are:
   number `seq` that only grows. It is one sequence for the whole server, so a device sees gaps
   where other accounts' events are.
 - Each event is about a device of one product, and only the devices of that product get it
-  (1.4); they see gaps where other products' events are. Events logged before server 3.1.0
-  have no product and reach every device of the account.
+  (1.4); they see gaps where other products' events are.
 - A device sends the last `seq` it has processed in `hello.since`, and with `ack {"seq": n}`
   as it goes.
 - The retained events after `since` are due, at most 1000 of them; when more are due, the

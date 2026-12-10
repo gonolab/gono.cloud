@@ -27,11 +27,11 @@ use sqlx::Row as _;
 /// you edited a released one, revert the edit and add a new migration instead.
 const SQLITE_MIGRATIONS: &[(i64, &str)] = &[(
     1,
-    "2fe6a00b1e70356fd950e6be8f5f0a454d6549aff714a42cee6b8e7d80cc3a8aa43b16fcde5329cbe9293448390d9676",
+    "bca8b64d2779583860357b339a4e35e495cf701610cd43b5249c43a193ea504c6ef55ddde158b34888afb77c3ed2c989",
 )];
 const MYSQL_MIGRATIONS: &[(i64, &str)] = &[(
     1,
-    "a8217d4396dbe482b8fb22778bc2e2d7cbc95710c9ea622f9beae6aefe0444ec8ef1cdcfbcacd8168dd83a40398d7afc",
+    "67122ff81153f592b10a2205dc22083733309f655cb6412a90e42534813e0449b6ce1b68d6dc1d12fa060cf91d48e62b",
 )];
 
 /// The tables of the schema on both backends.

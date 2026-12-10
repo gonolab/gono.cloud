@@ -1228,9 +1228,9 @@ pub struct Event {
     pub user_id: i64,
     /// `device.added`, `device.revoked` or `pair.approved`.
     pub kind: String,
-    /// The product of the device it is about; `None` for events from before 3.1.0, which
-    /// every device hears.
-    pub product: Option<String>,
+    /// The product of the device it is about, whose devices alone hear it.
+    #[sqlx(try_from = "Text")]
+    pub product: String,
     /// Its fields as JSON, without `type` and `seq`.
     pub body: String,
     /// When it was appended.
@@ -1263,12 +1263,11 @@ pub(crate) async fn append_event(
     Ok(seq)
 }
 
-/// Up to `limit` events of `user_id` after `since` for a device of `product` (its product's
-/// and those from before 3.1.0), oldest first, and whether events after
-/// `since` are missing (so the device cannot catch up from the log alone): removed already, or
-/// more than `limit`. When there are more, the newest `limit` are returned: the directory
-/// snapshot covers the older additions and revocations, and the newest approvals are the ones
-/// still valid.
+/// Up to `limit` events of `user_id` after `since` about devices of `product`, the ones a
+/// device of `product` hears, oldest first, and whether events after `since` are missing (so
+/// the device cannot catch up from the log alone): removed already, or more than `limit`. When
+/// there are more, the newest `limit` are returned: the directory snapshot covers the older
+/// additions and revocations, and the newest approvals are the ones still valid.
 pub async fn events_since(
     pool: &Pool,
     user_id: i64,
@@ -1278,7 +1277,7 @@ pub async fn events_since(
 ) -> Result<(Vec<Event>, bool)> {
     let mut events: Vec<Event> = sqlx::query_as(
         "SELECT seq, user_id, kind, product, body, created_at FROM device_events \
-         WHERE user_id = ? AND seq > ? AND (product IS NULL OR product = ?) \
+         WHERE user_id = ? AND seq > ? AND product = ? \
          ORDER BY seq DESC LIMIT ?",
     )
     .bind(user_id)

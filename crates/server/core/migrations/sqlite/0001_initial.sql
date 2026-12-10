@@ -669,8 +669,8 @@ CREATE TABLE device_events (
     body       TEXT    NOT NULL,
     created_at INTEGER NOT NULL,
     -- The product of the device the event is about: a device hears the events of its own
-    -- product, and those that name none (NULL).
-    product    TEXT
+    -- product only.
+    product    TEXT    NOT NULL
 ) STRICT;
 
 CREATE INDEX device_events_user_id ON device_events (user_id, seq);
