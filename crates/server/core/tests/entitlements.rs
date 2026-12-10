@@ -737,7 +737,6 @@ async fn products_left_out_of_the_configuration_are_found() {
     // A remote product's devices need no declaration.
     register(&pool, alice, 2, "some-remote-app").await;
     let findings = declared::check(&pool, &REGISTRY).await.unwrap();
-    assert!(!findings.from_3x);
     assert!(findings.refusals().is_empty(), "{findings:?}");
 
     let without = Products::from_toml(
@@ -763,8 +762,8 @@ async fn products_left_out_of_the_configuration_are_found() {
         "{refusals:?}"
     );
     assert!(refusals[0].contains("Declare each again"), "{refusals:?}");
-    // On a database of 4.0, a product's class is the configuration's to choose: remote
-    // products hold entitlements and licences too.
+    // A product's class is the configuration's to choose: remote products hold entitlements
+    // and licences too.
     let remote =
         Products::from_toml(&products::TESTING.replace("class = \"licence-only\"\n", "")).unwrap();
     assert!(!remote.find("example-app").unwrap().is_licence_only());

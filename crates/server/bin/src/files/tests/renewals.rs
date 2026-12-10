@@ -50,6 +50,8 @@ pub(super) const CHANNEL: &str = "sign-pay";
 pub(super) enum Charge {
     Paid,
     Refuse,
+    /// Fails without saying whether it took the charge (a timeout, say).
+    Fail,
 }
 
 #[derive(Debug)]
@@ -292,6 +294,9 @@ impl Payment for Signer {
                 extra: String::new(),
             }),
             Charge::Refuse => Err(ChannelError::Refused(refused("NOTENOUGH"))),
+            Charge::Fail => Err(ChannelError::Failed(Failure::transient(
+                "no answer in time",
+            ))),
         })
     }
 
@@ -907,6 +912,150 @@ async fn failed_charges_are_tried_again_mailed_and_end_the_mandate() {
     let (message, body) = told.last().unwrap();
     assert_eq!(*message, Message::RenewalEnded);
     assert_eq!(body["reason"], "多次扣款失败");
+}
+
+/// A charge the channel did not answer may have been taken: it is charged again (channels charge
+/// an order once), it stays pending when the mandate moves to another plan, and no second order
+/// of the period is placed while it is; paid late, it is paid once.
+#[tokio::test]
+async fn a_charge_without_an_answer_is_never_placed_twice() {
+    let (f, signer, _) = renewing().await;
+    let user_id = alice(&f).await;
+    // Agreed as high as pro monthly's price: an upgrade moves it without a new consent.
+    let active = signed(&f, "month", 3000).await;
+    let job = renewer(&f);
+    signer.charge(Charge::Fail);
+    // Nothing paid yet: noticed, then charged in the next pass, without an answer.
+    job.run_once().await;
+    job.run_once().await;
+    let order_id = mandate(&f, active.id).await.renewal_order_id.unwrap();
+    let order = orders::get(&f.state.db, order_id).await.unwrap().unwrap();
+    assert_eq!(signer.charged(), std::slice::from_ref(&order.number));
+    assert_eq!(order.status, Status::Pending);
+    assert_eq!(order.pay_method.as_deref(), Some("mandate"));
+    assert_eq!(order.next_check_at, None);
+    // Charged again later: the same order.
+    due_now(&f, active.id).await;
+    job.run_once().await;
+    assert_eq!(
+        signer.charged(),
+        [order.number.clone(), order.number.clone()]
+    );
+    assert_eq!(
+        mandate(&f, active.id).await.renewal_order_id,
+        Some(order_id)
+    );
+
+    // An upgrade to pro monthly moves the mandate and lets the month's order go.
+    grant_at(&f, "month", db::unix_now()).await;
+    let upgrade = orders::create(
+        &f.state.db,
+        &f.state.products,
+        &orders::NewOrder {
+            user_id,
+            product: "example-app",
+            kind: orders::Kind::Upgrade,
+            plan: "pro-month",
+            quantity: 1,
+            currency: "CNY",
+            coupon: None,
+            channel: CHANNEL,
+        },
+        db::unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    signer.pay(&upgrade.number);
+    let engine = Engine::of(&f.state);
+    assert_eq!(
+        engine.check(&upgrade, None).await.unwrap().status,
+        Status::Paid
+    );
+    let moved = mandate(&f, active.id).await;
+    assert_eq!(
+        (moved.plan.as_str(), moved.state, moved.renewal_order_id),
+        ("pro-month", MandateState::Active, None)
+    );
+    // The channel may still take the month's charge: pending, and asked about.
+    let let_go = orders::get(&f.state.db, order_id).await.unwrap().unwrap();
+    assert_eq!(let_go.status, Status::Pending);
+    assert!(let_go.next_check_at.is_some());
+
+    // The next period, once due, waits for that charge.
+    let paid_until = mandates::paid_until(
+        &f.state.db,
+        &f.state.products,
+        user_id,
+        "example-app",
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    let late = paid_until - mandates::RENEW_LEAD_SECS + 60;
+    job.next_period(&moved, late).await.unwrap();
+    let mandate_orders = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM orders WHERE mandate_id = ?")
+            .bind(active.id)
+            .fetch_one(&f.state.db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(mandate_orders().await, 1, "a second order of the period");
+    let waiting = mandate(&f, active.id).await;
+    assert_eq!(waiting.renewal_order_id, None);
+    assert_eq!(waiting.next_at, Some(late + 30 * 60));
+
+    // Taken late after all: the month is paid once, and the next period is placed at its time.
+    signer.pay(&let_go.number);
+    assert_eq!(
+        engine.check(&let_go, None).await.unwrap().status,
+        Status::Paid
+    );
+    let paid_until = mandates::paid_until(
+        &f.state.db,
+        &f.state.products,
+        user_id,
+        "example-app",
+        db::unix_now(),
+    )
+    .await
+    .unwrap();
+    assert!(paid_until > late + 27 * DAY, "{paid_until}");
+    let late = paid_until - mandates::RENEW_LEAD_SECS + 60;
+    job.next_period(&mandate(&f, active.id).await, late)
+        .await
+        .unwrap();
+    assert_eq!(mandate_orders().await, 2);
+    let next = mandate(&f, active.id).await.renewal_order_id.unwrap();
+    let next = orders::get(&f.state.db, next).await.unwrap().unwrap();
+    assert_eq!(
+        (next.plan.as_str(), next.status),
+        ("pro-month", Status::Pending)
+    );
+}
+
+/// A mandate listed as due that waits for the account's consent by the time the job places its
+/// period keeps the time it waits until: it is not cancelled before the time paid ends.
+#[tokio::test]
+async fn a_mandate_waiting_for_consent_keeps_its_time_when_the_job_comes_late() {
+    let (f, _signer, _) = renewing().await;
+    let job = renewer(&f);
+    let listed = signed(&f, "month", 1000).await;
+    // Before the job comes to it, the mandate waits for consent to a higher price until the
+    // time paid ends.
+    let now = db::unix_now();
+    let until = now + 2 * DAY;
+    assert!(
+        mandates::ask_consent(&f.state.db, listed.id, 1200, until, now)
+            .await
+            .unwrap()
+    );
+    job.next_period(&listed, now).await.unwrap();
+    let waiting = mandate(&f, listed.id).await;
+    assert_eq!(waiting.state, MandateState::AwaitingConsent);
+    assert_eq!(waiting.next_at, Some(until));
+    assert_eq!(waiting.renewal_order_id, None);
 }
 
 #[tokio::test]

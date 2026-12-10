@@ -293,7 +293,7 @@ async fn renewals_are_noticed_charged_retried_and_renewed() {
         mandates::place_renewal(&pool, &registry, mandate.id, NOW)
             .await
             .unwrap(),
-        Placed::NotActive
+        Placed::Charging
     );
 
     // The notice is of this order only.

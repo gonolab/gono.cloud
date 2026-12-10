@@ -54,6 +54,39 @@ pub enum Error {
     #[error("unsupported database: {0}")]
     DatabaseUnsupported(String),
 
+    /// The database was created by a release before 4.0.0 (3.x or earlier, or a build of 4.0
+    /// before its release): 4.0.0 started the schema anew, and cannot migrate it.
+    #[error(
+        "the database was created by Gono Cloud 3.x or earlier, whose schema this release cannot \
+         migrate: 4.0.0 started with a new database schema and is installed fresh, with a new \
+         database (see \"Upgrading from 3.x\" in docs/deployment.md). Nothing was changed"
+    )]
+    DatabaseOfEarlierSchema,
+
+    /// The database met a migration that this release does not have: a newer release migrated
+    /// it.
+    #[error(
+        "the database was migrated by a newer release of Gono Cloud (migration {version}, which \
+         this release does not have), and an older release cannot run on it: run that release or \
+         a newer one, or restore the backup taken before the upgrade. Nothing was changed"
+    )]
+    DatabaseNewer {
+        /// The first applied migration that this release does not have.
+        version: i64,
+    },
+
+    /// A migration the database met differs from this release's, or did not finish.
+    #[error(
+        "migration {version} of the database {problem}; this release cannot run on it: restore \
+         the backup taken before the upgrade. Nothing was changed"
+    )]
+    MigrationMismatch {
+        /// The migration's version.
+        version: i64,
+        /// What is wrong with it.
+        problem: &'static str,
+    },
+
     /// The configured data directory does not exist.
     #[error(
         "data directory {} does not exist; run `gono-cloud init` or fix storage.data_dir",

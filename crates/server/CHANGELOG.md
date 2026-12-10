@@ -20,16 +20,11 @@ them come upgrades, coupons and trials, auto-renewal, perpetual licences, storag
 metered usage paid with credits or on monthly bills, organizations with seats, and six templates
 to copy, each with a sample configuration, pages and an optional plugin (`templates/`).
 
-Upgrading from 3.3.0 needs the configuration first (`docs/deployment.md`, "Upgrading from 3.x
-to 4.0"): the built-in products are gone, so declare in `[products.<slug>]` every product whose
-licences, entitlements, codes or orders the database holds; one that had licences, entitlements
-or codes (Input Show) with `class = "licence-only"`, and with the plans its entitlements and
-unredeemed codes name, 3.x's `month`, `quarter` and `year` of 1, 3 and 12 months. `serve`, the
-commands that migrate the database and `gono-cloud config check --database` check this before
-anything is migrated and name what is missing, and the install script runs the check before it
-stops the old server. Migrations 8 to 102 then apply when the server starts, and a 3.x server
-cannot start on the migrated database, nor with `[products]` in its configuration: **back up a
-MySQL database with `mysqldump`, and the configuration, before upgrading**.
+**The database schema starts anew, and 4.0 is installed fresh**: a database of 3.x cannot be
+migrated to 4.0.0, so an upgrade from 3.x starts with a new installation and a new database
+(`docs/deployment.md`, "Upgrading from 3.x"). `serve`, the commands that migrate the database
+and `gono-cloud config check --database` refuse a database of 3.x and say so, and the install
+script stops, without changing anything, when it finds a 3.x server.
 
 The built-in payment channels, WeChat Pay (with 委托代扣) and Alipay, are tested against
 fixtures made with test keys only, not against the live channels: try each one with a real
@@ -43,14 +38,16 @@ before offering it to buyers.
   pages, its class (remote, reached through the relay, or licence-only), the seats of its
   devices, the services its devices may offer and its plugin. A device of a product the
   configuration does not name is a remote device. `gono-cloud config check` lists the products.
-- **The database is checked against the configuration before it is migrated**: `serve`, and
-  the commands that would migrate the database, refuse a database that holds licences,
-  entitlements, codes or orders of a product the configuration does not declare; one of 3.x
-  also a product with licences, entitlements or codes declared other than licence-only, and
-  plans its entitlements and unredeemed codes name that the product does not declare. A plan
-  of 3.x declared with another length is a warning. `gono-cloud config check --database` runs
-  the check alone and changes nothing; the install script runs it with the new release, as the
-  service user, before it stops the old one.
+- **The database is checked before it is migrated**: `serve`, and the commands that would
+  migrate the database, refuse a database that holds licences, entitlements, codes or orders of
+  a product the configuration does not declare, one that a newer release migrated (an older
+  release installed over a newer one), and one whose migrations differ from the release's.
+  `gono-cloud config check --database` runs the check alone and changes nothing; the install
+  script runs it with the new release, as the service user, before it stops the old one.
+- **The database schema starts anew** in one file per database, `0001_initial.sql`, with the
+  tables of everything below. A database of 3.x is refused (its first migration differs) and
+  must be created again (see "Upgrading from 3.x" in `docs/deployment.md`). Migrations are
+  append-only from this release on.
 - Tiers (`[products.<slug>.tiers.<id>]`), each with a rank, seats, a quota, services and
   features; a product without tiers has the one tier `default`. Plans
   (`[products.<slug>.plans.<id>]`) name their tier and run for a number of months or days, with
@@ -93,9 +90,6 @@ before offering it to buyers.
 - The purchase page shows its prices to visitors who are not signed in, with a button that
   signs in and comes back; the end of the launch offer is given in the sale's time zone
   (北京时间 in Chinese for UTC+08:00), and the offer note names the periods it covers.
-- Migration 8: the table `price_locks`, `orders.offer` and `entitlements.reminded_until`.
-- Migration 9: plans are IDs of the configuration rather than `month`, `quarter` and `year`;
-  entitlements and their grants record the tier, and `price_locks` the currency.
 - **Plugins** (`docs/plugins.md`): WebAssembly components of the WIT package
   `gono:commerce@1.0.0` (`wit/`), a world `payment` for payment channels and a world `product`
   for the hooks of a product, run by wasmtime in a sandbox: 5 seconds a call (30 with HTTP),
@@ -115,7 +109,6 @@ before offering it to buyers.
   at once or not at all.
 - The Cargo feature `plugins`, on by default, carries the WebAssembly runtime; building the
   server needs `rustup target add wasm32-wasip2` for the plugins it embeds.
-- Migration 15: the table `plugin_store` (the plugins' key-value store).
 - **Tiers on a time line** (`docs/account-api.md`, 3): an account's grants are laid out from
   now, the highest tier first and lower tiers resuming after it, so that buying a higher tier
   starts it at once and a lower one starts when the higher time ends. The entitlement of the
@@ -194,13 +187,6 @@ before offering it to buyers.
   accounts, with their refunds and coupon uses, and their credits ledgers and bills are kept
   after their last change, without the account; `gono-cloud config check` shows `[billing]`
   and the meters.
-- Migration 20: `entitlement_periods`, `trials_used`, `coupons`, `coupon_uses` and `refunds`;
-  orders gain their kind, quantity, prices, credit, coupon and end; grants their length and
-  what revoked or shortened them; entitlements their add-on seats; codes bought to give their
-  order and buyer.
-- Migration 25: orders gain their number (`G` and the id for orders placed before), when they
-  close, the method they are paid with, the QR code's payload and their checks; the table
-  `payment_refunds`.
 - **Product plugins** (`[products.<slug>] plugin`, `docs/plugins.md`): a component pinned by
   `plugin_sha256`, with `allow_grant`, `http_hosts`, `keys` and `settings` as payment channels
   have them. `serve` loads them with the payment channels and refuses to start when one does
@@ -236,8 +222,6 @@ before offering it to buyers.
   product plugin (token fields by tier, a limit on paying ahead, a first-order bonus, a signed
   webhook, a licence page and a status endpoint), a sample configuration and sample pages.
   It is built and tested with the server.
-- Migration 30: `event_listeners`, `plugin_events` and `job_leases`; entitlements note the ends
-  told to plugins.
 - **Storage quotas** (`[quota]`, `docs/deployment.md`, "Quotas"): one quota per account for the
   web file UI, WebDAV, the Nextcloud apps, S3 objects and unfinished uploads. It is the largest
   `quota` of the tiers the account runs or `[quota] default`, unless an admin gave the account
@@ -257,8 +241,6 @@ before offering it to buyers.
   on its own. `recount` rebuilds what accounts store; `rescan` corrects it too.
 - **Template T4** (`templates/storage-plans`): storage plans to copy, tiers of 50 GB, 200 GB
   and 1 TB with monthly and yearly plans.
-- Migration 35: `storage_usage` (what each account stores, its own quota and its grace period)
-  and the bytes of unfinished Nextcloud uploads.
 - **Auto-renewal** (`docs/deployment.md`, "Auto-renewal"): where a channel of the sale signs
   mandates, the checkout page of a plan offers it below the one-time payment, with what is
   charged now and each period after, the next charge's date, the channel, the consent a higher
@@ -297,8 +279,6 @@ before offering it to buyers.
   plugin never sees), and the `mandates` export's `mandate-notice` and `mandate-query`.
 - `crates/plugins/example-store`: an example store channel with fixtures, and a walk-through in
   `docs/plugins.md`, "Store channels".
-- Migration 40: `payment_mandates` and `payment_receipts`; orders note the mandate that pays
-  them.
 - **Perpetual licences** (`docs/deployment.md`, "Perpetual licences"): a plan of
   `kind = "perpetual"` with `updates_months` sells its tier for good with months of updates. The
   entitlement never lapses; its tokens carry `perpetual` and `updates_until` and expire with the
@@ -391,11 +371,6 @@ before offering it to buyers.
 - **Template T5** (`templates/metered-usage`): a metered product to copy, with a monthly plan
   that includes an allowance, top-ups of credits and prices for the four meters, and how to
   split the file services and the relay into two products with meters.
-- Migration 45: `usage_counters`, `billing_accounts`, `credit_entries`, `bills`,
-  `usage_charges` and `metered_services`, and the grace reason `unfunded` of `storage_usage`
-  (the table is built again).
-- Migration 50: `entitlement_grants.perpetual`, `entitlements.perpetual_tier`,
-  `perpetual_plan` and `services_at`, and the table `service_grants`.
 - **Auto-renewals in the admin UI and the CLI** (`docs/deployment.md`, "Auto-renewal"): an
   account's page lists its mandates (product and plan, channel, price and a higher one waiting
   for consent, state, next charge, history and the orders they paid), and an admin cancels a
@@ -476,13 +451,6 @@ before offering it to buyers.
   (`licence-claims`, from the organization the server tells it) and posts a signed directory of
   members and seats for the app's server (`on-event`). Each README says what its template does
   without it.
-- Migration 55: `organizations`, `organization_members`, `organization_invitations` and
-  `organization_seats`.
-- Migration 60: the six renewal messages in `mp_subscriptions` and `mp_messages`.
-- Migration 75: `organization_seat_history`, opened for every seat assigned when it runs.
-- Migration 80: the books of metered usage name their product (`usage_counters`,
-  `billing_accounts`, `credit_entries`, `bills`, `usage_charges`, and `metered_services` per
-  product and service).
 - **Automatic payment of bills** (`docs/deployment.md`, "Automatic payment of bills"): an
   account postpaid for a product with meters, or an organization's payer for the organization,
   signs a mandate of that product's bills (one for each product with meters) on the product's
@@ -517,8 +485,6 @@ before offering it to buyers.
 - WIT `gono:commerce@1.0.0`: `mandate-kind` (`renewal`, `bills`) as `mandate.kind`, and
   `support.bills`. WeChat Pay's `papay` takes `bills_plan_id`, a 委托代扣 template of
   non-fixed amounts, for mandates of bills.
-- Migration 85: `payment_mandates.kind`, `orders.seats` (the add-on seats a renewal renews),
-  `bills.mandate_id` and `bills.collection`.
 - **Auto-renewal follows an upgrade** (`docs/deployment.md`, "Auto-renewal"): an upgrade paid
   while auto-renewal renews a plan of a lower tier, of an account or an organization, perpetual
   licences included, moves it to the upgrade's plan. At a price not above the one agreed to it
@@ -528,12 +494,6 @@ before offering it to buyers.
   channel already took the charge up. A full refund of the upgrade moves it back to the plan and
   price before, with a mail and `renewal_changed`; two upgrades are refunded latest first, each moving it back a step.
   Audited as `mandate.plan_changed`.
-- Migration 86: `payment_mandates.upgrade_order_id`, `plan_before` and `price_before`.
-- Migration 100: `mandate_upgrades`, the plan and price before each upgrade that moved a
-  mandate, in place of the columns of migration 86.
-- Migration 101: `orders.paid_at`; refunds of add-on seats look at the orders paid after them.
-- Migration 102: `postpaid_membership_ends`, when a postpaid organization stopped paying a
-  member's metered usage.
 - Mails about an organization's auto-renewal link to the Organization tab.
 - **Product plugins learn more** (`gono:commerce@1.0.0`, `docs/plugins.md`): a purchase names
   its plan's tier and, for an organization's holder, the organization (id and name), and so does

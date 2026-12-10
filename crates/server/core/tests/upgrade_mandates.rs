@@ -786,7 +786,7 @@ async fn a_charge_let_go_holds_the_next_renewal_until_it_is_settled() {
         mandates::place_renewal(&pool, &products, mandate.id, at + 60)
             .await
             .unwrap(),
-        Placed::NotActive
+        Placed::Charging
     );
     // The channel did not take it: Pro's period is placed.
     assert!(orders::close(&pool, month.id, at + 120).await.unwrap());
@@ -817,7 +817,7 @@ async fn a_charge_let_go_holds_the_next_renewal_until_it_is_settled() {
         mandates::place_renewal(&pool, &products, mandate.id, at + 300)
             .await
             .unwrap(),
-        Placed::NotActive
+        Placed::Charging
     );
     assert!(orders::close(&pool, pro.id, at + 360).await.unwrap());
     let Placed::Order(again) = mandates::place_renewal(&pool, &products, mandate.id, at + 420)

@@ -73,11 +73,11 @@ async fn serve(config: Config, config_path: std::path::PathBuf) -> anyhow::Resul
     let pool = db::connect(&config.db, OpenMode::MustExist)
         .await
         .context("open database")?;
-    // A product left out of the configuration would be a remote one, and its devices would
-    // lose their licences without a word (design 3): its records stop the start, and so do the
-    // licence-only products and plans of a 3.x database that the configuration gets wrong.
-    // Checked before the migrations, so that a refused start leaves the database as it was.
-    super::check_declared(&pool, &config.products).await?;
+    // A database of 3.x, or one a newer release migrated, stops the start; so do the records
+    // of a product left out of the configuration, which would be a remote one, its devices
+    // losing their licences without a word (design 3). Checked before the migrations, so that a
+    // refused start leaves the database as it was.
+    super::check_database(&pool, &config.products).await?;
     db::migrate(&pool)
         .await
         .context("apply database migrations")?;

@@ -1,7 +1,8 @@
-//! The account's orders (`docs/account-api.md`, "Pages the products link to"): the list on the
-//! products tab ([`rows`]) and the page of one, `/account/orders/<id>` ([`page`]), with its
-//! refunds and, for codes bought to give, the codes. An order of another account, or none,
-//! answers `404`; the payer of an organization sees and pays the organization's orders too.
+//! The account's orders (`docs/account-api.md`, "8. Buying, and the pages products link to"):
+//! the list on the products tab ([`rows`]) and the page of one, `/account/orders/<id>`
+//! ([`page`]), with its refunds and, for codes bought to give, the codes. An order of another
+//! account, or none, answers `404`; the payer of an organization sees and pays the
+//! organization's orders too.
 //!
 //! An order waiting for its payment shows how to pay it (`crate::payments`): the channel's QR
 //! code again, or a button back to the channel's page ([`pay`]), until when it waits, "I have

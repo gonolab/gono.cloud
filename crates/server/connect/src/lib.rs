@@ -527,7 +527,7 @@ impl Connect {
                 }
                 self.hub.broadcast_logged(
                     event.user_id,
-                    event.product.as_deref(),
+                    &event.product,
                     event.seq,
                     &message.to_text(),
                 );

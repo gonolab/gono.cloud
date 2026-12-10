@@ -1050,7 +1050,7 @@ fn device_of(seed: u8, name: &str, product: &str) -> NewDevice {
 }
 
 /// The kinds and products of the events `user_id`'s devices of `product` get from the start.
-async fn events_of(pool: &Pool, user_id: i64, product: &str) -> Vec<(String, Option<String>)> {
+async fn events_of(pool: &Pool, user_id: i64, product: &str) -> Vec<(String, String)> {
     let (events, _) = devices::events_since(pool, user_id, product, 0, 100)
         .await
         .unwrap();
@@ -1170,7 +1170,7 @@ async fn licence_only_devices_stay_out_of_directories_events_and_the_relay() {
     register(&pool, alice, &device_of(2, "Remote", "example-remote"), 110).await;
     assert_eq!(
         events_of(&pool, alice, "example-remote").await,
-        [("device.added".to_owned(), Some("example-remote".to_owned()))]
+        [("device.added".to_owned(), "example-remote".to_owned())]
     );
     assert!(events_of(&pool, alice, "example-unlisted").await.is_empty());
     assert_eq!(
@@ -1200,10 +1200,7 @@ async fn licence_only_devices_stay_out_of_directories_events_and_the_relay() {
     assert_eq!(kinds.len(), 2);
     assert_eq!(
         kinds[1],
-        (
-            "device.revoked".to_owned(),
-            Some("example-remote".to_owned())
-        )
+        ("device.revoked".to_owned(), "example-remote".to_owned())
     );
     assert!(events_of(&pool, alice, "example-app").await.is_empty());
     let all = queued(&pool).await;
@@ -1258,7 +1255,7 @@ async fn a_device_registering_as_another_product_moves_to_its_directory() {
     ));
     assert_eq!(
         events_of(&pool, alice, "example-remote").await,
-        [("device.added".to_owned(), Some("example-remote".to_owned()))]
+        [("device.added".to_owned(), "example-remote".to_owned())]
     );
     assert_eq!(
         admitted_keys(

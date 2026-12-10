@@ -434,32 +434,38 @@ backup_database() {
 	log "Backed the database up to $target"
 }
 
-# The database schema a version uses: 2.0.0 and 3.0.0 each started a new one, which the databases
-# of the versions before them cannot be migrated to. Releases from 3.0.0 on migrate in place.
+# The database schema a version uses: 2.0.0, 3.0.0 and 4.0.0 each started a new one, which the
+# databases of the versions before them cannot be migrated to. Releases of one schema migrate in
+# place.
 schema_generation() {
 	case $1 in
 	0.* | 1.*) echo 1 ;;
 	2.*) echo 2 ;;
-	*) echo 3 ;;
+	3.*) echo 3 ;;
+	*) echo 4 ;;
 	esac
 }
 
-# Stops before anything changes when the installed server's database exists and uses an older
-# schema than the new version: the new server would refuse it.
+# Stops before anything changes when the installed server's SQLite database exists and uses an
+# older schema than the new version: the new server would refuse it. (The new server's check of
+# the database, below, refuses a MySQL database of an older schema.)
 refuse_upgrade_across_schemas() {
 	db=$1
 	[ -x "$BIN" ] || return 0
 	installed=$("$BIN" --version 2>/dev/null) || return 0
 	installed=${installed#gono-cloud }
 	[ "$(schema_generation "$installed")" -lt "$(schema_generation "$NEW_VERSION")" ] || return 0
-	die "gono-cloud $installed cannot be upgraded to $NEW_VERSION in place: $NEW_VERSION starts with a new database schema, which the database of $installed cannot be migrated to. Nothing was changed. To start over with $NEW_VERSION, stop the service, move $db and the data directory away (keep them), and run the installer again; see \"Upgrading from 1.x or 2.x\" in docs/deployment.md"
+	case $(schema_generation "$installed") in
+	3) section="Upgrading from 3.x" ;;
+	*) section="Upgrading from 1.x or 2.x" ;;
+	esac
+	die "gono-cloud $installed cannot be upgraded to $NEW_VERSION in place: $NEW_VERSION starts with a new database schema, which the database of $installed cannot be migrated to. Nothing was changed. To start over with $NEW_VERSION, stop the service, move $db and the data directory away (keep them), and run the installer again; see \"$section\" in docs/deployment.md"
 }
 
-# Before the old service stops, the new release checks the database against the configuration,
-# as its `serve` would before it migrates it: products, classes and plans that the configuration
-# must declare first, such as those of a 3.x database (see "Upgrading from 3.x to 4.0" in
-# docs/deployment.md). It changes nothing, and runs as the service user, which owns the database:
-# from a copy of the new binary that the user may run.
+# Before the old service stops, the new release checks the database, as its `serve` would before
+# it migrates it: a database it cannot run on (one a newer release migrated), and products that
+# the configuration must declare first. It changes nothing, and runs as the service user, which
+# owns the database: from a copy of the new binary that the user may run.
 check_database() {
 	id -u "$SERVICE_USER" >/dev/null 2>&1 || return 0
 	checker=$WORK/check

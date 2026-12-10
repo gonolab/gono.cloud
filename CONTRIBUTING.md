@@ -52,7 +52,9 @@ acceptance/scripts/mysql-instance.sh start
 GONO_TEST_MYSQL_URL=$(acceptance/scripts/mysql-instance.sh url) cargo test --workspace --locked
 ```
 
-A schema change goes into both `crates/server/core/migrations/sqlite/` and `.../mysql/`.
+A schema change goes into a new migration in both `crates/server/core/migrations/sqlite/` and
+`.../mysql/`: from 4.0.0 on, released migrations are never edited (see the header of
+`0001_initial.sql`).
 
 For changes to the server's behavior, also run the acceptance suite, which builds the server,
 starts it on a throwaway installation and talks to it over HTTP only:

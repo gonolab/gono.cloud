@@ -3937,7 +3937,7 @@ mod tests {
         let config = with_wechat(&format!(
             "{WECHAT}\nmessage_state = \"trial\"\n\
              [wechat.templates.device_added]\n\
-             id = \"bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80\"\n\
+             id = \"Dv1aB2cD3eF4gH5jK6mN7pQ8rS9tU0vW1xY2zA3bC4d\"\n\
              keywords = {{ device = \"thing1\", system = \"letter2\", time = \"time3\" }}\n\
              [wechat.templates.services_enabled]\n\
              id = \"t_2\"\nkeywords = {{ services = \"thing12\", time = \"date3\" }}\n"
@@ -3949,7 +3949,7 @@ mod tests {
             .templates
             .get(crate::wechat::Message::DeviceAdded)
             .unwrap();
-        assert_eq!(added.id, "bDmywsp2oEHjwAadTGKkUJ-eJEiMiOf7H-dZ7wjdw80");
+        assert_eq!(added.id, "Dv1aB2cD3eF4gH5jK6mN7pQ8rS9tU0vW1xY2zA3bC4d");
         assert_eq!(added.keywords["system"], "letter2");
         assert!(
             wechat

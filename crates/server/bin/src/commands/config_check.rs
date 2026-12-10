@@ -242,34 +242,32 @@ pub async fn run(config_path: &Path, database: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What `serve` checks before it migrates the database ([`declared::check`]), without changing
-/// the database: fails on what would stop the start, and prints warnings to stderr. The
-/// installer runs it with a new release before it stops the old one.
+/// What `serve` checks before it migrates the database ([`db::check_migrations`],
+/// [`declared::check`]), without changing the database: fails on what would stop the start.
+/// The installer runs it with a new release before it stops the old one.
 async fn check_database(config: &Config) -> anyhow::Result<()> {
     refuse_root_on_foreign_install(config)?;
     let pool = db::connect(&config.db, OpenMode::MustExist)
         .await
         .context("open database")?;
     let checked = async {
-        let findings = declared::check(&pool, &config.products).await?;
+        db::check_migrations(&pool).await?;
+        let findings = declared::check(&pool, &config.products)
+            .await
+            .context("check the database against the configuration")?;
         let pending = db::has_pending_migrations(&pool).await?;
-        Ok::<_, gono_server_core::Error>((findings, pending))
+        Ok::<_, anyhow::Error>((findings, pending))
     }
     .await;
     pool.close().await;
-    let (findings, pending) = checked.context("check the database against the configuration")?;
-    for warning in findings.warnings() {
-        eprintln!("warning: {warning}");
-    }
+    let (findings, pending) = checked?;
     let refusals = findings.refusals();
     if !refusals.is_empty() {
         bail!(refusals.join("\n"));
     }
     println!();
     println!("Database OK: the configuration declares what it holds.");
-    if findings.from_3x {
-        println!("It is of a 3.x release: serve takes it to this release's schema.");
-    } else if pending {
+    if pending {
         println!("serve applies the migrations of this release to it.");
     }
     Ok(())

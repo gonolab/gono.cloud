@@ -1,5 +1,6 @@
 //! The purchase page of a licence-only product, `/account/purchase/<product>`
-//! (`docs/account-api.md`, "Pages the products link to"), and the short link `/account/redeem`.
+//! (`docs/account-api.md`, "8. Buying, and the pages products link to"), and the short link
+//! `/account/redeem`.
 //!
 //! - **The purchase page** lists the plans `[products.<product>.sale]` sells with what the
 //!   account pays for each now ([`quotes::plans`]), in the first currency of the sale's price
