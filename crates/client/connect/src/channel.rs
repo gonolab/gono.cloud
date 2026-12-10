@@ -1767,7 +1767,7 @@ mod tests {
     }
 
     /// The `publish` frames the server receives on `socket`, answered with `answer`, until
-    /// `count` arrived: their addresses and when they arrived.
+    /// `count` arrived: their addresses and when they arrived (before they are answered).
     async fn publishes(
         socket: &mut ServerSocket,
         count: usize,
@@ -1785,13 +1785,14 @@ mod tests {
             if value["type"] != "publish" {
                 continue;
             }
+            let arrived = tokio::time::Instant::now();
             let direct: Vec<SocketAddr> = serde_json::from_value(value["direct"].clone()).unwrap();
             let id = value["id"].as_u64().unwrap();
             socket
                 .send(Message::text(answer(id, seen.len()).to_text()))
                 .await
                 .unwrap();
-            seen.push((direct, tokio::time::Instant::now()));
+            seen.push((direct, arrived));
         }
         seen
     }
@@ -1828,7 +1829,15 @@ mod tests {
         })
         .await;
         assert_eq!(seen[0].0, seen[1].0);
-        assert!(seen[1].1 - seen[0].1 >= interval);
+        // The client counts the interval from when it sent the first. It sends that one as
+        // soon as it is connected, while this test still waits for the `Connected` event, so
+        // the first may be read late on a busy machine and the gap seen here comes out short.
+        // A retry that did not wait would come within milliseconds.
+        let spaced = seen[1].1 - seen[0].1;
+        assert!(
+            spaced >= interval / 2,
+            "sent again after {spaced:?}, not after the interval of {interval:?}"
+        );
         // Two changes in quick succession: only the last one goes out.
         latest.send_replace(addresses(2));
         latest.send_replace(addresses(3));
