@@ -54,6 +54,7 @@ impl Commerce for FakeCommerce {
                 perpetual: false,
                 updates_until: None,
                 licence_tier: None,
+                extra: String::new(),
             }),
             2 => Some(Entitlement {
                 plan: "pro-year".into(),
@@ -66,6 +67,7 @@ impl Commerce for FakeCommerce {
                 perpetual: false,
                 updates_until: None,
                 licence_tier: None,
+                extra: String::new(),
             }),
             _ => None,
         })
@@ -221,6 +223,11 @@ fn purchase(account: i64, plan: &str) -> Purchase {
         },
         client: Client::Browser,
         organization: None,
+        acting: None,
+        auto_renew: false,
+        coupon: None,
+        language: "en".into(),
+        extra: String::new(),
     }
 }
 
@@ -238,6 +245,7 @@ fn grant(account: i64, source: GrantSource, reference: &str) -> Grant {
         reference: reference.into(),
         note: None,
         quantity: 1,
+        extra: String::new(),
     }
 }
 
@@ -261,8 +269,10 @@ fn licence(account: i64, tier: &str) -> Licence {
             perpetual: false,
             updates_until: None,
             licence_tier: None,
+            extra: String::new(),
         },
         organization: None,
+        extra: String::new(),
     }
 }
 
@@ -279,6 +289,7 @@ fn event(id: i64) -> Event {
             paid_until: NOW + 365 * DAY,
             seats: 5,
         }),
+        extra: String::new(),
     }
 }
 
@@ -293,6 +304,7 @@ fn request(surface: Surface, path: &str, principal: Principal, language: &str) -
         principal,
         language: language.into(),
         client: Client::Browser,
+        extra: String::new(),
     }
 }
 
@@ -454,6 +466,7 @@ async fn organization_events_cross_into_the_plugin() {
             tier: "pro".into(),
             reason: SeatReason::TakenBack,
         }),
+        extra: String::new(),
     };
     assert_eq!(plugin.on_event(&seat).await.unwrap(), Ok(()));
     let member = Event {
@@ -465,6 +478,7 @@ async fn organization_events_cross_into_the_plugin() {
             name: "Acme".into(),
             reason: MemberReason::Removed,
         }),
+        extra: String::new(),
     };
     assert_eq!(plugin.on_event(&member).await.unwrap(), Ok(()));
     let bodies: Vec<Value> = webhook
@@ -523,7 +537,7 @@ async fn the_licence_page_and_the_status_endpoint() {
         .filter_map(|block| match block {
             Block::Button(button) => match &button.action {
                 ButtonAction::Link(to) => Some(to.as_str()),
-                ButtonAction::Post(_) => None,
+                ButtonAction::Post(_) | ButtonAction::Other(_) => None,
             },
             _ => None,
         })

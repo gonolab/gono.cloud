@@ -87,6 +87,7 @@ pub fn entitlement(plan: &str, tier: &str, paid_until: i64) -> Entitlement {
         perpetual: false,
         updates_until: None,
         licence_tier: None,
+        extra: String::new(),
     }
 }
 
@@ -326,6 +327,11 @@ pub fn purchase(account: i64, plan: &str, channel: &str) -> Purchase {
         },
         client: Client::Browser,
         organization: None,
+        acting: None,
+        auto_renew: false,
+        coupon: None,
+        language: "en".into(),
+        extra: String::new(),
     }
 }
 
@@ -343,5 +349,6 @@ pub fn grant(account: i64, plan: &str, tier: &str, months: u32, source: GrantSou
         note: None,
         kind: None,
         quantity: 1,
+        extra: String::new(),
     }
 }

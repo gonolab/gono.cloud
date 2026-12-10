@@ -605,6 +605,8 @@
   function setupPayRedirect() {
     const link = document.querySelector("a[data-pay-go]");
     if (link) window.location.replace(link.href);
+    const form = document.querySelector("form[data-pay-go]");
+    if (form) form.submit();
   }
 
   /**

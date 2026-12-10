@@ -84,6 +84,17 @@ impl Keys {
             .ok_or_else(|| Error::UnknownKey(name.to_owned()))
     }
 
+    /// The secret `name` as text for an HTTP header (`http.send-with-secrets`): `None` when it
+    /// is no secret of the plugin's keys, or not UTF-8 text without control characters.
+    pub(crate) fn secret_text(&self, name: &str) -> Option<&str> {
+        match self.keys.get(name)? {
+            Key::Secret(bytes) => std::str::from_utf8(bytes)
+                .ok()
+                .filter(|text| !text.is_empty() && !text.chars().any(char::is_control)),
+            _ => None,
+        }
+    }
+
     fn secret<'a>(&'a self, secret: &'a Secret) -> Result<&'a [u8], Error> {
         match secret {
             Secret::Bytes(bytes) => Ok(bytes),
@@ -91,6 +102,7 @@ impl Keys {
                 Key::Secret(bytes) => Ok(bytes),
                 _ => Err(Error::InvalidKey(format!("`{name}` is not a secret"))),
             },
+            Secret::Other(other) => Err(unsupported("a secret", other)),
         }
     }
 
@@ -119,6 +131,9 @@ impl Keys {
                 let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
                 ring::hmac::sign(&key, &message).as_ref().to_vec()
             }
+            KeyedDigestAlgorithm::Other(other) => {
+                return Err(unsupported("a keyed digest", &other));
+            }
         })
     }
 
@@ -128,20 +143,23 @@ impl Keys {
         algorithm: SignatureAlgorithm,
         data: &[u8],
     ) -> Result<Vec<u8>, Error> {
+        if let SignatureAlgorithm::Other(other) = &algorithm {
+            return Err(unsupported("a signature", other));
+        }
         let rng = SystemRandom::new();
         let failed = |_| Error::InvalidInput("signing failed".into());
         let wrong = || {
             Error::InvalidKey(format!(
                 "`{name}` cannot sign with {}",
-                algorithm_name(algorithm)
+                algorithm_name(&algorithm)
             ))
         };
-        match (self.get(name)?, algorithm) {
+        match (self.get(name)?, &algorithm) {
             (
                 Key::Rsa(key),
                 SignatureAlgorithm::RsaPkcs1Sha256 | SignatureAlgorithm::RsaPssSha256,
             ) => {
-                let padding: &'static dyn signature::RsaEncoding = match algorithm {
+                let padding: &'static dyn signature::RsaEncoding = match &algorithm {
                     SignatureAlgorithm::RsaPkcs1Sha256 => &signature::RSA_PKCS1_SHA256,
                     _ => &signature::RSA_PSS_SHA256,
                 };
@@ -189,6 +207,7 @@ impl Keys {
                 public_key_bits(&spki_of_pem(pem.as_bytes()).map_err(Error::InvalidKey)?)?
             }
             PublicKey::Spki(der) => public_key_bits(der)?,
+            PublicKey::Other(other) => return Err(unsupported("a public key", other)),
         };
         let verification: &'static dyn signature::VerificationAlgorithm = match algorithm {
             SignatureAlgorithm::RsaPkcs1Sha256 => &signature::RSA_PKCS1_2048_8192_SHA256,
@@ -196,6 +215,7 @@ impl Keys {
             SignatureAlgorithm::EcdsaP256Sha256 => &signature::ECDSA_P256_SHA256_ASN1,
             SignatureAlgorithm::EcdsaP256Sha256Fixed => &signature::ECDSA_P256_SHA256_FIXED,
             SignatureAlgorithm::Ed25519 => &signature::ED25519,
+            SignatureAlgorithm::Other(other) => return Err(unsupported("a signature", &other)),
         };
         Ok(UnparsedPublicKey::new(verification, raw)
             .verify(data, signature)
@@ -212,7 +232,9 @@ impl Keys {
         encrypt: bool,
     ) -> Result<Vec<u8>, Error> {
         use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-        let AeadAlgorithm::Aes256Gcm = algorithm;
+        if let AeadAlgorithm::Other(other) = &algorithm {
+            return Err(unsupported("an AEAD", other));
+        }
         let key = UnboundKey::new(&AES_256_GCM, self.secret(key)?)
             .map_err(|_| Error::InvalidKey("AES-256-GCM takes a key of 32 bytes".into()))?;
         let key = LessSafeKey::new(key);
@@ -256,6 +278,9 @@ impl Keys {
                     }
                 }
                 CertificateSource::Der(der) => certificates.push(CertificateDer::from(der.clone())),
+                CertificateSource::Other(other) => {
+                    return Err(unsupported("a certificate source", other));
+                }
             }
         }
         Ok(certificates)
@@ -307,14 +332,20 @@ impl webpki::ExtendedKeyUsageValidator for AnyUsage {
     }
 }
 
-fn algorithm_name(algorithm: SignatureAlgorithm) -> &'static str {
+fn algorithm_name(algorithm: &SignatureAlgorithm) -> &str {
     match algorithm {
         SignatureAlgorithm::RsaPkcs1Sha256 => "rsa-pkcs1-sha256",
         SignatureAlgorithm::RsaPssSha256 => "rsa-pss-sha256",
         SignatureAlgorithm::EcdsaP256Sha256 => "ecdsa-p256-sha256",
         SignatureAlgorithm::EcdsaP256Sha256Fixed => "ecdsa-p256-sha256-fixed",
         SignatureAlgorithm::Ed25519 => "ed25519",
+        SignatureAlgorithm::Other(other) => &other.name,
     }
+}
+
+/// The answer to an `other` case of a later server: this server does not know it.
+fn unsupported(what: &str, other: &crate::types::Extension) -> Error {
+    Error::Unsupported(format!("{what} of kind `{}`", other.name))
 }
 
 fn read_key(bytes: &[u8]) -> Result<Key, String> {
@@ -426,6 +457,7 @@ fn certificate_fields(der: &CertificateDer<'_>) -> Result<Certificate, String> {
         not_before: parsed.validity().not_before.timestamp(),
         not_after: parsed.validity().not_after.timestamp(),
         spki: parsed.public_key().raw.to_vec(),
+        extra: String::new(),
     })
 }
 

@@ -38,19 +38,21 @@
 //! same way. A transaction is `{transaction_id, original_transaction_id, product_id, price,
 //! currency, purchased_at, expires_at, revoked_at, account_token}` (times in UNIX seconds;
 //! `account_token` the account the app bought for, if it said: the account's id in decimal,
-//! which the purchase passes on as `account`). Its notifications are `{"type",
-//! "transaction"}`, signed the same way.
+//! which the purchase passes on as `account`), and optionally `quantity` (units, 1 without
+//! it), `family_shared`, `sandbox`, `revocation_reason`, `refunded` (the amount of a partial
+//! refund) and `reinstated`. Its notifications are `{"type", "transaction"}`, signed the same
+//! way.
 
 use gono_plugin_sdk::{
     crypto::{self, Secret},
     encoding::{base64_encode, hex_encode},
     http,
     payment::{
-        Action, Channel, Error, Method, NotificationRequest, Notified, Order, Payer,
-        ReceiptRequest, RefundRequest, Report, StorePurchase, Support, header, json_answer,
-        notified,
+        Action, Channel, Environment, Error, Method, MethodRequest, NotificationRequest, Notified,
+        Order, Ownership, Payer, PurchaseState, ReceiptRequest, RefundRequest, Report, Revocation,
+        RevocationReason, StorePurchase, Support, header, json_answer, notified,
     },
-    types::{AccountId, Client, Method as HttpMethod, Money, Refusal},
+    types::{AccountId, Method as HttpMethod, Money, Refusal},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -81,10 +83,41 @@ struct Transaction {
     expires_at: Option<i64>,
     revoked_at: Option<i64>,
     account_token: Option<String>,
+    #[serde(default)]
+    quantity: Option<u32>,
+    #[serde(default)]
+    family_shared: bool,
+    #[serde(default)]
+    sandbox: bool,
+    #[serde(default)]
+    revocation_reason: Option<String>,
+    /// Of a partial refund: how much.
+    #[serde(default)]
+    refunded: Option<i64>,
+    /// Given back after it was revoked.
+    #[serde(default)]
+    reinstated: bool,
 }
 
 impl Transaction {
     fn purchase(self) -> StorePurchase {
+        let revocation = |at| Revocation {
+            at,
+            reason: match self.revocation_reason.as_deref() {
+                Some("chargeback") => RevocationReason::Chargeback,
+                Some("sharing_ended") => RevocationReason::SharingEnded,
+                _ => RevocationReason::Refunded,
+            },
+            amount: self.refunded.map(|amount| Money {
+                amount,
+                currency: self.currency.clone(),
+            }),
+        };
+        let state = match self.revoked_at {
+            _ if self.reinstated => PurchaseState::Reinstated,
+            Some(at) => PurchaseState::Revoked(revocation(at)),
+            None => PurchaseState::Active,
+        };
         StorePurchase {
             sku: self.product_id,
             channel_ref: self.transaction_id,
@@ -94,14 +127,29 @@ impl Transaction {
                 currency: self.currency,
             },
             at: self.purchased_at,
+            quantity: self.quantity.unwrap_or(1),
             expires: self.expires_at,
-            revoked: self.revoked_at.is_some(),
+            state,
+            ownership: if self.family_shared {
+                Ownership::FamilyShared
+            } else {
+                Ownership::Purchased
+            },
+            environment: if self.sandbox {
+                Environment::Sandbox
+            } else {
+                Environment::Production
+            },
+            grace_until: None,
+            auto_renew: None,
+            offer: None,
             // The engine needs it only for a notification of a subscription that no receipt
             // named an account for yet.
             account: self
                 .account_token
                 .as_deref()
                 .and_then(|token| token.parse().ok()),
+            extra: String::new(),
         }
     }
 }
@@ -154,11 +202,12 @@ impl Channel for ExampleStore {
             receipts: true,
             mandates: false,
             bills: false,
+            extra: String::new(),
         }
     }
 
     /// Nothing is paid through the server.
-    fn methods(_client: Client, _language: String) -> Vec<Method> {
+    fn methods(_request: MethodRequest) -> Vec<Method> {
         Vec::new()
     }
 
@@ -184,7 +233,7 @@ impl Channel for ExampleStore {
         };
         let mut done = notified(json_answer(200, &json!({"ok": true})));
         match event.kind.as_str() {
-            "PURCHASED" | "RENEWED" | "REVOKED" => {
+            "PURCHASED" | "RENEWED" | "REVOKED" | "REINSTATED" => {
                 done.purchases.push(event.transaction.purchase());
             }
             // Others (a test, a price change) say nothing of purchases.
@@ -225,6 +274,7 @@ impl Channel for ExampleStore {
                 ("x-signature".to_owned(), signature),
             ],
             body: body.into_bytes(),
+            extra: String::new(),
         })
         .map_err(|err| {
             refusal(

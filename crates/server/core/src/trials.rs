@@ -16,7 +16,7 @@ use crate::{
     db::{self, Pool},
     entitlements::{self, Entitlement, NewGrant, Source},
     error::Result,
-    hooks::{self, Client, Purchase},
+    hooks::{self, Purchase},
     products::{Plan, Product, Products},
 };
 
@@ -80,10 +80,11 @@ pub async fn start(
     product: &str,
     plan: &str,
     actor: Actor,
-    client: Client,
+    asking: impl Into<hooks::Asking>,
     client_ip: Option<IpAddr>,
     now: i64,
 ) -> Result<std::result::Result<Entitlement, Refusal>> {
+    let asking = asking.into();
     let Some(config) = products.find(product) else {
         return Ok(Err(Refusal::NoTrial));
     };
@@ -93,6 +94,7 @@ pub async fn start(
     if !may_try(pool, config, user_id).await? {
         return Ok(Err(Refusal::NoTrial));
     }
+    let (organization, acting) = hooks::buyer_of(pool, user_id).await?;
     let purchase = Purchase {
         user_id,
         kind: hooks::OrderKind::Plan,
@@ -102,8 +104,12 @@ pub async fn start(
         channel: String::new(),
         amount: 0,
         currency: String::new(),
-        client,
-        organization: hooks::holder_of(pool, user_id).await?,
+        client: asking.client,
+        organization,
+        acting,
+        auto_renew: asking.auto_renew,
+        coupon: None,
+        language: asking.language,
     };
     if let Err(refusal) = hooks::may_buy(products, product, &purchase).await? {
         return Ok(Err(Refusal::Plugin(refusal)));

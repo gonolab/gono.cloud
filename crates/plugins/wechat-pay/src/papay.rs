@@ -29,7 +29,7 @@ use gono_plugin_sdk::{
     form, http,
     payment::{
         Action, Answer, Error, Mandate, MandateKind, MandateReport, MandateReportKind, Notified,
-        Order, Payer, Report, ReportKind,
+        Order, Payer, Report, ReportKind, transient,
     },
     store, time,
     types::{Client, Method as HttpMethod, Money, Refusal},
@@ -70,9 +70,7 @@ impl Papay {
         match self.sign_type.as_str() {
             "HMAC-SHA256" => Ok(KeyedDigestAlgorithm::HmacSha256),
             "MD5" => Ok(KeyedDigestAlgorithm::Md5),
-            other => Err(Error::Failed(format!(
-                "papay.sign_type {other} is not known"
-            ))),
+            other => Err(transient(format!("papay.sign_type {other} is not known"))),
         }
     }
 }
@@ -88,6 +86,7 @@ fn plan_id(papay: &Papay, mandate: &Mandate) -> Result<String, Error> {
     match mandate.kind {
         MandateKind::Renewal => Ok(papay.plan_id.clone()),
         MandateKind::Bills => papay.bills_plan_id.clone().ok_or(Error::Unsupported),
+        MandateKind::Other(_) => Err(Error::Unsupported),
     }
 }
 
@@ -162,11 +161,11 @@ pub(crate) fn v2_sign(
     text.push_str("&key=");
     crypto::keyed_digest(
         &Secret::Named("api-v2".to_owned()),
-        algorithm,
+        &algorithm,
         text.as_bytes(),
     )
     .map(|digest| hex_encode(&digest).to_uppercase())
-    .map_err(|err| Error::Failed(format!("cannot sign with key `api-v2`: {err:?}")))
+    .map_err(|err| transient(format!("cannot sign with key `api-v2`: {err:?}")))
 }
 
 /// Whether `fields` carry a valid API v2 signature (with their `sign_type`, if any).
@@ -229,30 +228,29 @@ fn v2_post(
             ("user-agent".to_owned(), "gono-cloud".to_owned()),
         ],
         body: body.into_bytes(),
+        extra: String::new(),
     })
-    .map_err(|err| Error::Failed(format!("WeChat Pay cannot be reached: {err:?}")))?;
+    .map_err(|err| transient(format!("WeChat Pay cannot be reached: {err:?}")))?;
     v2_answer(papay, &response)
 }
 
 /// Reads an API v2 answer (see [`v2_post`]).
 fn v2_answer(papay: &Papay, response: &http::Response) -> Result<BTreeMap<String, String>, Error> {
     if response.status != 200 {
-        return Err(Error::Failed(format!(
+        return Err(transient(format!(
             "WeChat Pay answered {}",
             response.status
         )));
     }
     let text = String::from_utf8_lossy(&response.body);
-    let answer = read_xml(&text)
-        .ok_or_else(|| Error::Failed("WeChat Pay's answer is not XML".to_owned()))?;
+    let answer =
+        read_xml(&text).ok_or_else(|| transient("WeChat Pay's answer is not XML".to_owned()))?;
     if answer.get("return_code").map(String::as_str) != Some("SUCCESS") {
         let message = answer.get("return_msg").cloned().unwrap_or_default();
-        return Err(Error::Failed(format!(
-            "WeChat Pay answered FAIL: {message}"
-        )));
+        return Err(transient(format!("WeChat Pay answered FAIL: {message}")));
     }
     if !v2_verifies(&answer, papay) {
-        return Err(Error::Failed(
+        return Err(transient(
             "the signature of WeChat Pay's answer does not verify".to_owned(),
         ));
     }
@@ -264,7 +262,7 @@ fn v2_answer(papay: &Papay, response: &http::Response) -> Result<BTreeMap<String
         let message = answer.get("err_code_des").cloned().unwrap_or_default();
         return Err(match code.as_str() {
             "SYSTEMERROR" | "SYSTEM_ERROR" | "FREQUENCY_LIMITED" | "BANKERROR" => {
-                Error::Failed(format!("WeChat Pay answered {code}: {message}"))
+                transient(format!("WeChat Pay answered {code}: {message}"))
             }
             _ => Error::Refused(Refusal { code, message }),
         });
@@ -371,7 +369,7 @@ fn pay_and_sign(
     payer: &Payer,
 ) -> Result<Action, Error> {
     let (trade_type, appid) = match payer.client {
-        Client::MiniProgram => ("JSAPI", settings.mini_program_appid.clone()),
+        Client::WechatMiniProgram => ("JSAPI", settings.mini_program_appid.clone()),
         Client::MobileBrowser if settings.h5 => ("MWEB", settings.appid.clone()),
         Client::Browser | Client::MobileBrowser => ("NATIVE", settings.appid.clone()),
         _ => return Err(Error::Unsupported),
@@ -408,7 +406,7 @@ fn pay_and_sign(
             .get(name)
             .filter(|value| !value.is_empty())
             .cloned()
-            .ok_or_else(|| Error::Failed(format!("no {name} in WeChat Pay's answer")))
+            .ok_or_else(|| transient(format!("no {name} in WeChat Pay's answer")))
     };
     match trade_type {
         "NATIVE" => Ok(Action::Qr(get("code_url")?)),
@@ -445,7 +443,7 @@ fn sign_only(
 ) -> Result<Action, Error> {
     let stamp = gono_plugin_sdk::now().to_string();
     match payer.client {
-        Client::MiniProgram => {
+        Client::WechatMiniProgram => {
             let Some(appid) = settings.mini_program_appid.clone() else {
                 return Err(Error::Unsupported);
             };
@@ -504,14 +502,15 @@ fn sign_only(
                 url: format!("{api}/papay/h5entrustweb?{}", form::encode(&query)),
                 headers: vec![("user-agent".to_owned(), "gono-cloud".to_owned())],
                 body: Vec::new(),
+                extra: String::new(),
             })
-            .map_err(|err| Error::Failed(format!("WeChat Pay cannot be reached: {err:?}")))?;
+            .map_err(|err| transient(format!("WeChat Pay cannot be reached: {err:?}")))?;
             let answer = v2_answer(papay, &response)?;
             answer
                 .get("redirect_url")
                 .filter(|url| !url.is_empty())
                 .map(|url| Action::Redirect(url.clone()))
-                .ok_or_else(|| Error::Failed("no redirect_url in WeChat Pay's answer".to_owned()))
+                .ok_or_else(|| transient("no redirect_url in WeChat Pay's answer".to_owned()))
         }
         // No signing alone in a computer's browser.
         _ => Err(Error::Unsupported),
@@ -536,7 +535,7 @@ pub(crate) fn notice(
     let local = now + i64::from(time::CHINA);
     let hour = local.rem_euclid(86_400) / 3600;
     if !(7..22).contains(&hour) {
-        return Err(Error::Failed(
+        return Err(transient(
             "WeChat Pay takes notices from 07:00 to 22:00 China time".to_owned(),
         ));
     }
@@ -616,6 +615,9 @@ fn pending(order: &Order) -> Report {
         amount: None,
         at: None,
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     }
 }
 
@@ -672,6 +674,9 @@ fn v2_trade(fields: &BTreeMap<String, String>) -> Option<Report> {
             .flatten(),
         at: fields.get("time_end").and_then(|text| china_time(text)),
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     })
 }
 
@@ -709,7 +714,7 @@ pub(crate) fn mandate_query(
     };
     let at = match kind {
         MandateReportKind::Signed => answer.get("contract_signed_time"),
-        MandateReportKind::Cancelled => answer.get("contract_terminated_time"),
+        _ => answer.get("contract_terminated_time"),
     }
     .and_then(|text| china_time(text))
     .unwrap_or_else(gono_plugin_sdk::now);
@@ -718,6 +723,7 @@ pub(crate) fn mandate_query(
         kind,
         channel_ref: answer.get("contract_id").cloned(),
         at,
+        extra: String::new(),
     }))
 }
 
@@ -768,6 +774,7 @@ pub(crate) fn notification(settings: &Settings, body: &[u8]) -> Notified {
             ("return_msg", message.to_owned()),
         ]))
         .into_bytes(),
+        extra: String::new(),
     };
     let refused = |message: &str| {
         gono_plugin_sdk::warn!("a notification is refused: {message}");
@@ -799,6 +806,7 @@ pub(crate) fn notification(settings: &Settings, body: &[u8]) -> Notified {
         purchases: Vec::new(),
         mandates: Vec::new(),
         answer: answer(true, "OK"),
+        extra: String::new(),
     };
     if let Some(change) = fields.get("change_type") {
         let kind = match change.as_str() {
@@ -815,6 +823,7 @@ pub(crate) fn notification(settings: &Settings, body: &[u8]) -> Notified {
                     .get("operate_time")
                     .and_then(|text| china_time(text))
                     .unwrap_or_else(gono_plugin_sdk::now),
+                extra: String::new(),
             });
         }
         return notified;
@@ -831,6 +840,7 @@ pub(crate) fn notification(settings: &Settings, body: &[u8]) -> Notified {
                 .get("contract_signed_time")
                 .and_then(|text| china_time(text))
                 .unwrap_or_else(gono_plugin_sdk::now),
+            extra: String::new(),
         });
     }
     notified.reports.extend(v2_trade(&fields));

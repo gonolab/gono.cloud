@@ -29,7 +29,6 @@ use gono_server_core::{
     organizations,
     refunds::{self, Effect},
 };
-use gono_server_plugins::payment_types::Action;
 use serde::Deserialize;
 
 use super::{AccountFrame, Tab, purchase::money};
@@ -489,8 +488,8 @@ pub async fn pay(
         )
         .await
     {
-        Ok(Ok(Action::Redirect(url))) => super::checkout::go(&state, &visitor, &order, url),
-        Ok(Ok(_)) => back(&order, ""),
+        Ok(Ok(action)) => super::checkout::act(&state, &visitor, &order, action)
+            .unwrap_or_else(|_| back(&order, "")),
         Ok(Err(_)) => back(&order, "failed=channel"),
         Err(err) => internal(&visitor, "pay an order", &err),
     }

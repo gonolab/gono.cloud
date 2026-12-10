@@ -60,9 +60,10 @@ use gono_server_core::{
 use gono_server_plugins::{
     Plugins,
     payment_types::{
-        Action, Client, Error as ChannelError, Mandate as ChannelMandate, MandateKind,
-        MandateReport, MandateReportKind, Money, Payer, Period, ReceiptRequest, ReportKind,
-        StorePurchase, Support,
+        Action, Client, Environment, Error as ChannelError, Failure, Mandate as ChannelMandate,
+        MandateKind, MandateReport, MandateReportKind, MethodRequest, Money, Ownership, Payer,
+        Period, PurchaseState, ReceiptRequest, ReportKind, RevocationReason, StorePurchase,
+        Support,
     },
 };
 use tokio::task::JoinHandle;
@@ -211,15 +212,111 @@ fn sign_failure(channel: &str, mandate: i64, err: ChannelError) -> CheckoutError
     match err {
         ChannelError::Refused(refusal) => CheckoutError::Channel(refusal.message),
         ChannelError::Unsupported => CheckoutError::NoMethod,
-        ChannelError::Failed(message) => {
+        err @ (ChannelError::Failed(_) | ChannelError::Other(_)) => {
             tracing::warn!(
                 channel,
                 mandate,
-                message,
+                error = %err,
                 "a payment channel failed to start signing a mandate"
             );
             CheckoutError::Unavailable
         }
+    }
+}
+
+/// What the engine takes of a store purchase's state and ownership.
+struct Held<'a> {
+    state: receipts::State<'a>,
+    family_shared: bool,
+}
+
+/// How the engine holds `purchase` of `channel`: `None` (logged) for a purchase of the store's
+/// sandbox when `[payments.<id>] sandbox` is off, and for a state, ownership or environment of
+/// a later server.
+fn held<'a>(channel: &str, purchase: &'a StorePurchase, sandbox: bool) -> Option<Held<'a>> {
+    let unknown = |what: &str, name: &str| {
+        tracing::warn!(
+            channel,
+            sku = purchase.sku,
+            what,
+            name,
+            "a store purchase says what this server does not know; it is not taken"
+        );
+    };
+    match &purchase.environment {
+        Environment::Production => {}
+        Environment::Sandbox if sandbox => {}
+        Environment::Sandbox => {
+            tracing::warn!(
+                channel,
+                sku = purchase.sku,
+                "a purchase of the store's sandbox is not taken: `sandbox` is off for the channel"
+            );
+            return None;
+        }
+        Environment::Other(other) => {
+            unknown("environment", &other.name);
+            return None;
+        }
+    }
+    let family_shared = match &purchase.ownership {
+        Ownership::Purchased => false,
+        Ownership::FamilyShared => true,
+        Ownership::Other(other) => {
+            unknown("ownership", &other.name);
+            return None;
+        }
+    };
+    let state = match &purchase.state {
+        PurchaseState::Active => receipts::State::Active,
+        PurchaseState::Reinstated => receipts::State::Reinstated,
+        PurchaseState::Revoked(revocation) => receipts::State::Revoked {
+            at: revocation.at,
+            reason: match &revocation.reason {
+                RevocationReason::Refunded => "refunded",
+                RevocationReason::Chargeback => "chargeback",
+                RevocationReason::SharingEnded => "sharing-ended",
+                RevocationReason::Other(other) => &other.name,
+            },
+            // A partial refund in the purchase's currency, less than all of it.
+            partial: revocation
+                .amount
+                .as_ref()
+                .filter(|money| {
+                    money.currency == purchase.amount.currency
+                        && money.amount < purchase.amount.amount
+                })
+                .map(|money| money.amount),
+        },
+        PurchaseState::Other(other) => {
+            unknown("state", &other.name);
+            return None;
+        }
+    };
+    Some(Held {
+        state,
+        family_shared,
+    })
+}
+
+/// How long to wait before asking a channel again after `err`: its `retry-after`, at least
+/// [`RETRY_SECS`], at most a day.
+fn retry_secs(err: &ChannelError) -> i64 {
+    match err {
+        ChannelError::Failed(Failure {
+            retry_after: Some(seconds),
+            ..
+        }) => i64::from(*seconds).clamp(RETRY_SECS, 86_400),
+        _ => RETRY_SECS,
+    }
+}
+
+/// `anchor` plus one `period`.
+fn after_period(anchor: i64, period: &Period) -> i64 {
+    match period {
+        Period::Months(months) => gono_server_core::entitlements::add_months(anchor, *months),
+        Period::Days(days) => anchor + i64::from(*days) * 86_400,
+        Period::Other(_) => anchor,
     }
 }
 
@@ -298,8 +395,30 @@ impl Engine {
         found
     }
 
-    /// `mandate` as a channel sees it, described in `lang`.
-    pub fn wire_mandate(&self, mandate: &Mandate, lang: Lang) -> ChannelMandate {
+    /// `mandate` as a channel sees it, described in `lang`, its periods starting at the end
+    /// of the time paid now ([`mandates::renews_from`]); of bills, at the start of the next
+    /// month in the sale's time zone.
+    pub async fn wire_mandate(
+        &self,
+        mandate: &Mandate,
+        lang: Lang,
+    ) -> Result<ChannelMandate, Error> {
+        let now = db::unix_now();
+        let anchor = match mandate.pays {
+            Pays::Plan => mandates::renews_from(&self.db, &self.products, mandate, now).await?,
+            Pays::Bills => {
+                let offset = self
+                    .products
+                    .find(&mandate.product)
+                    .map_or(0, gono_server_core::metering::offset_of);
+                gono_server_core::metering::month_of(now, offset).1
+            }
+        };
+        Ok(self.wire_mandate_at(mandate, lang, anchor))
+    }
+
+    /// `mandate` as a channel sees it, described in `lang`, its periods starting at `anchor`.
+    fn wire_mandate_at(&self, mandate: &Mandate, lang: Lang, anchor: i64) -> ChannelMandate {
         ChannelMandate {
             id: mandate.id,
             number: mandate.number.clone(),
@@ -329,6 +448,8 @@ impl Engine {
                 Pays::Plan => MandateKind::Renewal,
                 Pays::Bills => MandateKind::Bills,
             },
+            anchor,
+            extra: String::new(),
             // The plan's length; bills come monthly.
             period: match (
                 mandate.pays,
@@ -402,6 +523,7 @@ impl Engine {
             {
                 return Ok(Err(SignError::TrialUsed));
             }
+            let (organization, acting) = hooks::buyer_of(&self.db, sign.user_id).await?;
             let purchase = hooks::Purchase {
                 user_id: sign.user_id,
                 kind: hooks::OrderKind::Plan,
@@ -415,7 +537,11 @@ impl Engine {
                 amount: 0,
                 currency: String::new(),
                 client: payments::hook_client(&sign.client),
-                organization: hooks::holder_of(&self.db, sign.user_id).await?,
+                organization,
+                acting,
+                auto_renew: true,
+                coupon: None,
+                language: language(sign.lang).to_owned(),
             };
             if let Err(refusal) = hooks::may_buy(&self.products, sign.product, &purchase).await? {
                 return Ok(Err(SignError::Checkout(CheckoutError::Plugin(refusal))));
@@ -447,15 +573,12 @@ impl Engine {
                     coupon: sign.coupon,
                     channel: sign.channel,
                 };
-                match orders::create_checked(
-                    &self.db,
-                    &self.products,
-                    &new,
-                    payments::hook_client(&sign.client),
-                    now,
-                )
-                .await?
-                {
+                let asking = hooks::Asking {
+                    client: payments::hook_client(&sign.client),
+                    language: language(sign.lang).to_owned(),
+                    auto_renew: true,
+                };
+                match orders::create_checked(&self.db, &self.products, &new, asking, now).await? {
                     Ok(order) => Some(order),
                     Err(orders::Refused::Quote(refusal)) => return refused(refusal),
                     Err(orders::Refused::Plugin(refusal)) => {
@@ -501,8 +624,17 @@ impl Engine {
             ip: sign.ip.to_string(),
             platform_id: sign.openid.map(str::to_owned),
             language: language(sign.lang).to_owned(),
+            extra: String::new(),
         };
-        let first_wire = first.as_ref().map(|order| self.wire(order, sign.lang));
+        let first_wire = match &first {
+            Some(order) => Some(self.wire(order, sign.lang).await?),
+            None => None,
+        };
+        let mut wired = self.wire_mandate(&mandate, sign.lang).await?;
+        if first.is_some() {
+            // Its periods start after the one the first payment pays.
+            wired.anchor = after_period(wired.anchor, &wired.period);
+        }
         let return_url = match &first {
             Some(order) => self.return_url(order),
             None => {
@@ -514,8 +646,9 @@ impl Engine {
         };
         let started = plugin
             .mandate_create(
-                &self.wire_mandate(&mandate, sign.lang),
+                &wired,
                 first_wire.as_ref(),
+                sign.method,
                 &return_url,
                 &payer,
             )
@@ -633,13 +766,15 @@ impl Engine {
             ip: sign.ip.to_string(),
             platform_id: sign.openid.map(str::to_owned),
             language: language(sign.lang).to_owned(),
+            extra: String::new(),
         };
         let holder = organizations::of_holder(&self.db, sign.user_id)
             .await?
             .is_some();
         let started = plugin
             .mandate_create(
-                &self.wire_mandate(&mandate, sign.lang),
+                &self.wire_mandate(&mandate, sign.lang).await?,
+                None,
                 None,
                 &self.mandate_return_url(&mandate, holder),
                 &payer,
@@ -701,7 +836,7 @@ impl Engine {
             return Ok(());
         }
         let now = db::unix_now();
-        match report.kind {
+        match &report.kind {
             MandateReportKind::Signed => {
                 let Some(reference) = report
                     .channel_ref
@@ -786,6 +921,18 @@ impl Engine {
                     mandates::cancel_at(&self.db, mandate.id, None).await?;
                 }
             }
+            // Kept: its charges fail meanwhile, and the channel reports it signed or cancelled.
+            MandateReportKind::Suspended => tracing::warn!(
+                channel,
+                mandate = mandate.id,
+                "a payment channel suspended a mandate; it charges nothing until resumed"
+            ),
+            MandateReportKind::Other(other) => tracing::warn!(
+                channel,
+                mandate = mandate.id,
+                report = other.name,
+                "a payment channel reports what this server does not know of a mandate; ignored"
+            ),
         }
         Ok(())
     }
@@ -800,7 +947,7 @@ impl Engine {
             return Ok(mandate.clone());
         };
         match plugin
-            .mandate_query(&self.wire_mandate(mandate, Lang::En))
+            .mandate_query(&self.wire_mandate(mandate, Lang::En).await?)
             .await
         {
             Ok(Ok(Some(report))) if report.mandate == mandate.number => {
@@ -870,7 +1017,7 @@ impl Engine {
             return Ok(false);
         };
         match plugin
-            .mandate_cancel(&self.wire_mandate(mandate, Lang::En))
+            .mandate_cancel(&self.wire_mandate(mandate, Lang::En).await?)
             .await
         {
             Ok(Ok(())) => {
@@ -922,7 +1069,12 @@ impl Engine {
             .unwrap_or_default();
         let now = db::unix_now();
         let mut applied = Vec::with_capacity(purchases.len());
+        let sandbox = self.plugins.current().sandbox.contains(channel);
         for purchase in purchases {
+            let Some(held) = held(channel, purchase, sandbox) else {
+                applied.push(Applied::Unsupported);
+                continue;
+            };
             let taken = receipts::apply(
                 &self.db,
                 &self.products,
@@ -936,8 +1088,10 @@ impl Engine {
                     amount: purchase.amount.amount,
                     currency: &purchase.amount.currency,
                     at: purchase.at,
+                    quantity: i64::from(purchase.quantity),
                     expires: purchase.expires,
-                    revoked: purchase.revoked,
+                    state: held.state,
+                    family_shared: held.family_shared,
                     account: purchase.account,
                 },
                 client_ip,
@@ -1614,9 +1768,11 @@ impl Renewer {
             Pays::Bills => now,
         };
         let charge_at = |earliest: Option<i64>| due_at.max(earliest.unwrap_or(now)).max(now);
-        let wire = engine.wire_with(order, Lang::Zh, mandate.channel_ref.clone());
+        let wire = engine
+            .wire_with(order, Lang::Zh, mandate.channel_ref.clone())
+            .await?;
         match plugin
-            .mandate_notice(&engine.wire_mandate(mandate, Lang::Zh), &wire)
+            .mandate_notice(&engine.wire_mandate(mandate, Lang::Zh).await?, &wire)
             .await
         {
             Ok(Ok(earliest)) => {
@@ -1628,14 +1784,17 @@ impl Renewer {
             Ok(Err(ChannelError::Refused(refusal))) => {
                 self.failed(mandate, &refusal.message, now).await
             }
-            Ok(Err(ChannelError::Failed(message))) => {
+            Ok(Err(ChannelError::Failed(failure))) if !failure.transient => {
+                self.failed(mandate, &failure.message, now).await
+            }
+            Ok(Err(err @ (ChannelError::Failed(_) | ChannelError::Other(_)))) => {
                 tracing::warn!(
                     channel = mandate.channel,
                     mandate = mandate.id,
-                    message,
+                    error = %err,
                     "a payment channel did not take a charge's notice; asking again later"
                 );
-                mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await
+                mandates::schedule(db, mandate.id, now + retry_secs(&err), now).await
             }
             Err(err) => {
                 tracing::warn!(channel = mandate.channel, mandate = mandate.id, error = %err, "a payment channel did not take a charge's notice; asking again later");
@@ -1657,9 +1816,11 @@ impl Renewer {
         let Some(plugin) = engine.plugins.payment(&mandate.channel) else {
             return mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await;
         };
-        let wire = engine.wire_with(order, Lang::Zh, mandate.channel_ref.clone());
+        let wire = engine
+            .wire_with(order, Lang::Zh, mandate.channel_ref.clone())
+            .await?;
         match plugin
-            .mandate_charge(&engine.wire_mandate(mandate, Lang::Zh), &wire)
+            .mandate_charge(&engine.wire_mandate(mandate, Lang::Zh).await?, &wire)
             .await
         {
             Ok(Ok(report)) if report.order == order.number => {
@@ -1715,15 +1876,20 @@ impl Renewer {
                 }
                 Ok(())
             }
+            // The same request fails again: as a refusal.
+            Ok(Err(ChannelError::Failed(failure))) if !failure.transient => {
+                orders::close(db, order.id, now).await?;
+                self.failed(mandate, &failure.message, now).await
+            }
             // The channel may have taken it: the same order is charged again later (channels
             // charge an order once).
-            Ok(Err(ChannelError::Failed(message))) => {
+            Ok(Err(err @ (ChannelError::Failed(_) | ChannelError::Other(_)))) => {
                 tracing::warn!(
                     mandate = mandate.id,
-                    message,
+                    error = %err,
                     "a payment channel failed to charge a mandate; trying again later"
                 );
-                mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await
+                mandates::schedule(db, mandate.id, now + retry_secs(&err), now).await
             }
             Err(err) => {
                 tracing::warn!(mandate = mandate.id, error = %err, "a payment channel failed to charge a mandate; trying again later");
@@ -1855,7 +2021,9 @@ impl Renewer {
 /// The name of `channel` for people: the label of its first method in a browser, or its ID.
 pub async fn channel_label(plugins: &Plugins, channel: &str, lang: Lang) -> String {
     if let Some(plugin) = plugins.payment(channel)
-        && let Ok(methods) = plugin.methods(&Client::Browser, language(lang)).await
+        && let Ok(methods) = plugin
+            .methods(&MethodRequest::new(Client::Browser, language(lang)))
+            .await
         && let Some(method) = methods.into_iter().find(|method| !method.label.is_empty())
     {
         return method.label;
@@ -2031,7 +2199,7 @@ pub async fn receipts(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
     let (user_id, client, ip) = match crate::wechat::receipt_caller(&state, peer, &headers).await {
-        Some(Ok((user_id, ip))) => (user_id, Client::MiniProgram, ip),
+        Some(Ok((user_id, ip))) => (user_id, Client::WechatMiniProgram, ip),
         Some(Err(response)) => return *response,
         None => match crate::account_api::caller(&state, peer, &headers).await {
             Ok((device, _, _, ip)) => (device.user_id, Client::App, ip),
@@ -2046,6 +2214,8 @@ pub async fn receipts(
             .to_owned(),
         body: body.to_vec(),
         client,
+        language: language(Lang::from_headers(&headers)).to_owned(),
+        extra: String::new(),
     };
     let purchases = match plugin.receipt(&request, user_id).await {
         Ok(Ok(purchases)) => purchases,

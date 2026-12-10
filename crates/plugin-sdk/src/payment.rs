@@ -38,11 +38,13 @@ pub trait Channel {
             receipts: false,
             mandates: false,
             bills: false,
+            extra: String::new(),
         }
     }
 
-    /// The methods that fit `client`, best first.
-    fn methods(client: Client, language: String) -> Vec<Method>;
+    /// The methods that fit `request` (its client, and its amount and purpose when given),
+    /// best first.
+    fn methods(request: MethodRequest) -> Vec<Method>;
 
     /// Starts paying `order` with `method`.
     fn create(
@@ -73,14 +75,16 @@ pub trait Channel {
         })
     }
 
-    /// Starts signing an auto-renewal (with `mandates` in [`Support`]).
+    /// Starts signing an auto-renewal (with `mandates` in [`Support`]), with the method the
+    /// buyer chose (`None`: the channel's own).
     fn mandate_create(
         mandate: Mandate,
         first: Option<Order>,
+        method: Option<String>,
         return_url: String,
         payer: Payer,
     ) -> Result<Action, Error> {
-        let _ = (mandate, first, return_url, payer);
+        let _ = (mandate, first, method, return_url, payer);
         Err(Error::Unsupported)
     }
 
@@ -129,11 +133,8 @@ macro_rules! export_payment {
                 fn supports() -> p::Support {
                     <$ty as p::Channel>::supports()
                 }
-                fn methods(
-                    client: $crate::types::Client,
-                    language: ::std::string::String,
-                ) -> ::std::vec::Vec<p::Method> {
-                    <$ty as p::Channel>::methods(client, language)
+                fn methods(request: p::MethodRequest) -> ::std::vec::Vec<p::Method> {
+                    <$ty as p::Channel>::methods(request)
                 }
                 fn create(
                     order: p::Order,
@@ -174,10 +175,11 @@ macro_rules! export_payment {
                 fn mandate_create(
                     mandate: p::Mandate,
                     first: ::std::option::Option<p::Order>,
+                    method: ::std::option::Option<::std::string::String>,
                     return_url: ::std::string::String,
                     payer: p::Payer,
                 ) -> ::std::result::Result<p::Action, p::Error> {
-                    <$ty as p::Channel>::mandate_create(mandate, first, return_url, payer)
+                    <$ty as p::Channel>::mandate_create(mandate, first, method, return_url, payer)
                 }
                 fn mandate_notice(
                     mandate: p::Mandate,
@@ -216,6 +218,7 @@ pub fn json_answer(status: u16, body: &serde_json::Value) -> Answer {
         status,
         content_type: "application/json".to_owned(),
         body: body.to_string().into_bytes(),
+        extra: String::new(),
     }
 }
 
@@ -226,7 +229,53 @@ pub fn notified(answer: Answer) -> Notified {
         purchases: Vec::new(),
         mandates: Vec::new(),
         answer,
+        extra: String::new(),
     }
+}
+
+/// A report of `kind` about order `order` (its number), with nothing else known.
+pub fn report(order: impl Into<String>, kind: ReportKind) -> Report {
+    Report {
+        order: order.into(),
+        kind,
+        channel_ref: None,
+        amount: None,
+        at: None,
+        refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
+    }
+}
+
+/// A method of payment the purchase page offers.
+pub fn method(id: impl Into<String>, kind: MethodKind, label: impl Into<String>) -> Method {
+    Method {
+        id: id.into(),
+        kind,
+        label: label.into(),
+        extra: String::new(),
+    }
+}
+
+/// A failure that trying again later may mend: the channel could not be reached, or answered
+/// that it is busy.
+pub fn transient(message: impl Into<String>) -> Error {
+    Error::Failed(Failure {
+        message: message.into(),
+        transient: true,
+        retry_after: None,
+    })
+}
+
+/// A failure that trying again does not mend: the channel answered nonsense, or refused for a
+/// reason nobody but its operator can change.
+pub fn permanent(message: impl Into<String>) -> Error {
+    Error::Failed(Failure {
+        message: message.into(),
+        transient: false,
+        retry_after: None,
+    })
 }
 
 /// The value of header `name` (lower case) of a notification, if it was sent.

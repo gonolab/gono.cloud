@@ -328,11 +328,15 @@ pub async fn sign(
             mandate, action, ..
         })) => {
             let check = format!("{PATH}/{}", mandate.id);
-            match action {
-                Action::Redirect(url) => {
-                    super::checkout::go_to(&state, &visitor, url, check, visitor.t().autopay_title)
-                }
-                Action::Qr(payload) => match crate::qr::svg(&payload) {
+            match super::checkout::act_to(
+                &state,
+                &visitor,
+                action,
+                check.clone(),
+                visitor.t().autopay_title,
+            ) {
+                Ok(response) => response,
+                Err(Action::Qr(payload)) => match crate::qr::svg(&payload) {
                     Some(svg) => web::render(
                         StatusCode::OK,
                         &SignPage {
@@ -346,7 +350,7 @@ pub async fn sign(
                     None => back(&state, org, slug, "failed=autopay-unavailable"),
                 },
                 // A call of the mini program's: not in a browser.
-                Action::ClientCall(_) => back(&state, org, slug, "failed=autopay-unavailable"),
+                Err(_) => back(&state, org, slug, "failed=autopay-unavailable"),
             }
         }
         Ok(Err(err)) => back(&state, org, slug, &format!("failed=autopay-{}", code(&err))),

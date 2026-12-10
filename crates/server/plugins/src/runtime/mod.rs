@@ -208,6 +208,13 @@ fn inspect(
         if name.package != "gono:commerce" {
             continue;
         }
+        // A later version first: its interfaces may be ones this server does not know.
+        let found_version = name.version.unwrap_or("").to_owned();
+        if !served(&found_version) {
+            return Err(LoadError::Version {
+                found: found_version,
+            });
+        }
         let found = if PRODUCT_EXPORTS.contains(&name.interface) {
             World::Product
         } else if PAYMENT_EXPORTS.contains(&name.interface) {
@@ -224,12 +231,6 @@ fn inspect(
             ));
         }
         world = Some(found);
-        let found_version = name.version.unwrap_or("").to_owned();
-        if !served(&found_version) {
-            return Err(LoadError::Version {
-                found: found_version,
-            });
-        }
         version = Some(found_version);
     }
     let (Some(world), Some(version)) = (world, version) else {

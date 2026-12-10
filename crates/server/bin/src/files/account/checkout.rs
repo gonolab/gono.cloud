@@ -231,13 +231,19 @@ struct CheckoutPage {
     signing: Option<SignQr>,
 }
 
-/// `account/pay_go.html`: on to the channel's page.
+/// `account/pay_go.html`: on to the channel's page, by a link or a form it posts, or the
+/// channel's instructions.
 #[derive(Template)]
 #[template(path = "account/pay_go.html")]
 struct GoPage {
     chrome: web::Chrome,
     frame: AccountFrame,
     url: String,
+    /// The form is posted to `url` with these fields.
+    post: bool,
+    fields: Vec<(String, String)>,
+    /// Instead of going on: what the channel says to do.
+    instructions: Option<String>,
     /// The page to come back to: the order's, or the purchase page.
     back: String,
     back_label: &'static str,
@@ -321,10 +327,9 @@ pub async fn pay(
     let engine = Engine::of(&state);
     match engine.checkout(&purchase).await {
         Ok(Ok(Checkout::Free(order))) => order_page(&order, "paid"),
-        Ok(Ok(Checkout::Pay { order, action })) => match action {
-            Action::Redirect(url) => go(&state, &visitor, &order, url),
-            Action::Qr(_) | Action::ClientCall(_) => order_page(&order, ""),
-        },
+        Ok(Ok(Checkout::Pay { order, action })) => {
+            act(&state, &visitor, &order, action).unwrap_or_else(|_| order_page(&order, ""))
+        }
         Ok(Err(err)) => again(checkout_error(t, &err)).await,
         Err(err) => internal(&visitor, "check out", &err),
     }
@@ -373,10 +378,7 @@ async fn sign(
             order: Some(order),
             action,
             ..
-        })) => match action {
-            Action::Redirect(url) => go(state, visitor, &order, url),
-            Action::Qr(_) | Action::ClientCall(_) => order_page(&order, ""),
-        },
+        })) => act(state, visitor, &order, action).unwrap_or_else(|_| order_page(&order, "")),
         Ok(Ok(Signing {
             mandate,
             order: None,
@@ -391,9 +393,9 @@ async fn sign(
             } else {
                 format!("{}?renewal={}", super::organization::PATH, mandate.id)
             };
-            match action {
-                Action::Redirect(url) => go_to(state, visitor, url, check, t.renew_title),
-                Action::Qr(payload) => match crate::qr::svg(&payload) {
+            match act_to(state, visitor, action, check.clone(), t.renew_title) {
+                Ok(response) => response,
+                Err(Action::Qr(payload)) => match crate::qr::svg(&payload) {
                     Some(svg) => {
                         render_signing(
                             state,
@@ -408,7 +410,7 @@ async fn sign(
                     None => again(t.pay_err_unavailable.to_owned()).await,
                 },
                 // A call of the mini program's: not in a browser.
-                Action::ClientCall(_) => again(t.pay_err_unavailable.to_owned()).await,
+                Err(_) => again(t.pay_err_unavailable.to_owned()).await,
             }
         }
         Ok(Err(err)) => again(sign_error(t, &err)).await,
@@ -438,10 +440,54 @@ fn order_page(order: &Order, done: &str) -> Response {
     web::see_other(&path, &[])
 }
 
-/// The page that sends the buyer on to `url`, the channel's page.
-pub(super) fn go(state: &AppState, visitor: &Visitor, order: &Order, url: String) -> Response {
+/// The page that does `action` of pending `order`, with a link back to the order: on to the
+/// channel's page, or its instructions. A QR code and a client call come back: the order's
+/// page shows the QR code.
+pub(super) fn act(
+    state: &AppState,
+    visitor: &Visitor,
+    order: &Order,
+    action: Action,
+) -> Result<Response, Action> {
     let back = format!("{}/orders/{}", super::ACCOUNT, order.id);
-    go_to(state, visitor, url, back, visitor.t().order_pay_number)
+    act_to(state, visitor, action, back, visitor.t().order_pay_number)
+}
+
+/// The page that does `action` with a link `back` labelled `back_label`: on to the channel's
+/// page by a link or a form it posts (`form-action` lets that form through), or the
+/// channel's instructions. Other actions come back.
+pub(super) fn act_to(
+    state: &AppState,
+    visitor: &Visitor,
+    action: Action,
+    back: String,
+    back_label: &'static str,
+) -> Result<Response, Action> {
+    let mut chrome = visitor.chrome(Nav::Account);
+    let (url, post, fields, instructions) = match action {
+        Action::Redirect(url) => return Ok(go_to(state, visitor, url, back, back_label)),
+        Action::PostForm(form) => {
+            if let Ok(url) = url::Url::parse(&form.url) {
+                chrome.form_action = url.origin().ascii_serialization();
+            }
+            (form.url, true, form.fields, None)
+        }
+        Action::Instructions(text) => (String::new(), false, Vec::new(), Some(text)),
+        other => return Err(other),
+    };
+    Ok(web::render(
+        StatusCode::OK,
+        &GoPage {
+            chrome,
+            frame: AccountFrame::new(state, visitor, Tab::Products, None, None),
+            url,
+            post,
+            fields,
+            instructions,
+            back,
+            back_label,
+        },
+    ))
 }
 
 /// The page that sends the buyer on to `url`, with a link `back` labelled `back_label`.
@@ -458,6 +504,9 @@ pub(super) fn go_to(
             chrome: visitor.chrome(Nav::Account),
             frame: AccountFrame::new(state, visitor, Tab::Products, None, None),
             url,
+            post: false,
+            fields: Vec::new(),
+            instructions: None,
             back,
             back_label,
         },
@@ -633,6 +682,7 @@ async fn render_with(
         .offers(
             on_sale.sale,
             &quote.currency,
+            Some(quote.amount),
             payments::client_of(headers),
             lang,
         )

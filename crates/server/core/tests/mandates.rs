@@ -16,7 +16,7 @@ use gono_server_core::{
     orders::{self, Fulfilment, Status},
     payments::SkuConfig,
     products::{self, Products},
-    receipts::{self, Applied, Purchase},
+    receipts::{self, Applied, Purchase, State as Held},
     trials,
     users::{self, NewUser},
 };
@@ -921,11 +921,19 @@ fn purchase<'a>(channel_ref: &'a str, original_ref: Option<&'a str>) -> Purchase
         amount: 600,
         currency: "CNY",
         at: NOW - 60,
+        quantity: 1,
         expires: Some(NOW + 30 * DAY),
-        revoked: false,
+        state: Held::Active,
+        family_shared: false,
         account: None,
     }
 }
+
+const REFUNDED: Held<'static> = Held::Revoked {
+    at: NOW,
+    reason: "refunded",
+    partial: None,
+};
 
 async fn apply(pool: &Pool, user_id: Option<i64>, purchase: &Purchase<'_>, now: i64) -> Applied {
     receipts::apply(
@@ -1114,7 +1122,7 @@ async fn a_revoked_store_purchase_is_taken_back() {
         panic!("not granted");
     };
     let revoked = Purchase {
-        revoked: true,
+        state: REFUNDED,
         ..purchase("T1", None)
     };
     let Applied::Revoked(receipt) = apply(&pool, None, &revoked, NOW + 60).await else {
@@ -1146,7 +1154,7 @@ async fn a_revoked_store_purchase_is_taken_back() {
         &pool,
         Some(alice),
         &Purchase {
-            revoked: true,
+            state: REFUNDED,
             ..purchase("T5", None)
         },
         NOW,
@@ -1157,4 +1165,126 @@ async fn a_revoked_store_purchase_is_taken_back() {
     };
     assert_eq!(receipt.order_id, None);
     assert_eq!(receipt.revoked_at, Some(NOW));
+}
+
+#[tokio::test]
+async fn store_purchases_count_units_sharing_partial_refunds_and_reinstatements() {
+    let (_dir, pool) = fixture().await;
+    let registry = registry();
+    let alice = user(&pool, "alice").await;
+    // Three units of a month: one order of three, granted three months.
+    let Applied::Granted(_, order) = apply(
+        &pool,
+        Some(alice),
+        &Purchase {
+            quantity: 3,
+            amount: 1800,
+            ..purchase("U1", None)
+        },
+        NOW,
+    )
+    .await
+    else {
+        panic!("not granted");
+    };
+    assert_eq!((order.quantity, order.amount), (3, 1800));
+    let entitlement = entitlements::get(&pool, &registry, alice, PRODUCT, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(entitlement.paid_until >= NOW + 89 * DAY, "three months");
+    // More than a thousand units is no purchase.
+    assert_eq!(
+        apply(
+            &pool,
+            Some(alice),
+            &Purchase {
+                quantity: 1001,
+                ..purchase("U2", None)
+            },
+            NOW,
+        )
+        .await,
+        Applied::Invalid
+    );
+
+    // Shared by a family member: granted, booked at 0.
+    let bob = user(&pool, "bob").await;
+    let Applied::Granted(receipt, order) = apply(
+        &pool,
+        Some(bob),
+        &Purchase {
+            family_shared: true,
+            ..purchase("F1", None)
+        },
+        NOW,
+    )
+    .await
+    else {
+        panic!("not granted");
+    };
+    assert_eq!((receipt.amount, order.amount, order.price), (0, 0, 0));
+
+    // A partial refund of the store's leaves the purchase in force.
+    let partial = Purchase {
+        state: Held::Revoked {
+            at: NOW,
+            reason: "refunded",
+            partial: Some(200),
+        },
+        ..purchase("P1", None)
+    };
+    let Applied::Granted(_, order) = apply(&pool, Some(alice), &purchase("P1", None), NOW).await
+    else {
+        panic!("not granted");
+    };
+    assert!(matches!(
+        apply(&pool, None, &partial, NOW + 60).await,
+        Applied::Known(receipt) if receipt.revoked_at.is_none()
+    ));
+    assert_eq!(
+        orders::get(&pool, order.id).await.unwrap().unwrap().status,
+        Status::Paid
+    );
+
+    // Revoked, then given back: a new order of its plan is paid and granted.
+    let revoked = Purchase {
+        state: REFUNDED,
+        ..purchase("P1", None)
+    };
+    assert!(matches!(
+        apply(&pool, None, &revoked, NOW + 120).await,
+        Applied::Revoked(_)
+    ));
+    let Applied::Granted(receipt, again) = apply(
+        &pool,
+        None,
+        &Purchase {
+            state: Held::Reinstated,
+            ..purchase("P1", None)
+        },
+        NOW + 180,
+    )
+    .await
+    else {
+        panic!("not reinstated");
+    };
+    assert_ne!(again.id, order.id);
+    assert_eq!(again.status, Status::Paid);
+    assert_eq!(receipt.order_id, Some(again.id));
+    assert_eq!(receipt.revoked_at, None);
+    // Reported again, it changes nothing.
+    assert!(matches!(
+        apply(
+            &pool,
+            None,
+            &Purchase {
+                state: Held::Reinstated,
+                ..purchase("P1", None)
+            },
+            NOW + 240,
+        )
+        .await,
+        Applied::Known(_)
+    ));
 }

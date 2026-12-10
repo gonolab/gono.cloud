@@ -275,7 +275,13 @@ pub async fn bill(
     let methods: Vec<Value> = match sale {
         Some(sale) if bill.state.unpaid() && collection != Some(Collection::Collecting) => {
             Engine::of(&state)
-                .offers(sale, &bill.currency, Client::MiniProgram, Lang::Zh)
+                .offers(
+                    sale,
+                    &bill.currency,
+                    Some(bill.amount),
+                    Client::WechatMiniProgram,
+                    Lang::Zh,
+                )
                 .await
                 .iter()
                 .map(|offer| {
@@ -362,7 +368,7 @@ pub async fn pay(
             coupon: None,
         },
         pay,
-        client: Client::MiniProgram,
+        client: Client::WechatMiniProgram,
         ip: client,
         openid: openid.as_deref(),
         lang: Lang::Zh,

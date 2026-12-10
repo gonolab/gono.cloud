@@ -120,15 +120,15 @@ pub enum Outcome {
 }
 
 /// Redeems `typed`, a code as the user typed it, for account `user_id` (`username`, for the
-/// log) asking from `client`. Text that is no code of the engine goes to the plugins that
-/// redeem their own (`redeem-foreign`): `product`'s only, if given.
+/// log) asking from `client` on a page in `by.language`. Text that is no code of the engine goes
+/// to the plugins that redeem their own (`redeem-foreign`): `product`'s only, if given.
 pub async fn redeem(
     state: &AppState,
     user_id: i64,
     username: &str,
     typed: &str,
     product: Option<&str>,
-    actor: Actor,
+    by: codes::Redeemer,
     client: IpAddr,
 ) -> gono_server_core::Result<Outcome> {
     let attempts = &state.code_attempts;
@@ -143,7 +143,7 @@ pub async fn redeem(
                 &state.products,
                 user_id,
                 &code,
-                actor,
+                by.clone(),
                 Some(client),
                 now,
             )
@@ -158,7 +158,7 @@ pub async fn redeem(
             user_id,
             typed,
             product,
-            actor,
+            by,
             Some(client),
             now,
         )
@@ -249,7 +249,11 @@ pub async fn redeem_api(
         &username,
         &request.code,
         Some(&device.product),
-        Actor::Device,
+        codes::Redeemer {
+            actor: Actor::Device,
+            language: crate::payments::language(crate::i18n::Lang::from_headers(&headers))
+                .to_owned(),
+        },
         client_ip,
     )
     .await

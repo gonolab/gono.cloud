@@ -906,6 +906,8 @@ texts! {
     pay_back: "Back to the prices", "返回价格";
     pay_go_title: "Continue to pay", "前往付款";
     pay_go_note: "The payment channel's page opens now. If it does not, use the button.", "正在打开支付渠道的页面。如果没有自动打开，请点下面的按钮。";
+    pay_instructions_title: "How to pay", "付款方式";
+    pay_instructions_note: "Pay as the payment channel says below. The order is paid once the channel tells us the payment arrived; its page shows that.", "请按支付渠道的以下说明付款。支付渠道告知款项到账后订单即为已付款，订单页面会显示。";
     pay_err_agree: "Tick the box to agree to the terms of sale.", "请勾选同意购买条款。";
     pay_err_method: "Choose a way to pay that this page offers.", "请选择本页提供的支付方式。";
     pay_err_unavailable: "The payment channel cannot be reached now. Try again in a moment.", "支付渠道暂时无法连接，请稍后再试。";

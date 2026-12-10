@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use gono_server_core::{
-    audit::Actor,
+    audit::{self, Actor},
     db, hooks,
     orders::{self, Status},
     payment_refunds,
@@ -18,8 +18,8 @@ use gono_server_plugins::{
     CallError, Payment, Plugins, Set,
     payment_types::{
         Action, Answer, Client, Error as ChannelError, Mandate, MandateReport, Method, MethodKind,
-        Money, NotificationRequest, Notified, Order, Payer, ReceiptRequest, RefundRequest, Refusal,
-        Report, ReportKind, StorePurchase, Support,
+        MethodRequest, Money, NotificationRequest, Notified, Order, Payer, PostForm,
+        ReceiptRequest, RefundRequest, Refusal, Report, ReportKind, StorePurchase, Support,
     },
 };
 
@@ -103,23 +103,27 @@ impl Payment for Fake {
             receipts: false,
             mandates: false,
             bills: false,
+            extra: String::new(),
         })
     }
 
-    async fn methods(&self, client: &Client, _language: &str) -> Result<Vec<Method>, CallError> {
+    async fn methods(&self, request: &MethodRequest) -> Result<Vec<Method>, CallError> {
         let method = |id: &str, kind| Method {
             id: id.to_owned(),
             kind,
             label: "Fake Pay".to_owned(),
+            extra: String::new(),
         };
-        Ok(match client {
+        Ok(match request.client {
             Client::Browser | Client::MobileBrowser => vec![
                 method("qr", MethodKind::Qr),
                 method("page", MethodKind::Redirect),
+                method("form", MethodKind::Redirect),
+                method("bank", MethodKind::Instructions),
                 // Not for the web: left out.
                 method("app", MethodKind::ClientCall),
             ],
-            Client::MiniProgram => vec![method("app", MethodKind::ClientCall)],
+            Client::WechatMiniProgram => vec![method("app", MethodKind::ClientCall)],
             _ => Vec::new(),
         })
     }
@@ -134,6 +138,17 @@ impl Payment for Fake {
         Ok(Ok(match method {
             "qr" => Action::Qr(format!("fakepay://{}", order.number)),
             "page" => Action::Redirect(format!("https://pay.example.com/{}", order.number)),
+            "form" => Action::PostForm(PostForm {
+                url: "https://form.example.com/pay".to_owned(),
+                fields: vec![
+                    ("order".to_owned(), order.number.clone()),
+                    ("note".to_owned(), "a \"quoted\" <value>".to_owned()),
+                ],
+            }),
+            "bank" => Action::Instructions(format!(
+                "Transfer {} fen to account 6222 0000 with the reference {}.",
+                order.price.amount, order.number
+            )),
             "app" => Action::ClientCall(
                 serde_json::json!({
                     "package": format!("prepay_id={}", order.number),
@@ -155,7 +170,9 @@ impl Payment for Fake {
                 status: 200,
                 content_type: "text/plain".to_owned(),
                 body: b"ok".to_vec(),
+                extra: String::new(),
             },
+            extra: String::new(),
         })
     }
 
@@ -172,6 +189,9 @@ impl Payment for Fake {
             amount: state.paid.as_ref().map(|_| order.price.clone()),
             at: None,
             refund: None,
+            fee: None,
+            tax: None,
+            extra: String::new(),
         }))
     }
 
@@ -203,6 +223,9 @@ impl Payment for Fake {
             amount: Some(refund.amount.clone()),
             at: None,
             refund: Some(refund.number.clone()),
+            fee: None,
+            tax: None,
+            extra: String::new(),
         }))
     }
 
@@ -218,6 +241,7 @@ impl Payment for Fake {
         &self,
         _mandate: &Mandate,
         _first: Option<&Order>,
+        _method: Option<&str>,
         _return_url: &str,
         _payer: &Payer,
     ) -> Result<Result<Action, ChannelError>, CallError> {
@@ -345,6 +369,9 @@ fn report(order: &orders::Order, kind: ReportKind, reference: &str, amount: i64)
         }),
         at: None,
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     }
 }
 
@@ -706,8 +733,11 @@ impl hooks::Hooks for RefusingYears {
         product: &str,
         text: &str,
         user_id: i64,
+        language: &str,
     ) -> Result<Result<Option<hooks::Draft>, hooks::Refusal>, String> {
-        hooks::NoHooks.redeem_foreign(product, text, user_id).await
+        hooks::NoHooks
+            .redeem_foreign(product, text, user_id, language)
+            .await
     }
 
     async fn licence_claims(
@@ -947,7 +977,7 @@ async fn refunds_go_through_the_channel_and_are_recorded_once() {
     };
     assert_eq!(asked.status, payment_refunds::Status::Pending);
     // Who asked is in the audit log before the channel made the refund.
-    let record = gono_server_core::audit::list(&f.state.db, None, None, 10)
+    let record = audit::list(&f.state.db, None, None, 10)
         .await
         .unwrap()
         .into_iter()
@@ -970,6 +1000,9 @@ async fn refunds_go_through_the_channel_and_are_recorded_once() {
         }),
         at: None,
         refund: Some(asked.number.clone()),
+        fee: None,
+        tax: None,
+        extra: String::new(),
     };
     let mut browser = Browser::new(&f.state);
     notify(&mut browser, "fake-pay", std::slice::from_ref(&confirmed)).await;
@@ -1050,6 +1083,9 @@ async fn a_refund_made_at_the_channel_is_recorded_as_reported() {
         }),
         at: None,
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     };
     assert_eq!(
         engine.apply("fake-pay", &reported, None).await.unwrap(),
@@ -1064,4 +1100,146 @@ async fn a_refund_made_at_the_channel_is_recorded_as_reported() {
     assert_eq!(recorded[0].amount, 1_000);
     assert_eq!(recorded[0].effect, Effect::Keep);
     assert_eq!(status(&f, order.id).await, Status::Paid);
+}
+
+#[tokio::test]
+async fn a_form_is_posted_to_the_channel_and_instructions_are_shown() {
+    let (f, _fake) = paying().await;
+    let mut browser = Browser::new(&f.state);
+    let csrf = browser.sign_in().await;
+    let check_out = |pay: &'static str| {
+        [
+            ("csrf", csrf.clone()),
+            ("kind", "plan".to_owned()),
+            ("plan", "month".to_owned()),
+            ("currency", "CNY".to_owned()),
+            ("pay", pay.to_owned()),
+            ("agree", "1".to_owned()),
+        ]
+    };
+    let form = check_out("fake-pay:form");
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let reply = browser
+        .post("/account/purchase/example-app/checkout", &form)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let text = reply.text();
+    for shown in [
+        "<form method=\"post\" action=\"https://form.example.com/pay\" data-pay-go>",
+        "name=\"order\" value=\"G",
+        "value=\"a &#34;quoted&#34; &#60;value&#62;\"",
+    ] {
+        assert!(text.contains(shown), "{shown} in {text}");
+    }
+    // The page may post to the channel's origin, and to no other.
+    let csp = reply.header("content-security-policy");
+    assert!(
+        csp.contains("form-action 'self' https://form.example.com"),
+        "{csp}"
+    );
+
+    let bank = check_out("fake-pay:bank");
+    let bank: Vec<(&str, &str)> = bank.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let reply = browser
+        .post("/account/purchase/example-app/checkout", &bank)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let text = reply.text();
+    assert!(text.contains("How to pay"), "{text}");
+    assert!(
+        text.contains("to account 6222 0000 with the reference G"),
+        "{text}"
+    );
+    assert!(!text.contains("data-pay-go"), "{text}");
+    // The order waits for the channel; opening it to pay shows the instructions again.
+    let order = orders::of_user(&f.state.db, alice(&f).await)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|order| order.pay_method.as_deref() == Some("bank"))
+        .unwrap();
+    assert_eq!(order.status, Status::Pending);
+    let again = browser
+        .post(
+            &format!("/account/orders/{}/pay", order.id),
+            &[("csrf", &csrf)],
+        )
+        .await;
+    assert!(
+        again
+            .text()
+            .contains(&format!("with the reference {}.", order.number)),
+        "{}",
+        again.text()
+    );
+}
+
+#[tokio::test]
+async fn disputes_are_noted_and_a_lost_one_refunds_in_full() {
+    let (f, fake) = paying().await;
+    let engine = Engine::of(&f.state);
+    let order = paid(&f, &fake, "year").await;
+    let dispute = |kind| Report {
+        amount: None,
+        ..report(&order, kind, "dp-1", 0)
+    };
+    assert_eq!(
+        engine
+            .apply("fake-pay", &dispute(ReportKind::DisputeOpened), None)
+            .await
+            .unwrap(),
+        Outcome::Disputed
+    );
+    assert_eq!(status(&f, order.id).await, Status::Paid);
+    assert!(
+        refunds::of_order(&f.state.db, order.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        engine
+            .apply("fake-pay", &dispute(ReportKind::DisputeLost), None)
+            .await
+            .unwrap(),
+        Outcome::Refunded
+    );
+    assert_eq!(
+        engine
+            .apply("fake-pay", &dispute(ReportKind::DisputeLost), None)
+            .await
+            .unwrap(),
+        Outcome::AlreadyRefunded
+    );
+    let recorded = refunds::of_order(&f.state.db, order.id).await.unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].amount, order.amount);
+    assert_eq!(recorded[0].effect, Effect::Full);
+    assert_eq!(recorded[0].channel_ref.as_deref(), Some("dp-1"));
+    assert_eq!(recorded[0].reason, "the buyer won a dispute of the payment");
+    assert_eq!(status(&f, order.id).await, Status::Refunded);
+    // Won after it was lost: noted, and the refund stays.
+    assert_eq!(
+        engine
+            .apply("fake-pay", &dispute(ReportKind::DisputeWon), None)
+            .await
+            .unwrap(),
+        Outcome::Disputed
+    );
+    assert_eq!(status(&f, order.id).await, Status::Refunded);
+    let kinds: Vec<String> = audit::list(&f.state.db, Some(alice(&f).await), None, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.kind)
+        .filter(|kind| kind.starts_with("payment.dispute"))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "payment.dispute_won",
+            "payment.dispute_lost",
+            "payment.dispute"
+        ]
+    );
 }

@@ -80,6 +80,15 @@ pub enum Event {
         currency: String,
         /// The whole price is refunded now.
         full: bool,
+        /// The refund's id.
+        #[serde(default)]
+        refund_id: i64,
+        /// What it did to what the order gave: `full`, `keep` or `shrink`.
+        #[serde(default)]
+        effect: String,
+        /// Who refunded it ([`crate::refunds::Origin`]).
+        #[serde(default)]
+        origin: String,
     },
     /// The account was granted time of the product.
     #[serde(rename = "entitlement.granted")]

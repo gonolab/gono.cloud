@@ -145,6 +145,7 @@ mod tests {
             perpetual: true,
             updates_until: Some(updates_until),
             licence_tier: Some("standard".into()),
+            extra: String::new(),
         }
     }
 

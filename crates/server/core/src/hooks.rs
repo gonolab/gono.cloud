@@ -43,9 +43,31 @@ pub enum Client {
     /// WeChat's built-in browser.
     WechatBrowser,
     /// The WeChat mini program.
-    MiniProgram,
+    WechatMiniProgram,
     /// An app of the product (a device signed in to the account API).
     App,
+}
+
+/// How an account asks for an order or a trial, besides what it buys: what `may-buy` is told
+/// of the buyer. A bare [`Client`] asks in English, without auto-renewal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asking {
+    /// Where the buyer is.
+    pub client: Client,
+    /// The language of the buyer's page: `en` or `zh`.
+    pub language: String,
+    /// The buyer signs auto-renewal with it.
+    pub auto_renew: bool,
+}
+
+impl From<Client> for Asking {
+    fn from(client: Client) -> Self {
+        Self {
+            client,
+            language: "en".to_owned(),
+            auto_renew: false,
+        }
+    }
 }
 
 impl Client {
@@ -157,12 +179,24 @@ pub struct Organization {
 
 /// The organization account `user_id` is the holder of ([`crate::organizations`]), if it is one.
 pub async fn holder_of(pool: &Pool, user_id: i64) -> Result<Option<Organization>> {
-    Ok(crate::organizations::of_holder(pool, user_id)
-        .await?
-        .map(|organization| Organization {
-            id: organization.id,
-            name: organization.name,
-        }))
+    Ok(buyer_of(pool, user_id).await?.0)
+}
+
+/// The organization account `user_id` is the holder of, if it is one, and its payer: the
+/// person who buys for it (`purchase.acting`).
+pub async fn buyer_of(pool: &Pool, user_id: i64) -> Result<(Option<Organization>, Option<i64>)> {
+    Ok(
+        match crate::organizations::of_holder(pool, user_id).await? {
+            Some(organization) => (
+                Some(Organization {
+                    id: organization.id,
+                    name: organization.name,
+                }),
+                Some(organization.payer_id),
+            ),
+            None => (None, None),
+        },
+    )
 }
 
 /// What an account is about to buy (`may-buy`).
@@ -178,7 +212,8 @@ pub struct Purchase {
     pub tier: String,
     /// Add-on seats or codes: how many; 1 otherwise.
     pub quantity: i64,
-    /// The payment channel the buyer chose (`[payments.<id>]`); empty for a free trial.
+    /// The payment channel the buyer chose (`[payments.<id>]`). Of a free trial: the channel of
+    /// the auto-renewal whose signing starts it, empty otherwise.
     pub channel: String,
     /// What the order will cost, in minor units of `currency`; 0 for a free trial.
     pub amount: i64,
@@ -188,6 +223,14 @@ pub struct Purchase {
     pub client: Client,
     /// The organization the account is the holder of, when an organization buys.
     pub organization: Option<Organization>,
+    /// Of an organization's purchase: its payer, who buys for it.
+    pub acting: Option<i64>,
+    /// The buyer signs auto-renewal with it.
+    pub auto_renew: bool,
+    /// The coupon the buyer entered, if any.
+    pub coupon: Option<String>,
+    /// The language of the buyer's page: `en` or `zh`.
+    pub language: String,
 }
 
 /// A paid top-up of prepaid credits about to be credited (`top-up-bonus`).
@@ -253,6 +296,8 @@ pub struct CodeInfo {
     pub plan: String,
     /// The batch's name.
     pub note: String,
+    /// The language of the page it is redeemed on: `en` or `zh`.
+    pub language: String,
 }
 
 /// A device that asks for a licence (`licence-claims`).
@@ -346,6 +391,7 @@ pub trait Hooks: Send + Sync {
         product: &str,
         text: &str,
         user_id: i64,
+        language: &str,
     ) -> std::result::Result<std::result::Result<Option<Draft>, Refusal>, String>;
 
     /// `licence-claims`: what the token `licence` describes carries besides the engine's
@@ -403,6 +449,7 @@ impl Hooks for NoHooks {
         _: &str,
         _: &str,
         _: i64,
+        _: &str,
     ) -> std::result::Result<std::result::Result<Option<Draft>, Refusal>, String> {
         Ok(Ok(None))
     }

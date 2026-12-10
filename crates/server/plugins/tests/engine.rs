@@ -24,7 +24,7 @@ use gono_server_core::{
 };
 use gono_server_plugins::{
     engine::{EngineAccounts, EngineCommerce, Refunded, Refunds, event_of},
-    events::{EventKind, OtherEvent},
+    events::{EventKind, MemberReason},
     services::{
         Accounts as _, Commerce as _, CommerceError, Entitlement, OrderKind, OrderStatus,
         Organization, QuotaSource,
@@ -187,6 +187,7 @@ async fn commerce_tells_the_tiers_ahead_and_a_licences_update_time() {
             perpetual: false,
             updates_until: None,
             licence_tier: None,
+            extra: String::new(),
         }
     );
     // A lower tier waits for the higher one's end.
@@ -365,6 +366,46 @@ async fn commerce_grants_no_credits_plan() {
 }
 
 #[tokio::test]
+async fn commerce_grants_once_per_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::testing::database(dir.path()).await;
+    let products = shop();
+    let commerce = EngineCommerce {
+        pool: pool.clone(),
+        products: Arc::clone(&products),
+        refunds: Arc::default(),
+    };
+    let alice = user(&pool, "alice").await;
+    let grant = |plan: &'static str, reference: &'static str| {
+        let commerce = &commerce;
+        async move {
+            commerce
+                .grant("app", alice, plan, reference)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let first = grant("month", "partner-17").await;
+    // Again with the same reference, even of another plan: nothing more is granted.
+    let again = grant("pro-month", "partner-17").await;
+    assert_eq!(again, first);
+    let grants = || async {
+        entitlements::grants(&pool, alice, "app")
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(grants().await, 1);
+    // Another reference grants, and so does an empty one, each time.
+    let other = grant("month", "partner-18").await;
+    assert!(other.paid_until > first.paid_until, "{other:?}");
+    grant("month", "").await;
+    grant("month", "").await;
+    assert_eq!(grants().await, 4);
+}
+
+#[tokio::test]
 async fn a_plugins_revoke_tells_the_account_of_the_mandate_it_moved_back() {
     let dir = tempfile::tempdir().unwrap();
     let pool = db::testing::database(dir.path()).await;
@@ -460,6 +501,8 @@ fn queued(kind: &str, payload: &str, event: Option<outbox::Event>) -> outbox::Qu
 
 #[test]
 fn events_the_wit_has_no_case_for_come_as_other() {
+    use gono_server_plugins::types::Extension;
+
     // An order of add-on seats, and one of a kind a later server sells.
     let paid = |order_kind: &str, quantity| outbox::Event::OrderPaid {
         order: 7,
@@ -482,30 +525,32 @@ fn events_the_wit_has_no_case_for_come_as_other() {
     else {
         panic!("not order-paid");
     };
-    assert_eq!(lease.kind, OrderKind::Other("lease".into()));
+    assert_eq!(lease.kind, OrderKind::Other(Extension::named("lease")));
 
     // A kind this server cannot read: its name and its facts as stored.
     let later = event_of(&queued("order.disputed", r#"{"order":7}"#, None));
     assert_eq!((later.id, later.account), (9, 3));
     assert_eq!(
         later.kind,
-        EventKind::Other(OtherEvent {
+        EventKind::Other(Extension {
             name: "order.disputed".into(),
-            json: r#"{"order":7}"#.into(),
+            data: r#"{"order":7}"#.into(),
         })
     );
-    // A reason the WIT has no case for.
+    // A reason the WIT has no case for: the reason's `other`.
     let payload = r#"{"organization":4,"name":"Acme","reason":"merged"}"#;
     let joined = outbox::Event::MemberJoined {
         organization: 4,
         name: "Acme".into(),
         reason: "merged".into(),
     };
+    let EventKind::MemberJoined(member) =
+        event_of(&queued("member.joined", payload, Some(joined))).kind
+    else {
+        panic!("not member-joined");
+    };
     assert_eq!(
-        event_of(&queued("member.joined", payload, Some(joined))).kind,
-        EventKind::Other(OtherEvent {
-            name: "member.joined".into(),
-            json: payload.into(),
-        })
+        member.reason,
+        MemberReason::Other(Extension::named("merged"))
     );
 }

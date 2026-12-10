@@ -370,7 +370,10 @@ pub async fn redeem_code(
         visitor.user.username.as_str(),
         &form.code,
         None,
-        Actor::User,
+        gono_server_core::codes::Redeemer {
+            actor: Actor::User,
+            language: crate::payments::language(visitor.lang()).to_owned(),
+        },
         client,
     )
     .await

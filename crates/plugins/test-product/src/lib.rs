@@ -3,8 +3,10 @@
 //! default does not, so that a test sees which ones ran. Not built in: the tests load the
 //! component file (`GONO_PLUGIN_WASM_GONO_PLUGIN_TEST_PRODUCT`).
 
-use gono_plugin_sdk::product::{Event, Grant, Product, Purchase, Request, Response, json};
-use gono_plugin_sdk::types::{AccountId, Refusal};
+use gono_plugin_sdk::product::{
+    Event, ForeignCode, Grant, Product, Purchase, Request, Response, json,
+};
+use gono_plugin_sdk::types::Refusal;
 
 struct Partial;
 
@@ -32,7 +34,7 @@ impl Product for Partial {
     }
 
     /// Not listed either.
-    fn redeem_foreign(_text: String, _account: AccountId) -> Result<Option<Grant>, Refusal> {
+    fn redeem_foreign(_code: ForeignCode) -> Result<Option<Grant>, Refusal> {
         Err(ran("redeem-foreign"))
     }
 }

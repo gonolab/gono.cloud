@@ -213,7 +213,7 @@ pub fn event_json(event: &Event) -> serde_json::Value {
         // An event of a later server: posted by its name, its facts as the server gave them.
         EventKind::Other(other) => (
             other.name.as_str(),
-            serde_json::from_str(&other.json).unwrap_or_default(),
+            serde_json::from_str(&other.data).unwrap_or_default(),
         ),
     };
     body["kind"] = kind.into();
@@ -230,18 +230,20 @@ fn order_kind(kind: &OrderKind) -> &str {
         OrderKind::Codes => "codes",
         OrderKind::Credits => "credits",
         OrderKind::Bill => "bill",
-        OrderKind::Other(name) => name,
+        OrderKind::Other(other) => &other.name,
     }
 }
 
 /// The facts of `member.joined` and `member.left`, with the reasons as the server names them.
 fn member_json(member: &MemberEvent) -> serde_json::Value {
-    let reason = match member.reason {
+    let reason = match &member.reason {
         MemberReason::Invited => "invited",
         MemberReason::Payer => "payer",
         MemberReason::Left => "left",
         MemberReason::Removed => "removed",
         MemberReason::Dissolved => "dissolved",
+        // A reason of a later server, by its name.
+        MemberReason::Other(other) => &other.name,
     };
     serde_json::json!({
         "organization": member.organization,
@@ -252,7 +254,7 @@ fn member_json(member: &MemberEvent) -> serde_json::Value {
 
 /// The facts of `seat.assigned` and `seat.removed`.
 fn seat_json(seat: &SeatEvent) -> serde_json::Value {
-    let reason = match seat.reason {
+    let reason = match &seat.reason {
         SeatReason::Assigned => "assigned",
         SeatReason::Renewed => "renewed",
         SeatReason::TakenBack => "taken_back",
@@ -261,6 +263,7 @@ fn seat_json(seat: &SeatEvent) -> serde_json::Value {
         SeatReason::Reduced => "reduced",
         SeatReason::Lapsed => "lapsed",
         SeatReason::Dissolved => "dissolved",
+        SeatReason::Other(other) => &other.name,
     };
     serde_json::json!({
         "organization": seat.organization,
@@ -344,6 +347,7 @@ impl Product for SubscriptionLicence {
             url,
             headers,
             body,
+            extra: String::new(),
         })
         .map_err(|error| format!("the webhook failed: {error:?}"))?;
         if (200..300).contains(&response.status) {

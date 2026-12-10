@@ -32,7 +32,7 @@
     },
     {
       "call": "methods",
-      "client": "mini-program",
+      "client": "wechat-mini-program",
       "expect": [
         {
           "id": "jsapi",
@@ -122,7 +122,7 @@
         "product": "example-app"
       },
       "payer": {
-        "client": "mini-program",
+        "client": "wechat-mini-program",
         "ip": "203.0.113.7",
         "language": "zh",
         "platform-id": "oTEST0000000000000000000001"
@@ -359,7 +359,9 @@
       "call": "query",
       "expect": {
         "err": {
-          "failed": "the signature does not verify"
+          "failed": {
+            "message": "the signature does not verify"
+          }
         }
       },
       "order": {

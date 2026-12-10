@@ -26,9 +26,9 @@ use gono_server_core::{
 use gono_server_plugins::{
     CallError, Payment, Plugins, Set,
     payment_types::{
-        Action, Answer, Client, Error as ChannelError, Mandate, MandateReport, MandateReportKind,
-        Method, MethodKind, NotificationRequest, Notified, Order, Payer, ReceiptRequest,
-        RefundRequest, Refusal, Report, ReportKind, StorePurchase, Support,
+        Action, Answer, Client, Error as ChannelError, Failure, Mandate, MandateReport,
+        MandateReportKind, Method, MethodKind, MethodRequest, NotificationRequest, Notified, Order,
+        Payer, ReceiptRequest, RefundRequest, Refusal, Report, ReportKind, StorePurchase, Support,
     },
 };
 use secrecy::ExposeSecret as _;
@@ -146,18 +146,20 @@ impl Payment for Signer {
             receipts: true,
             mandates: true,
             bills: true,
+            extra: String::new(),
         })
     }
 
-    async fn methods(&self, client: &Client, _language: &str) -> Result<Vec<Method>, CallError> {
+    async fn methods(&self, request: &MethodRequest) -> Result<Vec<Method>, CallError> {
         let method = |id: &str, kind| Method {
             id: id.to_owned(),
             kind,
             label: "Sign Pay".to_owned(),
+            extra: String::new(),
         };
-        Ok(match client {
+        Ok(match request.client {
             Client::Browser | Client::MobileBrowser => vec![method("page", MethodKind::Redirect)],
-            Client::MiniProgram => vec![method("app", MethodKind::ClientCall)],
+            Client::WechatMiniProgram => vec![method("app", MethodKind::ClientCall)],
             _ => Vec::new(),
         })
     }
@@ -184,6 +186,7 @@ impl Payment for Signer {
             status: 200,
             content_type: "text/plain".to_owned(),
             body: b"ok".to_vec(),
+            extra: String::new(),
         };
         Ok(notified)
     }
@@ -201,6 +204,9 @@ impl Payment for Signer {
             amount: paid.then(|| order.price.clone()),
             at: None,
             refund: None,
+            fee: None,
+            tax: None,
+            extra: String::new(),
         }))
     }
 
@@ -231,15 +237,16 @@ impl Payment for Signer {
         &self,
         mandate: &Mandate,
         first: Option<&Order>,
+        _method: Option<&str>,
         _return_url: &str,
         payer: &Payer,
     ) -> Result<Result<Action, ChannelError>, CallError> {
         Ok(Ok(match (&payer.client, first) {
-            (Client::MiniProgram, Some(order)) => Action::ClientCall(
+            (Client::WechatMiniProgram, Some(order)) => Action::ClientCall(
                 json!({ "requestPayment": { "package": order.number, "contract": mandate.number } })
                     .to_string(),
             ),
-            (Client::MiniProgram, None) => Action::ClientCall(
+            (Client::WechatMiniProgram, None) => Action::ClientCall(
                 json!({ "navigateToMiniProgram": { "extraData": { "contract": mandate.number } } })
                     .to_string(),
             ),
@@ -258,7 +265,7 @@ impl Payment for Signer {
     ) -> Result<Result<Option<i64>, ChannelError>, CallError> {
         let mut state = self.state.lock().unwrap();
         if state.notice_fails {
-            return Ok(Err(ChannelError::Failed("not now".to_owned())));
+            return Ok(Err(ChannelError::Failed(Failure::transient("not now"))));
         }
         state.noticed.push(order.number.clone());
         Ok(Ok(None))
@@ -280,6 +287,9 @@ impl Payment for Signer {
                 amount: Some(order.price.clone()),
                 at: None,
                 refund: None,
+                fee: None,
+                tax: None,
+                extra: String::new(),
             }),
             Charge::Refuse => Err(ChannelError::Refused(refused("NOTENOUGH"))),
         })
@@ -295,6 +305,7 @@ impl Payment for Signer {
             kind: MandateReportKind::Signed,
             channel_ref: Some(format!("C-{}", mandate.number)),
             at: 0,
+            extra: String::new(),
         })))
     }
 
@@ -1323,7 +1334,7 @@ fn store_purchase(channel_ref: &str, original: Option<&str>) -> Value {
         "amount": { "amount": 600, "currency": "CNY" },
         "at": db::unix_now(),
         "expires": null,
-        "revoked": false,
+        "state": "active",
     })
 }
 
@@ -1357,7 +1368,7 @@ async fn devices_send_store_receipts_and_notifications_renew_them() {
 
     let taken = send(
         Some(device.clone()),
-        json!([store_purchase("T1", None), { "sku": "app.year", "channel-ref": "T9", "original-ref": null, "amount": { "amount": 1, "currency": "CNY" }, "at": 0, "expires": null, "revoked": false }]),
+        json!([store_purchase("T1", None), { "sku": "app.year", "channel-ref": "T9", "original-ref": null, "amount": { "amount": 1, "currency": "CNY" }, "at": 0, "expires": null, "state": "active" }]),
     )
     .await;
     assert_eq!(taken.status, StatusCode::OK, "{}", taken.text());
@@ -1382,6 +1393,47 @@ async fn devices_send_store_receipts_and_notifications_renew_them() {
     assert_eq!(body["purchases"][0]["outcome"], "known");
     assert_eq!(body["purchases"][0]["order"], order.id);
 
+    // Of the store's sandbox, which the channel does not take; of a kind this server does not
+    // know; shared by a family member (booked at 0), and of two units.
+    let mut sandbox = store_purchase("T5", None);
+    sandbox["environment"] = json!("sandbox");
+    let mut later = store_purchase("T6", None);
+    later["ownership"] = json!({ "other": { "name": "gifted", "data": "{}" } });
+    let mut shared = store_purchase("T7", None);
+    shared["ownership"] = json!("family-shared");
+    let mut two = store_purchase("T8", None);
+    two["quantity"] = json!(2);
+    two["amount"] = json!({ "amount": 1200, "currency": "CNY" });
+    let more = send(Some(device.clone()), json!([sandbox, later, shared, two])).await;
+    assert_eq!(more.status, StatusCode::OK, "{}", more.text());
+    let body: Value = serde_json::from_slice(&more.body).unwrap();
+    let outcomes: Vec<&str> = body["purchases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|purchase| purchase["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes,
+        ["unsupported", "unsupported", "granted", "granted"]
+    );
+    assert_eq!(body["purchases"][0]["order"], Value::Null);
+    let order_of = |at: usize| {
+        let id = body["purchases"][at]["order"].as_i64().unwrap();
+        let db = f.state.db.clone();
+        async move { orders::get(&db, id).await.unwrap().unwrap() }
+    };
+    let shared = order_of(2).await;
+    assert_eq!((shared.status, shared.amount), (Status::Paid, 0));
+    let two = order_of(3).await;
+    assert_eq!((two.amount, two.quantity), (1200, 2));
+    assert!(
+        receipts::by_channel_ref(&f.state.db, CHANNEL, "T5")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     // The store's notification of the renewal is alice's.
     let reply = notify(
         &mut app,
@@ -1399,7 +1451,7 @@ async fn devices_send_store_receipts_and_notifications_renew_them() {
     assert_eq!(renewal.user_id, user_id);
     assert_eq!(
         receipts::of_user(&f.state.db, user_id).await.unwrap().len(),
-        2
+        4
     );
 
     // Refused by the plugin; too large; a channel that takes no receipts.

@@ -36,13 +36,13 @@ use serde_json::{Value, json};
 
 use crate::events::Event;
 use crate::payment_types::{
-    Mandate, NotificationRequest, Order, Payer, ReceiptRequest, RefundRequest,
+    Mandate, MethodRequest, NotificationRequest, Order, Payer, ReceiptRequest, RefundRequest,
 };
-use crate::product_types::{CodeInfo, Grant, Licence, Purchase, Request, TopUp};
+use crate::product_types::{CodeInfo, ForeignCode, Grant, Licence, Purchase, Request, TopUp};
 use crate::services::{
     Clock, FixedClock, HttpError, HttpRequest, HttpResponse, Services, SystemClock, Transport,
 };
-use crate::types::{AccountId, Client, Method};
+use crate::types::{AccountId, Method};
 use crate::{CallError, Host, LoadError, Plugin, Source, Spec, World};
 
 /// A fixture file.
@@ -119,9 +119,10 @@ pub struct Step {
 )]
 pub enum Call {
     Supports,
+    /// `methods`: the fields of its `method-request`.
     Methods {
-        client: Client,
-        language: String,
+        #[serde(flatten)]
+        request: MethodRequest,
     },
     Create {
         order: Order,
@@ -149,6 +150,8 @@ pub enum Call {
     MandateCreate {
         mandate: Mandate,
         first: Option<Order>,
+        #[serde(default)]
+        method: Option<String>,
         return_url: String,
         payer: Payer,
     },
@@ -179,9 +182,10 @@ pub enum Call {
         code: CodeInfo,
         grant: Grant,
     },
+    /// `redeem-foreign`: the fields of its `foreign-code`.
     RedeemForeign {
-        text: String,
-        account: AccountId,
+        #[serde(flatten)]
+        code: ForeignCode,
     },
     OnEvent {
         event: Event,
@@ -273,7 +277,7 @@ impl Transport for Replay {
         let Some((exchange, used)) = found else {
             return Err(HttpError::Failed(format!(
                 "no recorded exchange for {} {}",
-                request.method.as_str(),
+                request.method.as_str().unwrap_or("?"),
                 request.url
             )));
         };
@@ -324,9 +328,7 @@ fn result<T: Serialize, E: Serialize>(result: Result<Result<T, E>, CallError>) -
 async fn call(plugin: &Plugin, call: &Call) -> Value {
     match (plugin, call) {
         (Plugin::Payment(p), Call::Supports) => output(p.supports().await),
-        (Plugin::Payment(p), Call::Methods { client, language }) => {
-            output(p.methods(client, language).await)
-        }
+        (Plugin::Payment(p), Call::Methods { request }) => output(p.methods(request).await),
         (
             Plugin::Payment(p),
             Call::Create {
@@ -352,12 +354,19 @@ async fn call(plugin: &Plugin, call: &Call) -> Value {
             Call::MandateCreate {
                 mandate,
                 first,
+                method,
                 return_url,
                 payer,
             },
         ) => result(
-            p.mandate_create(mandate, first.as_ref(), return_url, payer)
-                .await,
+            p.mandate_create(
+                mandate,
+                first.as_ref(),
+                method.as_deref(),
+                return_url,
+                payer,
+            )
+            .await,
         ),
         (Plugin::Payment(p), Call::MandateNotice { mandate, order }) => {
             result(p.mandate_notice(mandate, order).await)
@@ -377,9 +386,7 @@ async fn call(plugin: &Plugin, call: &Call) -> Value {
             output(p.licence_claims(licence).await)
         }
         (Plugin::Product(p), Call::Redeem { code, grant }) => result(p.redeem(code, grant).await),
-        (Plugin::Product(p), Call::RedeemForeign { text, account }) => {
-            result(p.redeem_foreign(text, *account).await)
-        }
+        (Plugin::Product(p), Call::RedeemForeign { code }) => result(p.redeem_foreign(code).await),
         (Plugin::Product(p), Call::OnEvent { event }) => result(p.on_event(event).await),
         (Plugin::Product(p), Call::Handle { request }) => output(p.handle(request).await),
         (Plugin::Product(p), Call::TopUpBonus { top_up }) => output(p.top_up_bonus(top_up).await),
@@ -473,7 +480,8 @@ mod tests {
         assert_eq!(fixture.calls.len(), 4);
         assert!(matches!(
             &fixture.calls[1].call,
-            Call::Methods { client: Client::WechatBrowser, language } if language == "zh"
+            Call::Methods { request } if request.client == crate::types::Client::WechatBrowser
+                && request.language == "zh"
         ));
         let Call::Notification { request } = &fixture.calls[3].call else {
             panic!("{:?}", fixture.calls[3]);

@@ -492,6 +492,31 @@ pub enum Redeemed {
     Refused(hooks::Refusal),
 }
 
+/// Who redeems a code: the actor the audit log names, and the language of the page it is
+/// redeemed on (`en` or `zh`), which the product's plugin answers a refusal in. A bare
+/// [`Actor`] redeems in Chinese from the mini program, in English otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redeemer {
+    /// Who redeems.
+    pub actor: Actor,
+    /// `en` or `zh`.
+    pub language: String,
+}
+
+impl From<Actor> for Redeemer {
+    fn from(actor: Actor) -> Self {
+        let language = if actor == Actor::MiniProgram {
+            "zh"
+        } else {
+            "en"
+        };
+        Self {
+            actor,
+            language: language.to_owned(),
+        }
+    }
+}
+
 /// Redeems `code` for account `user_id`: marks it used and grants its batch's plan of its
 /// product (looked up in `products`), in one write transaction, so that a code is never
 /// redeemed twice.
@@ -500,12 +525,13 @@ pub async fn redeem(
     products: &Products,
     user_id: i64,
     code: &Code,
-    actor: Actor,
+    by: impl Into<Redeemer>,
     client_ip: Option<IpAddr>,
     now: i64,
 ) -> Result<Redeemed> {
+    let Redeemer { actor, language } = by.into();
     let digest = code.digest();
-    let adjust = match decide(pool, products, user_id, code, now).await? {
+    let adjust = match decide(pool, products, user_id, code, &language, now).await? {
         Decided::Refused(refusal) => return Ok(Redeemed::Refused(refusal)),
         Decided::Grant(adjust) => adjust,
     };
@@ -587,6 +613,7 @@ async fn decide(
     products: &Products,
     user_id: i64,
     code: &Code,
+    language: &str,
     now: i64,
 ) -> Result<Decided> {
     let Some(status) = look_up(pool, code).await? else {
@@ -621,6 +648,7 @@ async fn decide(
             batch: batch.id,
             plan: batch.plan.clone(),
             note: batch.name.clone(),
+            language: language.to_owned(),
         };
         match hooks.redeem(&product.slug, &info, &proposed).await {
             Ok(Ok(redeemed)) => {
@@ -654,10 +682,11 @@ pub async fn redeem_foreign(
     user_id: i64,
     text: &str,
     product: Option<&str>,
-    actor: Actor,
+    by: impl Into<Redeemer>,
     client_ip: Option<IpAddr>,
     now: i64,
 ) -> Result<Option<Redeemed>> {
+    let Redeemer { actor, language } = by.into();
     let text = text.trim();
     if text.is_empty() || text.len() > 256 {
         return Ok(None);
@@ -671,7 +700,7 @@ pub async fn redeem_foreign(
     for candidate in candidates {
         let slug = candidate.slug.as_str();
         let answer = hooks
-            .redeem_foreign(slug, text, user_id)
+            .redeem_foreign(slug, text, user_id, &language)
             .await
             .map_err(|message| hooks::plugin_error(slug, "redeem-foreign", message))?;
         let draft = match answer {

@@ -144,6 +144,7 @@ impl Hooks for Plugin {
         _: &str,
         text: &str,
         user_id: i64,
+        _: &str,
     ) -> Result<Result<Option<Draft>, Refusal>, String> {
         self.fail()?;
         Ok(match text {
@@ -355,6 +356,10 @@ async fn may_buy_refuses_orders_and_trials_with_its_reason() {
                 currency: "CNY".into(),
                 client: Client::App,
                 organization: None,
+                acting: None,
+                auto_renew: false,
+                coupon: None,
+                language: "en".into(),
             }
         );
     }
@@ -381,7 +386,7 @@ async fn may_buy_refuses_orders_and_trials_with_its_reason() {
         PRODUCT,
         "trial",
         Actor::User,
-        Client::MiniProgram,
+        Client::WechatMiniProgram,
         None,
         NOW,
     )
@@ -398,7 +403,7 @@ async fn may_buy_refuses_orders_and_trials_with_its_reason() {
         (trial.plan.as_str(), trial.channel.as_str(), trial.amount),
         ("trial", "", 0)
     );
-    assert_eq!(trial.client, Client::MiniProgram);
+    assert_eq!(trial.client, Client::WechatMiniProgram);
 }
 
 #[tokio::test]
@@ -554,6 +559,7 @@ async fn top_up_bonus_adds_credits_that_refunds_take_back() {
         effect,
         reason: "test",
         actor: Actor::Admin,
+        origin: refunds::Origin::Admin,
         admin: None,
         client_ip: None,
         channel_ref: None,

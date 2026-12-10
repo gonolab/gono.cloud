@@ -81,7 +81,7 @@
         "product": "example-app"
       },
       "payer": {
-        "client": "mini-program",
+        "client": "wechat-mini-program",
         "ip": "203.0.113.7",
         "language": "zh",
         "platform-id": "oTEST0000000000000000000001"
@@ -105,7 +105,7 @@
         "product": "example-app"
       },
       "payer": {
-        "client": "mini-program",
+        "client": "wechat-mini-program",
         "ip": "203.0.113.7",
         "language": "zh",
         "platform-id": "oTEST0000000000000000000001"
@@ -483,7 +483,9 @@
       "call": "query",
       "expect": {
         "err": {
-          "failed": "the signature of WeChat Pay's answer does not verify"
+          "failed": {
+            "message": "the signature of WeChat Pay's answer does not verify"
+          }
         }
       },
       "order": {

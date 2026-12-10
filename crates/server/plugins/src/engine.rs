@@ -25,13 +25,15 @@ use gono_server_core::{
 
 use crate::{
     Plugins,
-    events::{self, EntitlementEnd, EventKind, OtherEvent},
-    product_types::{Bonus, Claim, CodeInfo, Device, Grant, GrantSource, Licence, Purchase, TopUp},
+    events::{self, EntitlementEnd, EventKind, RefundEffect, RefundOrigin},
+    product_types::{
+        Bonus, Claim, CodeInfo, Device, ForeignCode, Grant, GrantSource, Licence, Purchase, TopUp,
+    },
     services::{
         Account, Accounts, Commerce, CommerceError, Entitlement, Grace, GraceReason, Order,
         OrderStatus, QuotaSource, Storage,
     },
-    types::{AccountId, Client, Money, OrderKind, Organization, Refusal},
+    types::{AccountId, Client, Extension, Money, OrderKind, Organization, Refusal},
 };
 
 /// The longest reference a plugin keeps with its grant (`commerce.grant`), in bytes.
@@ -78,7 +80,7 @@ pub fn client(client: hooks::Client) -> Client {
         hooks::Client::Browser => Client::Browser,
         hooks::Client::MobileBrowser => Client::MobileBrowser,
         hooks::Client::WechatBrowser => Client::WechatBrowser,
-        hooks::Client::MiniProgram => Client::MiniProgram,
+        hooks::Client::WechatMiniProgram => Client::WechatMiniProgram,
         hooks::Client::App => Client::App,
     }
 }
@@ -96,7 +98,7 @@ fn grant_source_named(name: &str) -> GrantSource {
         "order" | "store" => GrantSource::Order,
         "trial" => GrantSource::Trial,
         "plugin" => GrantSource::Plugin,
-        other => GrantSource::Other(other.to_owned()),
+        other => GrantSource::Other(Extension::named(other)),
     }
 }
 
@@ -117,6 +119,7 @@ fn grant_of(draft: &hooks::Draft) -> Grant {
         quantity: seats_u32(draft.quantity),
         reference: draft.reference.clone(),
         note: draft.note.clone(),
+        extra: String::new(),
     }
 }
 
@@ -174,6 +177,11 @@ impl hooks::Hooks for PluginHooks {
             },
             client: client(purchase.client),
             organization: purchase.organization.as_ref().map(organization),
+            acting: purchase.acting,
+            auto_renew: purchase.auto_renew,
+            coupon: purchase.coupon.clone(),
+            language: purchase.language.clone(),
+            extra: String::new(),
         };
         match plugin.may_buy(&asked).await {
             Ok(answer) => Ok(answer.map_err(refusal)),
@@ -208,6 +216,8 @@ impl hooks::Hooks for PluginHooks {
             batch: code.batch,
             plan: code.plan.clone(),
             note: code.note.clone(),
+            language: code.language.clone(),
+            extra: String::new(),
         };
         match plugin.redeem(&info, &grant_of(draft)).await {
             Ok(answer) => Ok(answer.map(|grant| draft_of(draft, grant)).map_err(refusal)),
@@ -220,11 +230,18 @@ impl hooks::Hooks for PluginHooks {
         product: &str,
         text: &str,
         user_id: i64,
+        language: &str,
     ) -> Result<Result<Option<hooks::Draft>, hooks::Refusal>, String> {
         let Some(plugin) = self.plugin(product) else {
             return Ok(Ok(None));
         };
-        match plugin.redeem_foreign(text, user_id).await {
+        let code = ForeignCode {
+            text: text.to_owned(),
+            account: user_id,
+            language: language.to_owned(),
+            extra: String::new(),
+        };
+        match plugin.redeem_foreign(&code).await {
             Ok(Ok(Some(grant))) => Ok(Ok(Some(hooks::Draft {
                 user_id,
                 plan: grant.plan,
@@ -262,9 +279,10 @@ impl hooks::Hooks for PluginHooks {
             order: top_up.order_id,
             credits: money(top_up.credits),
             paid: money(top_up.paid),
+            extra: String::new(),
         };
         match plugin.top_up_bonus(&asked).await {
-            Ok(Bonus { amount, note }) => Ok(hooks::Bonus { amount, note }),
+            Ok(Bonus { amount, note, .. }) => Ok(hooks::Bonus { amount, note }),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -286,6 +304,7 @@ impl hooks::Hooks for PluginHooks {
             },
             entitlement: entitlement(&licence.entitlement),
             organization: licence.organization.as_ref().map(organization),
+            extra: String::new(),
         };
         match plugin.licence_claims(&asked).await {
             Ok(claims) => Ok(claims
@@ -298,13 +317,13 @@ impl hooks::Hooks for PluginHooks {
 }
 
 /// The event a queued one is for its plugin. One this server cannot read (written by a later
-/// server), or with a reason the WIT has no case for, is `other`, with its kind and facts as
-/// stored.
+/// server) is `other`, with its kind and facts as stored; a reason the WIT has no case for is
+/// the reason's `other`.
 pub fn event_of(queued: &outbox::Queued) -> events::Event {
     let kind = known_event(queued).unwrap_or_else(|| {
-        EventKind::Other(OtherEvent {
+        EventKind::Other(Extension {
             name: queued.kind.clone(),
-            json: queued.payload.clone(),
+            data: queued.payload.clone(),
         })
     });
     events::Event {
@@ -312,6 +331,7 @@ pub fn event_of(queued: &outbox::Queued) -> events::Event {
         account: queued.user_id,
         at: queued.at,
         kind,
+        extra: String::new(),
     }
 }
 
@@ -342,11 +362,29 @@ fn known_event(queued: &outbox::Queued) -> Option<EventKind> {
             amount,
             currency,
             full,
+            refund_id,
+            effect,
+            origin,
         } => EventKind::OrderRefunded(events::OrderRefunded {
             order,
             number,
             refund: Money { amount, currency },
             full,
+            refund_id,
+            effect: match effect.as_str() {
+                "full" => RefundEffect::Full,
+                "shrink" => RefundEffect::Shrink,
+                "keep" => RefundEffect::Keep,
+                other => RefundEffect::Other(Extension::named(other)),
+            },
+            origin: match origin.as_str() {
+                "admin" => RefundOrigin::Admin,
+                "channel" => RefundOrigin::Channel,
+                "store" => RefundOrigin::Store,
+                "dispute" => RefundOrigin::Dispute,
+                "plugin" => RefundOrigin::Plugin,
+                other => RefundOrigin::Other(Extension::named(other)),
+            },
         }),
         outbox::Event::EntitlementGranted {
             plan,
@@ -439,7 +477,7 @@ fn known_event(queued: &outbox::Queued) -> Option<EventKind> {
         } => EventKind::MemberJoined(events::MemberEvent {
             organization,
             name,
-            reason: member_reason(&reason)?,
+            reason: member_reason(&reason),
         }),
         outbox::Event::MemberLeft {
             organization,
@@ -448,7 +486,7 @@ fn known_event(queued: &outbox::Queued) -> Option<EventKind> {
         } => EventKind::MemberLeft(events::MemberEvent {
             organization,
             name,
-            reason: member_reason(&reason)?,
+            reason: member_reason(&reason),
         }),
         outbox::Event::SeatAssigned {
             organization,
@@ -461,7 +499,7 @@ fn known_event(queued: &outbox::Queued) -> Option<EventKind> {
             name,
             product,
             tier,
-            reason: seat_reason(&reason)?,
+            reason: seat_reason(&reason),
         }),
         outbox::Event::SeatRemoved {
             organization,
@@ -474,30 +512,30 @@ fn known_event(queued: &outbox::Queued) -> Option<EventKind> {
             name,
             product,
             tier,
-            reason: seat_reason(&reason)?,
+            reason: seat_reason(&reason),
         }),
     })
 }
 
-/// The reason of a membership event as stored (`invited`, ...); `None` for one this server
+/// The reason of a membership event as stored (`invited`, ...); `other` for one this server
 /// does not know.
-fn member_reason(reason: &str) -> Option<events::MemberReason> {
+fn member_reason(reason: &str) -> events::MemberReason {
     use events::MemberReason;
-    Some(match reason {
+    match reason {
         "invited" => MemberReason::Invited,
         "payer" => MemberReason::Payer,
         "left" => MemberReason::Left,
         "removed" => MemberReason::Removed,
         "dissolved" => MemberReason::Dissolved,
-        _ => return None,
-    })
+        other => MemberReason::Other(Extension::named(other)),
+    }
 }
 
-/// The reason of a seat event as stored (`assigned`, `taken_back`, ...); `None` for one this
+/// The reason of a seat event as stored (`assigned`, `taken_back`, ...); `other` for one this
 /// server does not know.
-fn seat_reason(reason: &str) -> Option<events::SeatReason> {
+fn seat_reason(reason: &str) -> events::SeatReason {
     use events::SeatReason;
-    Some(match reason {
+    match reason {
         "assigned" => SeatReason::Assigned,
         "renewed" => SeatReason::Renewed,
         "taken_back" => SeatReason::TakenBack,
@@ -506,8 +544,8 @@ fn seat_reason(reason: &str) -> Option<events::SeatReason> {
         "reduced" => SeatReason::Reduced,
         "lapsed" => SeatReason::Lapsed,
         "dissolved" => SeatReason::Dissolved,
-        _ => return None,
-    })
+        other => SeatReason::Other(Extension::named(other)),
+    }
 }
 
 /// The `accounts` import: the account's public facts, never its email address or identities,
@@ -644,6 +682,7 @@ fn entitlement(entitlement: &entitlements::Entitlement) -> Entitlement {
         perpetual: entitlement.perpetual,
         updates_until: entitlement.updates_until,
         licence_tier: entitlement.licence_tier.clone(),
+        extra: String::new(),
     }
 }
 
@@ -745,7 +784,10 @@ impl Commerce for EngineCommerce {
             source_ref: reference,
             ..NewGrant::of(config, plan_config, Source::Plugin, Actor::Plugin)
         };
-        match entitlements::grant(&self.pool, &self.products, account, &new, db::unix_now()).await {
+        // Once per reference: a call repeated with the same one grants nothing again.
+        match entitlements::grant_once(&self.pool, &self.products, account, &new, db::unix_now())
+            .await
+        {
             Ok((granted, _)) => Ok(Ok(entitlement(&granted))),
             Err(gono_server_core::Error::InvalidEntitlement(message)) => {
                 Ok(Err(CommerceError::Invalid(message.to_owned())))
@@ -796,6 +838,7 @@ impl Commerce for EngineCommerce {
             effect: Effect::Full,
             reason: "revoked by the product's plugin",
             actor: Actor::Plugin,
+            origin: refunds::Origin::Plugin,
             admin: None,
             channel_ref: None,
             client_ip: None,

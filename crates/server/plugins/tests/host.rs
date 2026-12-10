@@ -14,12 +14,12 @@ use gono_server_core::plugin_config::PluginRef;
 use gono_server_plugins::events::{Event, EventKind, OrderPaid};
 use gono_server_plugins::fixture::{Exchange, Replay};
 use gono_server_plugins::payment_types::{
-    Action, Error as PaymentError, MethodKind, NotificationRequest, Order, Payer, ReceiptRequest,
-    RefundRequest, ReportKind,
+    Action, Error as PaymentError, Failure, MethodKind, MethodRequest, NotificationRequest, Order,
+    Payer, ReceiptRequest, RefundRequest, ReportKind,
 };
 use gono_server_plugins::product_types::{
-    Block, Bonus, CodeInfo, Device, DevicePrincipal, Grant, GrantSource, Licence, Principal,
-    Purchase, Request, Response, Surface, TopUp,
+    Block, Bonus, CodeInfo, Device, DevicePrincipal, ForeignCode, Grant, GrantSource, Licence,
+    Principal, Purchase, Request, Response, Surface, TopUp,
 };
 use gono_server_plugins::services::{
     Account, Accounts, Commerce, CommerceError, Entitlement, FixedClock, MemoryStore, NoNetwork,
@@ -42,7 +42,7 @@ fn keys() -> BTreeMap<String, PathBuf> {
         .into_iter()
         .map(|name| (name.to_owned(), keys_dir().join(format!("{name}.pem"))))
         .chain(
-            ["aes", "notify", "partner"]
+            ["aes", "notify", "partner", "token"]
                 .into_iter()
                 .map(|name| (name.to_owned(), keys_dir().join(format!("{name}.key")))),
         )
@@ -92,6 +92,20 @@ fn order(number: &str) -> Order {
         expires: NOW + 7200,
         channel_ref: None,
         mandate: None,
+        kind: OrderKind::Plan,
+        quantity: 1,
+        organization: None,
+        extra: String::new(),
+    }
+}
+
+/// A foreign code `text` that `account` redeems.
+fn foreign(text: &str, account: i64) -> ForeignCode {
+    ForeignCode {
+        text: text.to_owned(),
+        account,
+        language: "en".into(),
+        extra: String::new(),
     }
 }
 
@@ -101,6 +115,7 @@ fn payer() -> Payer {
         ip: "203.0.113.7".into(),
         platform_id: None,
         language: "en".into(),
+        extra: String::new(),
     }
 }
 
@@ -145,7 +160,10 @@ async fn the_builtin_test_plugin_loads_as_a_payment_plugin() {
     assert_eq!(plugin.id(), "test-pay");
     let support = plugin.supports().await.unwrap();
     assert!(support.receipts && !support.mandates);
-    let methods = plugin.methods(&Client::MiniProgram, "zh").await.unwrap();
+    let methods = plugin
+        .methods(&MethodRequest::new(Client::WechatMiniProgram, "zh"))
+        .await
+        .unwrap();
     assert_eq!(methods[0].kind, MethodKind::ClientCall);
     assert_eq!(methods[0].label, "测试");
 
@@ -237,7 +255,10 @@ async fn a_trap_fails_one_call_only() {
         .create(&order("A1"), "nope", "", &payer())
         .await
         .unwrap();
-    assert_eq!(answer, Err(PaymentError::Failed("no method nope".into())));
+    assert_eq!(
+        answer,
+        Err(PaymentError::Failed(Failure::permanent("no method nope")))
+    );
 }
 
 #[tokio::test]
@@ -314,6 +335,42 @@ async fn http_goes_to_allowed_hosts_only() {
     }
     // The refused requests never reached the transport.
     assert_eq!(replay.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn named_secrets_go_into_headers_the_plugin_never_reads() {
+    let replay = Arc::new(Replay::new(exchanges(json!([
+        {"request": {"method": "get", "url": "https://api.example.com/me"},
+         "response": {"status": 200, "headers": [], "body": "me"}}
+    ]))));
+    let plugin = payment(replay.clone()).await;
+    let answer = create(&*plugin, "http-secret", "https://api.example.com/me")
+        .await
+        .unwrap();
+    assert_eq!(answer["status"], 200, "{answer}");
+    let sent = replay.sent.lock().unwrap().clone();
+    assert_eq!(
+        sent[0].headers,
+        [("authorization".to_owned(), "Bearer secret-token".to_owned())]
+    );
+
+    // A key the plugin does not have: refused, nothing sent.
+    let replay = Arc::new(Replay::new(Vec::new()));
+    let plugin = payment_with(services(replay.clone()), |spec| {
+        spec.keys.remove("token");
+    })
+    .await;
+    let answer = create(&*plugin, "http-secret", "https://api.example.com/me")
+        .await
+        .unwrap();
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Error::Forbidden("),
+        "{answer}"
+    );
+    assert!(replay.sent.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -429,14 +486,15 @@ async fn notifications_are_verified_with_a_named_key() {
             headers: vec![("X-Signature".into(), signature)],
             query: String::new(),
             body: body.to_vec(),
+            extra: String::new(),
         })
         .await
         .unwrap();
     assert_eq!(notified.answer.status, 200);
     let report = &notified.reports[0];
     assert_eq!(
-        (report.order.as_str(), report.kind),
-        ("A1", ReportKind::Paid)
+        (report.order.as_str(), &report.kind),
+        ("A1", &ReportKind::Paid)
     );
     assert_eq!(report.channel_ref.as_deref(), Some("T9"));
     assert_eq!(report.at, Some(1_800_000_100));
@@ -446,6 +504,7 @@ async fn notifications_are_verified_with_a_named_key() {
             headers: vec![("x-signature".into(), "AAAA".into())],
             query: String::new(),
             body: body.to_vec(),
+            extra: String::new(),
         })
         .await
         .unwrap();
@@ -474,6 +533,7 @@ async fn query_refund_close_receipt_and_mandates() {
             currency: "CNY".into(),
         },
         reason: "asked".into(),
+        extra: String::new(),
     };
     let report = plugin.refund(&order("A1"), &refund).await.unwrap().unwrap();
     assert_eq!(
@@ -495,6 +555,8 @@ async fn query_refund_close_receipt_and_mandates() {
                 content_type: "application/json".into(),
                 body: br#"{"sku":"pro.month","id":"G1","amount":600}"#.to_vec(),
                 client: Client::App,
+                language: "en".into(),
+                extra: String::new(),
             },
             42,
         )
@@ -520,6 +582,8 @@ async fn query_refund_close_receipt_and_mandates() {
         channel_ref: None,
         kind: gono_server_plugins::payment_types::MandateKind::Renewal,
         period: gono_server_plugins::payment_types::Period::Months(1),
+        anchor: 0,
+        extra: String::new(),
     };
     assert_eq!(
         plugin.mandate_cancel(&mandate).await.unwrap(),
@@ -633,6 +697,7 @@ impl Commerce for FakeCommerce {
             perpetual: false,
             updates_until: None,
             licence_tier: None,
+            extra: String::new(),
         }))
     }
 
@@ -739,6 +804,7 @@ fn grant(source: GrantSource) -> Grant {
         note: None,
         kind: Some(OrderKind::Plan),
         quantity: 1,
+        extra: String::new(),
     }
 }
 
@@ -774,6 +840,11 @@ async fn the_example_product_answers_every_hook() {
         },
         client: Client::Browser,
         organization: None,
+        acting: None,
+        auto_renew: false,
+        coupon: None,
+        language: "en".into(),
+        extra: String::new(),
     };
     assert!(plugin.may_buy(&purchase(7)).await.unwrap().is_err());
     assert_eq!(plugin.may_buy(&purchase(8)).await.unwrap(), Ok(()));
@@ -811,8 +882,10 @@ async fn the_example_product_answers_every_hook() {
             perpetual: false,
             updates_until: None,
             licence_tier: None,
+            extra: String::new(),
         },
         organization: None,
+        extra: String::new(),
     };
     let claims = plugin.licence_claims(&licence(7, "pro")).await.unwrap();
     assert_eq!(
@@ -831,6 +904,8 @@ async fn the_example_product_answers_every_hook() {
         batch: 1,
         plan: "pro-month".into(),
         note: "double".into(),
+        language: "en".into(),
+        extra: String::new(),
     };
     assert_eq!(
         plugin
@@ -850,7 +925,7 @@ async fn the_example_product_answers_every_hook() {
         .collect();
     let text = format!("P-pro-month-0001-{mac}");
     let granted = plugin
-        .redeem_foreign(&text, 9)
+        .redeem_foreign(&foreign(&text, 9))
         .await
         .unwrap()
         .unwrap()
@@ -859,15 +934,22 @@ async fn the_example_product_answers_every_hook() {
         (granted.plan.as_str(), granted.source),
         ("pro-month", GrantSource::Plugin)
     );
-    let again = plugin.redeem_foreign(&text, 10).await.unwrap().unwrap_err();
+    let again = plugin
+        .redeem_foreign(&foreign(&text, 10))
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(again.code, "used-code");
     let forged = plugin
-        .redeem_foreign("P-pro-month-0002-0000000000000000", 9)
+        .redeem_foreign(&foreign("P-pro-month-0002-0000000000000000", 9))
         .await
         .unwrap();
     assert_eq!(forged.unwrap_err().code, "invalid-code");
     assert_eq!(
-        plugin.redeem_foreign("ABCD-EFGH", 9).await.unwrap(),
+        plugin
+            .redeem_foreign(&foreign("ABCD-EFGH", 9))
+            .await
+            .unwrap(),
         Ok(None)
     );
 
@@ -887,6 +969,7 @@ async fn the_example_product_answers_every_hook() {
             },
             channel: "wechat-pay".into(),
         }),
+        extra: String::new(),
     };
     assert_eq!(plugin.on_event(&event).await.unwrap(), Ok(()));
     assert_eq!(plugin.on_event(&event).await.unwrap(), Ok(()));
@@ -909,6 +992,7 @@ async fn the_example_product_answers_every_hook() {
         principal,
         language: "en".into(),
         client: Client::Browser,
+        extra: String::new(),
     };
     let Response::Page(page) = plugin
         .handle(&request(
@@ -983,12 +1067,14 @@ async fn the_example_product_answers_every_hook() {
             amount: 4500,
             currency: "CNY".into(),
         },
+        extra: String::new(),
     };
     assert_eq!(
         plugin.top_up_bonus(&top_up).await.unwrap(),
         Bonus {
             amount: 500,
             note: Some("10% bonus".into()),
+            extra: String::new(),
         }
     );
     assert_eq!(
@@ -1046,6 +1132,11 @@ async fn a_plugin_that_lists_its_hooks_is_called_for_those_only() {
         },
         client: Client::App,
         organization: None,
+        acting: None,
+        auto_renew: false,
+        coupon: None,
+        language: "en".into(),
+        extra: String::new(),
     };
     assert_eq!(
         plugin.may_buy(&purchase).await.unwrap().unwrap_err().code,
@@ -1061,6 +1152,7 @@ async fn a_plugin_that_lists_its_hooks_is_called_for_those_only() {
         principal: Principal::Nobody,
         language: "en".into(),
         client: Client::App,
+        extra: String::new(),
     };
     let Response::Json(answer) = plugin.handle(&request).await.unwrap() else {
         panic!("not JSON");
@@ -1073,9 +1165,13 @@ async fn a_plugin_that_lists_its_hooks_is_called_for_those_only() {
         account: 7,
         at: NOW,
         kind: EventKind::AccountDeleting,
+        extra: String::new(),
     };
     assert_eq!(plugin.on_event(&event).await.unwrap(), Ok(()));
-    assert_eq!(plugin.redeem_foreign("P-1", 7).await.unwrap(), Ok(None));
+    assert_eq!(
+        plugin.redeem_foreign(&foreign("P-1", 7)).await.unwrap(),
+        Ok(None)
+    );
 }
 
 #[tokio::test]
@@ -1107,6 +1203,11 @@ async fn stubs_answer_until_the_engine_serves_its_imports() {
         },
         client: Client::App,
         organization: None,
+        acting: None,
+        auto_renew: false,
+        coupon: None,
+        language: "en".into(),
+        extra: String::new(),
     };
     assert_eq!(plugin.may_buy(&purchase).await.unwrap(), Ok(()));
 }
@@ -1166,6 +1267,83 @@ async fn the_example_stores_fixture_passes() {
             "{}: {}",
             outcome.call,
             outcome.output
+        );
+    }
+}
+
+/// Components built for `gono:commerce@1.0.0` when 4.0.0 froze it
+/// (`tests/fixtures/wit-1.0/README`): every later server loads and calls them.
+#[tokio::test]
+async fn components_built_for_wit_1_0_load() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wit-1.0");
+    let host = Host::new(services(Arc::new(NoNetwork))).unwrap();
+
+    let pinned = |name: &str, spec: &mut Spec| {
+        let path = dir.join(name);
+        spec.sha256 = Some(sha256_hex(&std::fs::read(&path).unwrap()));
+        spec.source = PluginRef::File(path);
+    };
+    let mut payment = spec(World::Payment, PluginRef::Builtin("test".into()));
+    pinned("gono_plugin_test_plugin.wasm", &mut payment);
+    let loaded = host.load(&payment).await.unwrap();
+    assert_eq!(loaded.inspection.version, "1.0.0");
+    let Plugin::Payment(plugin) = loaded.plugin else {
+        panic!("not a payment plugin");
+    };
+    assert!(plugin.supports().await.unwrap().receipts);
+    let methods = plugin
+        .methods(&MethodRequest::new(Client::Browser, "en"))
+        .await
+        .unwrap();
+    assert!(!methods.is_empty());
+    assert_eq!(create(&*plugin, "echo", "").await.unwrap()["order"], "A1");
+
+    let mut product = Spec::bare("partial", World::Product, PluginRef::Builtin("test".into()));
+    pinned("gono_plugin_test_product.wasm", &mut product);
+    let loaded = host.load(&product).await.unwrap();
+    assert_eq!(loaded.inspection.version, "1.0.0");
+    let Plugin::Product(plugin) = loaded.plugin else {
+        panic!("not a product plugin");
+    };
+    assert!(plugin.hooks().may_buy);
+}
+
+/// `bytes` with every `from` replaced by `to`, of the same length.
+fn replace_all(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let mut out = bytes.to_vec();
+    let mut at = 0;
+    while let Some(found) = out[at..]
+        .windows(from.len())
+        .position(|window| window == from)
+    {
+        out[at + found..at + found + to.len()].copy_from_slice(to);
+        at += found + to.len();
+    }
+    out
+}
+
+/// A component of a later minor version is refused for its version, even when it exports an
+/// interface this server does not know.
+#[tokio::test]
+async fn a_component_of_a_later_version_is_refused() {
+    let built = std::fs::read(env!("GONO_PLUGIN_WASM_GONO_PLUGIN_TEST_PRODUCT")).unwrap();
+    let later = replace_all(&built, b"@1.0.0", b"@1.1.0");
+    let unknown = replace_all(&later, b"/may-buy@", b"/may-bux@");
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(services(Arc::new(NoNetwork))).unwrap();
+    for (name, bytes) in [("later", &later), ("unknown", &unknown)] {
+        let path = dir.path().join(format!("{name}.wasm"));
+        std::fs::write(&path, bytes).unwrap();
+        let mut spec = Spec::bare(name, World::Product, PluginRef::File(path));
+        spec.sha256 = Some(sha256_hex(bytes));
+        let error = match host.load(&spec).await {
+            Ok(_) => panic!("{name}: loaded"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(&error, LoadError::Version { found } if found == "1.1.0"),
+            "{name}: {error:?}"
         );
     }
 }

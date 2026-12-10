@@ -2,26 +2,68 @@ package gono:commerce@1.0.0;
 
 /// The types of the `payment` world's exports.
 interface payment-types {
-    use types.{account-id, client, header, money, refusal, timestamp};
+    use types.{account-id, client, extension, header, money, order-kind, organization, refusal, timestamp};
 
     /// How a buyer pays with a method.
-    enum method-kind {
+    variant method-kind {
         /// Scan a QR code (WeChat Pay Native).
         qr,
-        /// Go to the channel's page and come back (WeChat Pay H5, Alipay page and wap pay).
+        /// Go to the channel's page and come back, by a link or a form the browser posts
+        /// (WeChat Pay H5, Alipay page and wap pay).
         redirect,
-        /// Parameters for a call of the client itself: WeChat's JSAPI in its browser, the mini
-        /// program's `requestPayment` or `requestVirtualPayment`, an app's SDK.
+        /// Parameters for a call of the client itself. The server offers these only in the
+        /// WeChat mini program (its `requestPayment` or `requestVirtualPayment`); on its web
+        /// pages it hides them.
         client-call,
+        /// Instructions to follow outside the server's pages, such as a bank transfer with a
+        /// reference; the channel reports the payment when it arrives.
+        instructions,
+        /// A kind of a later server. This one hides the method.
+        other(extension),
     }
 
     /// A way to pay that the channel offers.
     record method {
-        /// The channel's own id of it, such as `native`, `h5`, `jsapi`, `page`, `wap`.
+        /// The channel's own id of it, such as `native`, `h5`, `jsapi`, `page`, `wap`: 1 to 32
+        /// letters, digits, `-` and `_` (the server hides others).
         id: string,
         kind: method-kind,
         /// Shown on the purchase page, in the language of the request.
         label: string,
+        /// See `extra` in the package's documentation.
+        extra: string,
+    }
+
+    /// What the methods are for.
+    variant purpose {
+        /// Paying an order, once or with an auto-renewal signed by the same payment: this
+        /// server offers the same methods either way, and `mandate-create` answers
+        /// `unsupported` for a method that cannot sign.
+        purchase,
+        /// Signing an auto-renewal without an order to pay. This server does not ask for it
+        /// yet: it names the channel to sign with, not a method.
+        mandate,
+        /// A purpose of a later server. A plugin answers one it does not know with no method.
+        other(extension),
+    }
+
+    /// What `methods` is asked for.
+    record method-request {
+        client: client,
+        /// The language of the request: `en` or `zh`.
+        language: string,
+        /// The currency to pay in; empty when the server only names the channel (as in "paid
+        /// with ...").
+        currency: string,
+        /// What the buyer is about to pay, in minor units of `currency`, when the server knows
+        /// one amount: the checkout page of one plan does, a page of several plans does not.
+        amount: option<s64>,
+        /// This server lists methods for `purchase` only, and offers auto-renewal on the
+        /// channels whose `supports` says `mandates`: a channel that signs with some of its
+        /// methods only answers `unsupported` to `mandate-create` with another.
+        purpose: purpose,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// An order of the engine.
@@ -32,7 +74,15 @@ interface payment-types {
         number: string,
         account: account-id,
         product: string,
+        /// The plan bought; of add-on seats, the plan that runs; of a bill, the bill's number.
         plan: string,
+        /// What it buys.
+        kind: order-kind,
+        /// Add-on seats or codes: how many; 1 otherwise.
+        quantity: u32,
+        /// Set when `account` is an organization's holder (template T6): the organization buys,
+        /// through its payer.
+        organization: option<organization>,
         /// What the buyer sees on the channel's page, such as `Example App · Monthly`.
         description: string,
         price: money,
@@ -44,6 +94,8 @@ interface payment-types {
         /// The channel's id of the mandate that pays it: a period that `mandate-charge`
         /// charges.
         mandate: option<string>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// The buyer, as far as the channel needs to know.
@@ -57,21 +109,45 @@ interface payment-types {
         platform-id: option<string>,
         /// The language of the request: `en` or `zh`.
         language: string,
+        /// See `extra` in the package's documentation.
+        extra: string,
+    }
+
+    /// A page of the channel that the browser posts a form to.
+    record post-form {
+        /// An `https://` URL.
+        url: string,
+        /// The form's fields, posted as `application/x-www-form-urlencoded` in this order.
+        fields: list<tuple<string, string>>,
     }
 
     /// What the buyer does next.
     variant action {
-        /// Show a QR code of this payload.
+        /// Show a QR code of this payload: 1 to 1024 bytes.
         qr(string),
-        /// Send the browser to this URL.
+        /// Send the browser to this `https://` URL.
         redirect(string),
-        /// Hand these parameters (JSON text) to the client's own call.
+        /// Send the browser to the channel's page by posting a form, which the server's page
+        /// submits at once.
+        post-form(post-form),
+        /// Hand these parameters (JSON text) to the client's own call: the mini program's.
         client-call(string),
+        /// Show these instructions on the order's page (plain text, at most 4 KiB, in the
+        /// language of the request), such as where to transfer how much with which reference.
+        /// The order waits for the channel's report as for any method.
+        instructions(string),
+        /// An action of a later server. This one refuses it: the buyer is told the method is
+        /// not available, and the order is closed.
+        other(extension),
     }
 
-    enum report-kind {
+    variant report-kind {
         /// Not paid yet.
         pending,
+        /// Not paid yet: the buyer must act first, such as confirming a charge of a mandate
+        /// with their bank (3-D Secure, SCA). This server treats it as `pending` and logs it;
+        /// the channel asks the buyer (by its own mail, for one) and reports the result.
+        action-needed(action),
         /// Paid: `channel-ref`, `amount` and `at` are the payment's.
         paid,
         /// Closed or expired without a payment.
@@ -82,6 +158,20 @@ interface payment-types {
         refunded,
         /// A refund failed at the channel: `refund` names it.
         refund-failed,
+        /// The buyer disputes the payment with their bank (a chargeback): `channel-ref` is the
+        /// channel's id of the dispute, `amount` what it is about. The server notes it in the
+        /// account's audit log and its own log for the admin; nothing else changes.
+        dispute-opened,
+        /// The dispute is lost: the money is gone. The server records it as a refund of
+        /// `amount` (all the payment has left without one) that takes back everything the
+        /// order gave, once per `channel-ref`.
+        dispute-lost,
+        /// The dispute is won: the money stays. The server notes it as `dispute-opened`. A
+        /// dispute reported lost before stays recorded as a refund: the admin grants again by
+        /// hand.
+        dispute-won,
+        /// A kind of a later server. This one ignores the report and logs it.
+        other(extension),
     }
 
     /// What the channel says about an order, verified by the plugin. The engine checks it
@@ -90,12 +180,20 @@ interface payment-types {
         /// The order's `number`.
         order: string,
         kind: report-kind,
-        /// The channel's id of the payment, or of the refund.
+        /// The channel's id of the payment, of the refund or of the dispute.
         channel-ref: option<string>,
         amount: option<money>,
         at: option<timestamp>,
         /// The refund's `number` (`refund-request`), for the refund kinds.
         refund: option<string>,
+        /// Of a payment: what the channel kept as its fee, if it says. This server notes it in
+        /// the account's audit log.
+        fee: option<money>,
+        /// Of a payment: the tax the channel collected, if it does (a merchant of record). This
+        /// server notes it in the account's audit log.
+        tax: option<money>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// A refund the engine asks for.
@@ -104,6 +202,8 @@ interface payment-types {
         number: string,
         amount: money,
         reason: string,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// A request the channel sent to `/gono/v1/payments/<channel>/notify`.
@@ -113,6 +213,8 @@ interface payment-types {
         query: string,
         /// At most 64 KiB.
         body: list<u8>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// What the server answers the channel.
@@ -120,13 +222,81 @@ interface payment-types {
         status: u16,
         content-type: string,
         body: list<u8>,
+        /// See `extra` in the package's documentation.
+        extra: string,
+    }
+
+    /// Who owns a store purchase.
+    variant ownership {
+        /// The buyer paid for it.
+        purchased,
+        /// A member of the buyer's family shares it (Apple's Family Sharing): it brought no
+        /// money. The server grants it as any purchase and books its order at 0.
+        family-shared,
+        /// An ownership of a later server. This one does not take the purchase (the receipt's
+        /// outcome `unsupported`) and logs it.
+        other(extension),
+    }
+
+    /// Where a store purchase was made.
+    variant environment {
+        /// The store's real purchases.
+        production,
+        /// The store's test environment (Apple's Sandbox, Google Play's license testers),
+        /// where nothing is paid. The server does not take it (`unsupported`) unless the
+        /// channel has `sandbox = true` (a test server; or App Review, which buys in the
+        /// sandbox against the production server), and then takes it as any purchase.
+        sandbox,
+        /// An environment of a later server. This one does not take the purchase (the
+        /// receipt's outcome `unsupported`) and logs it.
+        other(extension),
+    }
+
+    /// Why a store took a purchase back.
+    variant revocation-reason {
+        /// The store refunded the buyer.
+        refunded,
+        /// The buyer's bank reversed the payment.
+        chargeback,
+        /// A family-shared purchase whose sharing ended.
+        sharing-ended,
+        /// A reason of a later server. A revocation is a revocation whatever its reason.
+        other(extension),
+    }
+
+    /// A store's revocation of a purchase.
+    record revocation {
+        /// When the store revoked it.
+        at: timestamp,
+        reason: revocation-reason,
+        /// What the store gave back, when it says: less than the purchase's amount for a
+        /// partial refund. None: all of it. The server takes back everything the purchase gave
+        /// for a revocation of all of it. A partial one it notes in the account's audit log
+        /// for the admin and leaves the purchase in force.
+        amount: option<money>,
+    }
+
+    /// Where a store purchase stands.
+    variant purchase-state {
+        /// Paid and in force.
+        active,
+        /// Refunded or revoked by the store.
+        revoked(revocation),
+        /// A revocation the store took back (Apple's REFUND_REVERSED): in force again. The
+        /// server books the purchase again, as a new order of the channel, when it took back
+        /// what the purchase gave; otherwise as `active`.
+        reinstated,
+        /// A state of a later server. This one does not take the purchase (the receipt's
+        /// outcome `unsupported`) and logs it.
+        other(extension),
     }
 
     /// A purchase in a store, verified by the plugin: what a receipt or a store's
     /// notification proves.
     ///
     /// The engine grants the plan that `[payments.<id>.skus]` maps `sku` to, for the plan's
-    /// length, as for any paid order: `expires` is kept for the books, not followed.
+    /// length times `quantity`, as for any paid order: `expires` is kept for the books, not
+    /// followed. A credits plan buys `amount` of credits, in the store's currency.
     record store-purchase {
         /// The store's product id, mapped to a product and plan by `[payments.<id>.skus]`.
         sku: string,
@@ -134,12 +304,27 @@ interface payment-types {
         channel-ref: string,
         /// The first transaction of a subscription, which its renewals share.
         original-ref: option<string>,
+        /// What the buyer paid in all (for all of `quantity`).
         amount: money,
         at: timestamp,
+        /// How many of `sku` were bought: 1 to 1000. The order is booked as that many.
+        quantity: u32,
         /// Subscriptions: the end of the period paid.
         expires: option<timestamp>,
-        /// The purchase was refunded or revoked by the store.
-        revoked: bool,
+        state: purchase-state,
+        ownership: ownership,
+        environment: environment,
+        /// Subscriptions in a billing grace period (the store retries a failed renewal while
+        /// the buyer keeps access): its end. This server does not use it.
+        grace-until: option<timestamp>,
+        /// Subscriptions: whether the store renews it at the end of the period, when it says.
+        /// This server does not use it.
+        auto-renew: option<bool>,
+        /// The store's id of the offer the purchase used (an introductory price, a promotional
+        /// offer, an offer code), if any. A free trial or an introductory price of another
+        /// length is a SKU of its own that `[payments.<id>.skus]` maps to a plan of that length.
+        /// This server does not use it.
+        offer: option<string>,
         /// The account the purchase names, where the store carries an id that the app set
         /// when the buyer paid and the plugin reads an account of this server from it (such as
         /// Apple's `appAccountToken` or Google Play's obfuscated account id). The engine
@@ -147,13 +332,21 @@ interface payment-types {
         /// an account for yet; a receipt's account and an account known for the subscription
         /// come first.
         account: option<account-id>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
-    enum mandate-report-kind {
+    variant mandate-report-kind {
         /// The buyer signed: the channel charges on the engine's request from now on.
         signed,
+        /// The channel paused the mandate (the buyer or the channel can resume it there): it
+        /// charges nothing meanwhile. This server logs it and keeps the mandate; its charges
+        /// fail until the channel reports it `signed` again or `cancelled`.
+        suspended,
         /// Cancelled, by the buyer at the channel or by the engine.
         cancelled,
+        /// A kind of a later server. This one ignores the report and logs it.
+        other(extension),
     }
 
     /// What the channel says about a mandate.
@@ -164,6 +357,8 @@ interface payment-types {
         /// The channel's id of the mandate (WeChat's contract id).
         channel-ref: option<string>,
         at: timestamp,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// What a notification says, and what to answer.
@@ -172,6 +367,8 @@ interface payment-types {
         purchases: list<store-purchase>,
         mandates: list<mandate-report>,
         answer: answer,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// A request that a device of the account or the mini program sent to
@@ -181,16 +378,23 @@ interface payment-types {
         /// At most 64 KiB.
         body: list<u8>,
         client: client,
+        /// The language of the request: `en` or `zh`, for a refusal's message.
+        language: string,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// What a mandate pays.
-    enum mandate-kind {
+    variant mandate-kind {
         /// Each period of `plan`, at `price`.
         renewal,
         /// The account's postpaid bills as they are issued: each charge is a bill's amount,
         /// which varies from one to the next and is never above `price`, the cap the buyer
         /// consented to. Its `plan` is `bills`.
         bills,
+        /// A kind of a later server. A plugin refuses (`unsupported`) to sign one it does not
+        /// know.
+        other(extension),
     }
 
     /// How often a mandate charges: the length of its plan's period. A mandate of bills
@@ -200,6 +404,9 @@ interface payment-types {
         months(u32),
         /// Days.
         days(u32),
+        /// A length of a later server. A plugin refuses (`unsupported`) to sign a schedule of
+        /// one it does not know.
+        other(extension),
     }
 
     /// An auto-renewal (委托代扣): the channel charges `price` each period on the engine's
@@ -223,6 +430,14 @@ interface payment-types {
         /// 周期扣款). The engine asks for each charge itself, a few days before the time paid
         /// ends.
         period: period,
+        /// Where the periods still to pay start, as of the call: the end of the time paid (of a
+        /// mandate signed with its first payment, the end of the period that payment pays); of
+        /// bills, the start of the next month at the sale's UTC offset. Later periods follow at
+        /// `period`, and the engine charges each a few days before it starts; a schedule a
+        /// channel signs starts there.
+        anchor: timestamp,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// What a channel does beyond one-time payments.
@@ -235,6 +450,20 @@ interface payment-types {
         /// signed without a first payment. Counts only with `mandates`; the engine offers no
         /// channel without it for postpaid bills.
         bills: bool,
+        /// See `extra` in the package's documentation.
+        extra: string,
+    }
+
+    /// Why a call to the channel failed.
+    record failure {
+        /// What failed, for the log.
+        message: string,
+        /// Trying again may succeed (a timeout, the channel busy or down). False: the same
+        /// request fails again until somebody changes something (a configuration the channel
+        /// refuses, a request it rejects).
+        transient: bool,
+        /// When the channel says to try again, in seconds from now.
+        retry-after: option<u32>,
     }
 
     variant error {
@@ -242,21 +471,26 @@ interface payment-types {
         unsupported,
         /// The channel refused: the buyer sees the message.
         refused(refusal),
-        /// The channel failed or answered nonsense: retried later where that makes sense.
-        failed(string),
+        /// The channel failed or answered nonsense. A renewal's notice or charge is asked again
+        /// after `retry-after` (at least 30 minutes, at most a day) when the failure is
+        /// `transient`, and fails when it is not; a refund is asked again on the watcher's next
+        /// pass either way; a buyer who was paying is told to try again later.
+        failed(failure),
+        /// An error of a later server. This one treats it as a `failed` that is transient.
+        other(extension),
     }
 }
 
 /// A payment channel: required.
 interface channel {
-    use types.{client};
-    use payment-types.{action, error, method, notification-request, notified, order, payer, refund-request, report, support};
+    use payment-types.{action, error, method, method-request, notification-request, notified, order, payer, refund-request, report, support};
 
     /// What the channel does beyond one-time payments.
     supports: func() -> support;
 
-    /// The methods that fit `client`, best first; none hides the channel.
-    methods: func(client: client, language: string) -> list<method>;
+    /// The methods that fit `request`, best first; none hides the channel. The server asks
+    /// again before it starts a payment, without an amount.
+    methods: func(request: method-request) -> list<method>;
 
     /// Starts paying `order` with `method`. `return-url` is where the buyer goes back to.
     create: func(order: order, method: string, return-url: string, payer: payer) -> result<action, error>;
@@ -292,8 +526,10 @@ interface mandates {
     use payment-types.{action, error, mandate, mandate-report, order, payer, report};
 
     /// Starts signing `mandate`; with `first`, its first period is paid at once (signing
-    /// while paying). The channel reports the signature by notification or `mandate-query`.
-    mandate-create: func(mandate: mandate, first: option<order>, return-url: string, payer: payer) -> result<action, error>;
+    /// while paying). `method` is the method the buyer chose (`methods`), if they chose one: a
+    /// mandate of bills, and one signed without a first payment, may have none. The channel
+    /// reports the signature by notification or `mandate-query`.
+    mandate-create: func(mandate: mandate, first: option<order>, method: option<string>, return-url: string, payer: payer) -> result<action, error>;
 
     /// Tells the buyer of the coming charge of `order`, where the channel needs a notice
     /// before each charge (WeChat Pay's 预扣费通知); the engine asks a few days before the
@@ -301,11 +537,12 @@ interface mandates {
     mandate-notice: func(mandate: mandate, order: order) -> result<option<timestamp>, error>;
 
     /// Charges a signed mandate for `order`, the next period. A channel that accepts the
-    /// charge and reports its result later answers `pending`.
+    /// charge and reports its result later answers `pending`; one that needs the buyer first
+    /// answers `action-needed`.
     mandate-charge: func(mandate: mandate, order: order) -> result<report, error>;
 
-    /// Asks the channel where `mandate` stands: signed, cancelled, or none while the buyer
-    /// has not signed yet.
+    /// Asks the channel where `mandate` stands: signed, suspended, cancelled, or none while
+    /// the buyer has not signed yet.
     mandate-query: func(mandate: mandate) -> result<option<mandate-report>, error>;
 
     /// Cancels a signed mandate at the channel.
@@ -314,6 +551,7 @@ interface mandates {
 
 /// A payment channel (`[payments.<id>] plugin`). `channel` is required; `receipts` and
 /// `mandates` count only if `channel.supports` says so (a component may also leave them out).
+/// `wechat` is imported only by the components that use it.
 world payment {
     include base;
     import wechat;

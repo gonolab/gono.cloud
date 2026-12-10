@@ -9,9 +9,10 @@ use gono_plugin_sdk::{
     encoding::{base64_decode, base64_encode, hex_encode},
     http,
     payment::{
-        Action, Channel, Error, Method, MethodKind, NotificationRequest, Notified, Order, Payer,
-        ReceiptRequest, RefundRequest, Report, ReportKind, StorePurchase, Support, header,
-        json_answer, notified, wechat,
+        Action, Channel, Environment, Error, Method, MethodKind, MethodRequest,
+        NotificationRequest, Notified, Order, Ownership, Payer, PurchaseState, ReceiptRequest,
+        RefundRequest, Report, ReportKind, StorePurchase, Support, header, json_answer, method,
+        notified, permanent, report, transient, wechat,
     },
     random, store,
     types::{AccountId, Client, Method as HttpMethod, Money, Refusal},
@@ -26,21 +27,22 @@ impl Channel for Test {
             receipts: true,
             mandates: false,
             bills: false,
+            extra: String::new(),
         }
     }
 
-    fn methods(client: Client, language: String) -> Vec<Method> {
-        let label = if language == "zh" { "测试" } else { "Test" };
-        let kind = match client {
+    fn methods(request: MethodRequest) -> Vec<Method> {
+        let label = if request.language == "zh" {
+            "测试"
+        } else {
+            "Test"
+        };
+        let kind = match request.client {
             Client::Browser => MethodKind::Qr,
-            Client::MiniProgram | Client::App => MethodKind::ClientCall,
+            Client::WechatMiniProgram | Client::App => MethodKind::ClientCall,
             _ => MethodKind::Redirect,
         };
-        vec![Method {
-            id: "test".to_owned(),
-            kind,
-            label: label.to_owned(),
-        }]
+        vec![method("test", kind, label)]
     }
 
     fn create(
@@ -81,11 +83,33 @@ impl Channel for Test {
                 url: return_url,
                 headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
                 body: b"ping".to_vec(),
+                extra: String::new(),
             }) {
                 Ok(response) => json!({
                     "status": response.status,
                     "body": String::from_utf8_lossy(&response.body),
                     "headers": response.headers,
+                }),
+                Err(err) => json!({"error": format!("{err:?}")}),
+            },
+            // A header with a named secret's text, which the plugin never sees.
+            "http-secret" => match http::send_with_secrets(
+                &http::Request {
+                    method: HttpMethod::Get,
+                    url: return_url,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    extra: String::new(),
+                },
+                &[http::SecretHeader {
+                    name: "authorization".to_owned(),
+                    prefix: "Bearer ".to_owned(),
+                    key: "token".to_owned(),
+                }],
+            ) {
+                Ok(response) => json!({
+                    "status": response.status,
+                    "body": String::from_utf8_lossy(&response.body),
                 }),
                 Err(err) => json!({"error": format!("{err:?}")}),
             },
@@ -96,6 +120,7 @@ impl Channel for Test {
                     url: return_url,
                     headers: Vec::new(),
                     body: Vec::new(),
+                    extra: String::new(),
                 });
                 let started = gono_plugin_sdk::clock::now();
                 while gono_plugin_sdk::clock::now().seconds < started.seconds + 6 {
@@ -109,7 +134,7 @@ impl Channel for Test {
                 "token": format!("{:?}", wechat::access_token()),
                 "signed": format!("{:?}", wechat::sign_with_session_key(order.account, b"data")),
             }),
-            other => return Err(Error::Failed(format!("no method {other}"))),
+            other => return Err(permanent(format!("no method {other}"))),
         };
         Ok(Action::ClientCall(out.to_string()))
     }
@@ -129,44 +154,42 @@ impl Channel for Test {
         };
         let mut out = notified(json_answer(200, &json!({"code": "SUCCESS"})));
         out.reports.push(Report {
-            order: body["order"].as_str().unwrap_or_default().to_owned(),
-            kind: ReportKind::Paid,
             channel_ref: body["transaction"].as_str().map(str::to_owned),
             amount: Some(Money {
                 amount: body["amount"].as_i64().unwrap_or_default(),
                 currency: body["currency"].as_str().unwrap_or("CNY").to_owned(),
             }),
             at: body["at"].as_i64(),
-            refund: None,
+            ..report(body["order"].as_str().unwrap_or_default(), ReportKind::Paid)
         });
         out
     }
 
     fn query(order: Order) -> Result<Report, Error> {
         let settings: Value =
-            gono_plugin_sdk::settings().map_err(|err| Error::Failed(err.to_string()))?;
+            gono_plugin_sdk::settings().map_err(|err| permanent(err.to_string()))?;
         let api = settings["api"].as_str().unwrap_or_default();
         let response = http::send(&http::Request {
             method: HttpMethod::Get,
             url: format!("{api}/orders/{}", order.number),
             headers: Vec::new(),
             body: Vec::new(),
+            extra: String::new(),
         })
-        .map_err(|err| Error::Failed(format!("{err:?}")))?;
+        .map_err(|err| transient(format!("{err:?}")))?;
         let body: Value =
-            serde_json::from_slice(&response.body).map_err(|err| Error::Failed(err.to_string()))?;
+            serde_json::from_slice(&response.body).map_err(|err| permanent(err.to_string()))?;
         let paid = body["state"] == "paid";
+        let kind = if paid {
+            ReportKind::Paid
+        } else {
+            ReportKind::Pending
+        };
         Ok(Report {
-            order: order.number,
-            kind: if paid {
-                ReportKind::Paid
-            } else {
-                ReportKind::Pending
-            },
             channel_ref: body["transaction"].as_str().map(str::to_owned),
             amount: paid.then(|| order.price.clone()),
             at: body["at"].as_i64(),
-            refund: None,
+            ..report(order.number, kind)
         })
     }
 
@@ -182,12 +205,9 @@ impl Channel for Test {
 
     fn refund(order: Order, refund: RefundRequest) -> Result<Report, Error> {
         Ok(Report {
-            order: order.number,
-            kind: ReportKind::RefundPending,
-            channel_ref: None,
             amount: Some(refund.amount),
-            at: None,
             refund: Some(refund.number),
+            ..report(order.number, ReportKind::RefundPending)
         })
     }
 
@@ -205,9 +225,20 @@ impl Channel for Test {
                 currency: "CNY".to_owned(),
             },
             at: gono_plugin_sdk::now(),
+            quantity: body["quantity"].as_u64().map_or(1, |n| n as u32),
             expires: None,
-            revoked: false,
+            state: PurchaseState::Active,
+            ownership: Ownership::Purchased,
+            environment: if body["sandbox"] == true {
+                Environment::Sandbox
+            } else {
+                Environment::Production
+            },
+            grace_until: None,
+            auto_renew: None,
+            offer: None,
             account: Some(account),
+            extra: String::new(),
         }])
     }
 }
@@ -268,7 +299,7 @@ fn crypto_round(input: &str) -> Value {
             format!("keyed-{name}"),
             json!(format!(
                 "{:?}",
-                crypto::keyed_digest(&key, algorithm, signed).map(|m| hex_encode(&m))
+                crypto::keyed_digest(&key, &algorithm, signed).map(|m| hex_encode(&m))
             )),
         );
     }
@@ -279,16 +310,16 @@ fn crypto_round(input: &str) -> Value {
         ("ec", "ec-public", SignatureAlgorithm::EcdsaP256Sha256Fixed),
         ("ed", "ed-public", SignatureAlgorithm::Ed25519),
     ] {
-        let verdict = crypto::sign(key, algorithm, data).and_then(|signature| {
+        let verdict = crypto::sign(key, &algorithm, data).and_then(|signature| {
             let good = crypto::verify(
                 &PublicKey::Named(public.to_owned()),
-                algorithm,
+                &algorithm,
                 data,
                 &signature,
             )?;
             let bad = crypto::verify(
                 &PublicKey::Named(public.to_owned()),
-                algorithm,
+                &algorithm,
                 b"other",
                 &signature,
             )?;
@@ -303,17 +334,17 @@ fn crypto_round(input: &str) -> Value {
         "unknown".to_owned(),
         json!(format!(
             "{:?}",
-            crypto::sign("nope", SignatureAlgorithm::Ed25519, data)
+            crypto::sign("nope", &SignatureAlgorithm::Ed25519, data)
         )),
     );
     let key = Secret::Named("aes".to_owned());
     let nonce = [7_u8; 12];
-    let sealed = crypto::aead_encrypt(&key, AeadAlgorithm::Aes256Gcm, &nonce, b"aad", b"secret");
+    let sealed = crypto::aead_encrypt(&key, &AeadAlgorithm::Aes256Gcm, &nonce, b"aad", b"secret");
     let opened = sealed.as_ref().map_err(Clone::clone).and_then(|sealed| {
-        crypto::aead_decrypt(&key, AeadAlgorithm::Aes256Gcm, &nonce, b"aad", sealed)
+        crypto::aead_decrypt(&key, &AeadAlgorithm::Aes256Gcm, &nonce, b"aad", sealed)
     });
     let tampered = sealed.as_ref().map_err(Clone::clone).and_then(|sealed| {
-        crypto::aead_decrypt(&key, AeadAlgorithm::Aes256Gcm, &nonce, b"other", sealed)
+        crypto::aead_decrypt(&key, &AeadAlgorithm::Aes256Gcm, &nonce, b"other", sealed)
     });
     out.insert(
         "aead".to_owned(),

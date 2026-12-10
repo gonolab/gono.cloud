@@ -324,6 +324,7 @@ impl Paying {
             .offers(
                 on_sale.sale,
                 on_sale.currency,
+                None,
                 payments::client_of(headers),
                 lang,
             )

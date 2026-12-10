@@ -90,6 +90,32 @@ pub struct Refusal {
     pub message: String,
 }
 
+/// A case of a variant that this version of the package has no name for (`other`): its name
+/// and its facts, a JSON object as text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct Extension {
+    /// Lower-case letters, digits and `-`, such as `alipay-mini-program`.
+    pub name: String,
+    /// A JSON object as text; empty means `{}`.
+    #[serde(default)]
+    pub data: String,
+}
+
+impl Extension {
+    /// The case `name` without facts.
+    pub fn named(name: impl Into<String>) -> Extension {
+        Extension {
+            name: name.into(),
+            data: String::new(),
+        }
+    }
+}
+
 /// Where a buyer or visitor is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -105,13 +131,13 @@ pub enum Client {
     MobileBrowser,
     #[cfg_attr(feature = "runtime", component(name = "wechat-browser"))]
     WechatBrowser,
-    #[cfg_attr(feature = "runtime", component(name = "mini-program"))]
-    MiniProgram,
+    #[cfg_attr(feature = "runtime", component(name = "wechat-mini-program"))]
+    WechatMiniProgram,
     #[cfg_attr(feature = "runtime", component(name = "app"))]
     App,
-    /// A client of a later server, by name.
+    /// A client of a later server.
     #[cfg_attr(feature = "runtime", component(name = "other"))]
-    Other(String),
+    Other(Extension),
 }
 
 /// What an order buys.
@@ -135,9 +161,9 @@ pub enum OrderKind {
     Credits,
     #[cfg_attr(feature = "runtime", component(name = "bill"))]
     Bill,
-    /// A kind of a later server, by name.
+    /// A kind of a later server.
     #[cfg_attr(feature = "runtime", component(name = "other"))]
-    Other(String),
+    Other(Extension),
 }
 
 impl OrderKind {
@@ -151,7 +177,7 @@ impl OrderKind {
             "codes" => OrderKind::Codes,
             "credits" => OrderKind::Credits,
             "bill" => OrderKind::Bill,
-            other => OrderKind::Other(other.to_owned()),
+            other => OrderKind::Other(Extension::named(other)),
         }
     }
 }
@@ -189,17 +215,19 @@ pub struct Entitlement {
     #[cfg_attr(feature = "runtime", component(name = "licence-tier"))]
     #[serde(default)]
     pub licence_tier: Option<String>,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// An HTTP method.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum Method {
     #[cfg_attr(feature = "runtime", component(name = "get"))]
     Get,
@@ -213,18 +241,22 @@ pub enum Method {
     Patch,
     #[cfg_attr(feature = "runtime", component(name = "delete"))]
     Delete,
+    /// A method of a later server, which this server neither sends nor routes.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 impl Method {
-    /// The method's name: `GET`.
-    pub fn as_str(self) -> &'static str {
+    /// The method's name, `GET`; `None` for [`Method::Other`].
+    pub fn as_str(&self) -> Option<&'static str> {
         match self {
-            Method::Get => "GET",
-            Method::Head => "HEAD",
-            Method::Post => "POST",
-            Method::Put => "PUT",
-            Method::Patch => "PATCH",
-            Method::Delete => "DELETE",
+            Method::Get => Some("GET"),
+            Method::Head => Some("HEAD"),
+            Method::Post => Some("POST"),
+            Method::Put => Some("PUT"),
+            Method::Patch => Some("PATCH"),
+            Method::Delete => Some("DELETE"),
+            Method::Other(_) => None,
         }
     }
 }

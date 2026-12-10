@@ -55,6 +55,7 @@ fn seat(id: i64, account: i64, assigned: bool, reason: SeatReason) -> Event {
         } else {
             EventKind::SeatRemoved(seat)
         },
+        extra: String::new(),
     }
 }
 
@@ -73,6 +74,7 @@ fn member(id: i64, account: i64, joined: bool, reason: MemberReason) -> Event {
         } else {
             EventKind::MemberLeft(member)
         },
+        extra: String::new(),
     }
 }
 
@@ -97,11 +99,13 @@ async fn claims(plugin: &Arc<dyn Product>, account: i64, seat: bool) -> Vec<(Str
             perpetual: false,
             updates_until: None,
             licence_tier: None,
+            extra: String::new(),
         },
         organization: seat.then(|| Organization {
             id: 7,
             name: "Acme".into(),
         }),
+        extra: String::new(),
     };
     plugin
         .licence_claims(&licence)
@@ -214,6 +218,7 @@ async fn the_directory_hears_members_and_seats_signed() {
         account: 3,
         at: NOW,
         kind: EventKind::AccountDeleting,
+        extra: String::new(),
     };
     assert_eq!(plugin.on_event(&deleted).await.unwrap(), Ok(()));
 

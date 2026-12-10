@@ -4088,7 +4088,7 @@ async fn the_mini_program_signs_checks_and_cancels_auto_renewal() {
         "amount": { "amount": 600, "currency": "CNY" },
         "at": db::unix_now(),
         "expires": null,
-        "revoked": false,
+        "state": "active",
     }]);
     let taken = mini.act("POST", receipts_path, &session, &purchase).await;
     assert_eq!(taken.status, StatusCode::OK, "{}", taken.json());

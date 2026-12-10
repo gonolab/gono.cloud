@@ -27,8 +27,9 @@ use std::collections::BTreeMap;
 use gono_plugin_sdk::encoding::hex_encode;
 use gono_plugin_sdk::product::{
     Block, Bonus, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Event, EventKind, Field,
-    FieldKind, Form, Grant, GrantSource, Licence, NoticeKind, Principal, Product, Purchase,
-    Request, Response, Surface, Table, TopUp, accounts, commerce, json, markdown, notice, page,
+    FieldKind, ForeignCode, Form, Grant, GrantSource, Licence, NoticeKind, Principal, Product,
+    Purchase, Request, Response, Surface, Table, TopUp, accounts, commerce, json, markdown, notice,
+    page,
 };
 use gono_plugin_sdk::types::{AccountId, Method, Refusal};
 use gono_plugin_sdk::{crypto, form, money, settings, store};
@@ -93,9 +94,10 @@ impl Product for Example {
         Ok(grant)
     }
 
-    fn redeem_foreign(text: String, account: AccountId) -> Result<Option<Grant>, Refusal> {
+    fn redeem_foreign(code: ForeignCode) -> Result<Option<Grant>, Refusal> {
+        let account = code.account;
         // P-<plan>-<serial>-<first 16 hex digits of HMAC-SHA256("<plan>-<serial>")>
-        let Some(rest) = text.trim().strip_prefix("P-") else {
+        let Some(rest) = code.text.trim().strip_prefix("P-") else {
             return Ok(None);
         };
         let Some((signed, mac)) = rest.rsplit_once('-') else {
@@ -137,6 +139,7 @@ impl Product for Example {
             note: Some("partner code".into()),
             kind: None,
             quantity: 1,
+            extra: String::new(),
         }))
     }
 
@@ -170,11 +173,13 @@ impl Product for Example {
             return Bonus {
                 amount: 0,
                 note: None,
+                extra: String::new(),
             };
         }
         Bonus {
             amount: top_up.credits.amount * i64::from(percent) / 100,
             note: Some(format!("{percent}% bonus")),
+            extra: String::new(),
         }
     }
 

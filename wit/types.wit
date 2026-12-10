@@ -4,9 +4,26 @@ package gono:commerce@1.0.0;
 ///
 /// The package is frozen as it is: wasmtime matches each type of a component with the host's
 /// exactly, so no record gains a field and no enum, variant or flags a case without breaking
-/// every plugin built before. Later servers add interfaces and functions (new hooks, new
-/// imports) or a new major version; what they add to the cases of a variant reaches plugins
-/// through its `other` case.
+/// every plugin built before. Later servers grow it in three ways that change no type:
+///
+/// - **Interfaces and functions.** New hooks are new exports, new services new imports or new
+///   functions of an import. A plugin that uses one needs a server that has it.
+/// - **`other` cases.** Every variant a later server may grow ends in `other(extension)`: a
+///   case this version of the package has no name for. Each type says what the receiving side
+///   does with an `other` it does not know: a plugin treats it as the type says (as the nearest
+///   case, or by ignoring it), and the server either refuses it clearly or ignores it and logs
+///   it. A plugin built for this version sends `other` only for a case a server's documentation
+///   names.
+/// - **`extra` fields.** Records that are likely to grow end in `extra: string`: a JSON object
+///   as text (empty means `{}`) with the facts this version has no field for, under names in
+///   lower case with `-`. Both sides read the keys they know and ignore the others; whoever has
+///   nothing to add sends an empty string. This server reads no key of a plugin's `extra` yet,
+///   and sends none.
+///
+/// Types left closed, each for its reason: `log.level` (the server log has these four levels;
+/// a finer one would be written as one of them), `random`'s and `clock`'s records (complete as
+/// they are), and records without `extra` that are complete as they are (`money`,
+/// `organization`, `refusal`, `header`).
 interface types {
     /// An account: the server's id of it. Ids are never reused.
     type account-id = s64;
@@ -16,6 +33,14 @@ interface types {
 
     /// An HTTP header: its name (lower case on the way in) and its value.
     type header = tuple<string, string>;
+
+    /// A case of a variant that this version of the package has no name for (`other`).
+    record extension {
+        /// Its name: lower-case letters, digits and `-`, such as `alipay-mini-program`.
+        name: string,
+        /// Its facts: a JSON object as text, `{}` (or empty) when it has none.
+        data: string,
+    }
 
     /// An amount of money.
     record money {
@@ -51,13 +76,12 @@ interface types {
         /// WeChat's built-in browser.
         wechat-browser,
         /// The WeChat mini program.
-        mini-program,
+        wechat-mini-program,
         /// An app of the product (a device signed in to the account API).
         app,
-        /// A client of a later server that this version of the package has no case for, by
-        /// its name in lower case, such as `alipay-mini-program`. A plugin treats one it does
-        /// not know as it would an unknown browser.
-        other(string),
+        /// A client of a later server, such as `alipay-mini-program`. A plugin treats one it
+        /// does not know as it would an unknown browser.
+        other(extension),
     }
 
     /// What an order buys.
@@ -76,9 +100,9 @@ interface types {
         credits,
         /// A bill of postpaid usage (template T5): the order's plan is the bill's number.
         bill,
-        /// A kind of a later server that this version of the package has no case for, by its
-        /// name in lower case.
-        other(string),
+        /// A kind of a later server. A plugin treats one it does not know as a purchase it
+        /// has nothing to say about.
+        other(extension),
     }
 
     /// An account's entitlement to the plugin's product: what `commerce.get-entitlement`
@@ -111,15 +135,20 @@ interface types {
         /// Of a perpetual licence: its own tier, which `tier` names only while no time of that
         /// tier or a higher one runs (such as a higher tier's trial). None without a licence.
         licence-tier: option<string>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// An HTTP method.
-    enum method {
+    variant method {
         get,
         head,
         post,
         put,
         patch,
         delete,
+        /// Another method, by its name in lower case (`options`). The server sends none of
+        /// them (`http.error.forbidden`) and routes none to `handle`.
+        other(extension),
     }
 }

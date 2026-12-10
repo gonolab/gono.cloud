@@ -65,6 +65,10 @@ pub struct PaymentConfig {
     /// needs `[wechat]`.
     #[serde(default)]
     pub wechat: bool,
+    /// Whether store purchases of the store's sandbox (test purchases) are taken as any other;
+    /// without it they are refused. For a test server only.
+    #[serde(default)]
+    pub sandbox: bool,
 }
 
 /// What a store's product id buys.

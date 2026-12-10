@@ -32,7 +32,7 @@
     },
     {
       "call": "methods",
-      "client": "mini-program",
+      "client": "wechat-mini-program",
       "expect": [],
       "language": "zh"
     },
@@ -223,7 +223,9 @@
       "call": "query",
       "expect": {
         "err": {
-          "failed": "the signature does not verify"
+          "failed": {
+            "message": "the signature does not verify"
+          }
         }
       },
       "order": {

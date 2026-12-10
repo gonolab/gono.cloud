@@ -276,17 +276,72 @@ impl random::Host for State {
     }
 }
 
+/// The most headers with named secrets one request may carry.
+const MAX_SECRET_HEADERS: usize = 8;
+
 impl http::Host for State {
     async fn send(
         &mut self,
         request: http::Request,
     ) -> wasmtime::Result<Result<http::Response, http::Error>> {
-        let request = HttpRequest {
+        self.send_http(request, Vec::new()).await
+    }
+
+    async fn send_with_secrets(
+        &mut self,
+        request: http::Request,
+        secrets: Vec<http::SecretHeader>,
+    ) -> wasmtime::Result<Result<http::Response, http::Error>> {
+        if secrets.len() > MAX_SECRET_HEADERS {
+            return Ok(Err(http::Error::Forbidden(format!(
+                "a request takes at most {MAX_SECRET_HEADERS} headers with secrets"
+            ))));
+        }
+        let mut headers = Vec::with_capacity(secrets.len());
+        for secret in secrets {
+            let name = secret.name.to_ascii_lowercase();
+            let valid_name = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+            if !valid_name || secret.prefix.chars().any(char::is_control) {
+                return Ok(Err(http::Error::Forbidden(format!(
+                    "`{}` is no header name, or its prefix has control characters",
+                    secret.name
+                ))));
+            }
+            let Some(text) = self.plugin.keys.secret_text(&secret.key) else {
+                return Ok(Err(http::Error::Forbidden(format!(
+                    "`{}` is no secret of the plugin's keys that a header can carry",
+                    secret.key
+                ))));
+            };
+            headers.push((name, format!("{}{text}", secret.prefix)));
+        }
+        self.send_http(request, headers).await
+    }
+}
+
+impl State {
+    /// Sends a plugin's `request` with the host's `secret_headers` added after its checks.
+    async fn send_http(
+        &mut self,
+        request: http::Request,
+        secret_headers: Vec<(String, String)>,
+    ) -> wasmtime::Result<Result<http::Response, http::Error>> {
+        let mut request = HttpRequest {
             method: request.method,
             url: request.url,
             headers: request.headers,
             body: request.body,
         };
+        // A secret's header replaces one of the plugin's of the same name.
+        for (name, value) in secret_headers {
+            request
+                .headers
+                .retain(|(given, _)| !given.eq_ignore_ascii_case(&name));
+            request.headers.push((name, value));
+        }
         if let Err(error) = super::http::check(&request, &self.plugin.http_hosts) {
             return Ok(Err(http_error(error)));
         }
@@ -301,6 +356,7 @@ impl http::Host for State {
                 status: response.status,
                 headers: response.headers,
                 body: response.body,
+                extra: String::new(),
             })
             .map_err(http_error))
     }
@@ -500,6 +556,7 @@ fn storage(storage: services::Storage) -> accounts::Storage {
             since: grace.since,
             ends_at: grace.ends_at,
         }),
+        extra: String::new(),
     }
 }
 
@@ -515,6 +572,7 @@ impl accounts::Host for State {
                 has_email: account.has_email,
                 language: account.language,
                 organization: account.organization,
+                extra: String::new(),
             })),
             Err(error) => Err(self.host_failed("accounts.get", error)),
         }
@@ -578,6 +636,7 @@ impl commerce::Host for State {
                     created: order.created,
                     updated: order.updated,
                     paid_at: order.paid_at,
+                    extra: String::new(),
                 })
                 .collect()),
             Err(error) => Err(self.host_failed("commerce.orders", error)),

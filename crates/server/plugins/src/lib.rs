@@ -54,12 +54,15 @@ pub use stub::Host;
 
 use events::Event;
 use payment_types::{
-    Action, Error as PaymentError, Mandate, MandateReport, Method, NotificationRequest, Notified,
-    Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
+    Action, Error as PaymentError, Mandate, MandateReport, Method, MethodRequest,
+    NotificationRequest, Notified, Order, Payer, ReceiptRequest, RefundRequest, Report,
+    StorePurchase, Support,
 };
-use product_types::{Bonus, Claim, CodeInfo, Grant, Licence, Purchase, Request, Response, TopUp};
+use product_types::{
+    Bonus, Claim, CodeInfo, ForeignCode, Grant, Licence, Purchase, Request, Response, TopUp,
+};
 use types::Timestamp;
-use types::{AccountId, Client, Refusal};
+use types::{AccountId, Refusal};
 
 /// The version of the WIT package this host serves. Plugins built for `1.x` with `x` up to the
 /// minor version here load; others do not.
@@ -354,7 +357,7 @@ pub trait Payment: Send + Sync {
     /// The channel's ID: the `<id>` of `[payments.<id>]`.
     fn id(&self) -> &str;
     async fn supports(&self) -> Result<Support, CallError>;
-    async fn methods(&self, client: &Client, language: &str) -> Result<Vec<Method>, CallError>;
+    async fn methods(&self, request: &MethodRequest) -> Result<Vec<Method>, CallError>;
     async fn create(
         &self,
         order: &Order,
@@ -379,6 +382,7 @@ pub trait Payment: Send + Sync {
         &self,
         mandate: &Mandate,
         first: Option<&Order>,
+        method: Option<&str>,
         return_url: &str,
         payer: &Payer,
     ) -> Result<Result<Action, PaymentError>, CallError>;
@@ -433,8 +437,7 @@ pub trait Product: Send + Sync {
     ) -> Result<Result<Grant, Refusal>, CallError>;
     async fn redeem_foreign(
         &self,
-        text: &str,
-        account: AccountId,
+        code: &ForeignCode,
     ) -> Result<Result<Option<Grant>, Refusal>, CallError>;
     async fn on_event(&self, event: &Event) -> Result<Result<(), String>, CallError>;
     async fn handle(&self, request: &Request) -> Result<Response, CallError>;
@@ -457,6 +460,9 @@ pub struct Set {
     pub currencies: BTreeMap<String, Vec<String>>,
     /// The store products of each store channel (`[payments.<id>.skus]`), with the plugins.
     pub skus: BTreeMap<String, BTreeMap<String, gono_server_core::payments::SkuConfig>>,
+    /// The store channels that take purchases of the store's sandbox (`[payments.<id>]
+    /// sandbox = true`), with the plugins.
+    pub sandbox: std::collections::BTreeSet<String>,
 }
 
 impl Set {
@@ -542,6 +548,9 @@ pub async fn load_payments(
                 set.insert(id, loaded);
                 set.currencies.insert(id.clone(), config.currencies.clone());
                 set.skus.insert(id.clone(), config.skus.clone());
+                if config.sandbox {
+                    set.sandbox.insert(id.clone());
+                }
             }
             Err(error) => errors.push((id.clone(), error)),
         }

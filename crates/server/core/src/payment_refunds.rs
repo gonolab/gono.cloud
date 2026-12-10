@@ -21,7 +21,7 @@ use crate::{
     error::Result,
     orders::{self, Order},
     products::Products,
-    refunds::{self, Effect, NewRefund, Refund, Refusal},
+    refunds::{self, Effect, NewRefund, Origin, Refund, Refusal},
 };
 
 /// Where a refund through a channel stands.
@@ -365,6 +365,11 @@ pub async fn complete(
         effect: effect.unwrap_or(request.effect),
         reason: &request.reason,
         actor,
+        origin: if actor == Actor::Server {
+            Origin::Channel
+        } else {
+            Origin::Admin
+        },
         admin: None,
         channel_ref: Some(channel_ref),
         client_ip,
@@ -453,6 +458,9 @@ pub struct ReportedRefund<'a> {
     /// What to record it as.
     pub effect: Effect,
     pub reason: &'a str,
+    /// Who refunded it: the channel ([`Origin::Channel`]), or a dispute the buyer won
+    /// ([`Origin::Dispute`]).
+    pub origin: Origin,
 }
 
 /// Records refund `reported` of `order` that its channel reported but nobody asked for here,
@@ -487,6 +495,7 @@ pub async fn record_reported(
         effect: reported.effect,
         reason: reported.reason,
         actor: Actor::Server,
+        origin: reported.origin,
         admin: None,
         channel_ref: Some(reported.channel_ref),
         client_ip: None,

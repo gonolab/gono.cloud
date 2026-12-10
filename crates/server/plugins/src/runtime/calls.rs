@@ -13,13 +13,14 @@ use super::bindings::exports::gono::commerce::{
 use super::imports::State;
 use crate::events::Event;
 use crate::payment_types::{
-    Action, Error as PaymentError, Mandate, MandateReport, Method, NotificationRequest, Notified,
-    Order, Payer, ReceiptRequest, RefundRequest, Report, StorePurchase, Support,
+    Action, Error as PaymentError, Mandate, MandateReport, Method, MethodRequest,
+    NotificationRequest, Notified, Order, Payer, ReceiptRequest, RefundRequest, Report,
+    StorePurchase, Support,
 };
 use crate::product_types::{
-    Bonus, Claim, CodeInfo, Grant, Licence, Purchase, Request, Response, TopUp,
+    Bonus, Claim, CodeInfo, ForeignCode, Grant, Licence, Purchase, Request, Response, TopUp,
 };
-use crate::types::{AccountId, Client, Refusal, Timestamp};
+use crate::types::{AccountId, Refusal, Timestamp};
 use crate::{CallError, Hooks, Inspection, LoadError, Payment, Plugin, Product, World};
 
 /// Calls an export: `invoke!(wasm, "export", indices, |guest, store| guest.call_x(store, ...))`.
@@ -211,9 +212,9 @@ impl Payment for WasmPayment {
             .call_supports(store))
     }
 
-    async fn methods(&self, client: &Client, language: &str) -> Result<Vec<Method>, CallError> {
+    async fn methods(&self, request: &MethodRequest) -> Result<Vec<Method>, CallError> {
         invoke!(self.wasm, "methods", &self.channel, |guest, store| guest
-            .call_methods(store, client, language))
+            .call_methods(store, request))
     }
 
     async fn create(
@@ -271,6 +272,7 @@ impl Payment for WasmPayment {
         &self,
         mandate: &Mandate,
         first: Option<&Order>,
+        method: Option<&str>,
         return_url: &str,
         payer: &Payer,
     ) -> Result<Result<Action, PaymentError>, CallError> {
@@ -278,7 +280,9 @@ impl Payment for WasmPayment {
             return Ok(Err(PaymentError::Unsupported));
         };
         invoke!(self.wasm, "mandate-create", mandates, |guest, store| guest
-            .call_mandate_create(store, mandate, first, return_url, payer))
+            .call_mandate_create(
+                store, mandate, first, method, return_url, payer
+            ))
     }
 
     async fn mandate_charge(
@@ -434,14 +438,13 @@ impl Product for WasmProduct {
 
     async fn redeem_foreign(
         &self,
-        text: &str,
-        account: AccountId,
+        code: &ForeignCode,
     ) -> Result<Result<Option<Grant>, Refusal>, CallError> {
         let Some(indices) = &self.redeem_foreign else {
             return Ok(Ok(None));
         };
         invoke!(self.wasm, "redeem-foreign", indices, |guest, store| guest
-            .call_redeem_foreign(store, text, account))
+            .call_redeem_foreign(store, code))
     }
 
     async fn on_event(&self, event: &Event) -> Result<Result<(), String>, CallError> {

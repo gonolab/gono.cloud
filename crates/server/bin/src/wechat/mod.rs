@@ -1688,7 +1688,7 @@ pub async fn redeem_code(
         account.username.as_str(),
         &request.code,
         None,
-        Actor::MiniProgram,
+        Actor::MiniProgram.into(),
         client,
     )
     .await

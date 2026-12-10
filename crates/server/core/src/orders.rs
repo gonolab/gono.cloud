@@ -42,7 +42,7 @@ use crate::{
     entitlements::{self, Entitlement, NewGrant, Source},
     error::{Error, Result},
     events::{self, Event},
-    hooks::{self, Adjust, Client},
+    hooks::{self, Adjust},
     products::Products,
     quotes::{self, Ask, Quote, Refusal},
     sales,
@@ -361,15 +361,16 @@ pub enum Refused {
 }
 
 /// Places a pending order of `new` as [`create`] does, after asking the product's plugin
-/// whether the account may buy it at its quote now (`may-buy`, when the plugin exports it) from
-/// `client`. Checkout uses this.
+/// whether the account may buy it at its quote now (`may-buy`, when the plugin exports it), as
+/// `asking` says (a bare [`hooks::Client`] asks in English, without auto-renewal). Checkout uses this.
 pub async fn create_checked(
     pool: &Pool,
     products: &Products,
     new: &NewOrder<'_>,
-    client: Client,
+    asking: impl Into<hooks::Asking>,
     now: i64,
 ) -> Result<std::result::Result<Order, Refused>> {
+    let asking = asking.into();
     if products.hooks().exports(new.product).may_buy {
         let ask = Ask {
             product: new.product,
@@ -383,6 +384,7 @@ pub async fn create_checked(
             Ok(quote) => quote,
             Err(refusal) => return Ok(Err(Refused::Quote(refusal))),
         };
+        let (organization, acting) = hooks::buyer_of(pool, new.user_id).await?;
         let purchase = hooks::Purchase {
             user_id: new.user_id,
             kind: hooks::OrderKind::of_kind(
@@ -397,8 +399,12 @@ pub async fn create_checked(
             channel: new.channel.to_owned(),
             amount: quote.amount,
             currency: quote.currency.clone(),
-            client,
-            organization: hooks::holder_of(pool, new.user_id).await?,
+            client: asking.client,
+            organization,
+            acting,
+            auto_renew: asking.auto_renew,
+            coupon: new.coupon.map(str::to_owned),
+            language: asking.language,
         };
         if let Err(refusal) = hooks::may_buy(products, new.product, &purchase).await? {
             return Ok(Err(Refused::Plugin(refusal)));
@@ -772,8 +778,26 @@ pub async fn fulfil(
             entitlements::get_in(&mut tx, Some(product), order.user_id, &product.slug, now).await?
         }
         (Kind::Plan, Some(plan)) => {
+            // A store purchase of several units grants the plan's time as many times over.
+            let units = u32::try_from(order.quantity).unwrap_or(1).max(1);
+            let multiplied = (units > 1 && !plan.is_perpetual()).then(|| {
+                let (months, days) = adjust.map_or_else(
+                    || hooks::plan_length(plan),
+                    |adjust| (adjust.months, adjust.days),
+                );
+                Adjust {
+                    months: months.saturating_mul(units),
+                    days: days.saturating_mul(units),
+                    seats: adjust.and_then(|adjust| adjust.seats),
+                    note: adjust.and_then(|adjust| adjust.note.clone()),
+                }
+            });
+            let new = NewGrant {
+                adjust: multiplied.as_ref().or(adjust),
+                ..grant(plan, None)
+            };
             let (entitlement, granted) =
-                entitlements::grant_in(&mut tx, order.user_id, &grant(plan, None), now).await?;
+                entitlements::grant_in(&mut tx, order.user_id, &new, now).await?;
             if order.seats > 0 {
                 Some(
                     renew_seats_in(

@@ -330,7 +330,7 @@ impl Transport for NoNetwork {
     async fn send(&self, request: HttpRequest, _: &[String]) -> Result<HttpResponse, HttpError> {
         Err(HttpError::Failed(format!(
             "no network here: {} {}",
-            request.method.as_str(),
+            request.method.as_str().unwrap_or("?"),
             request.url
         )))
     }

@@ -33,7 +33,7 @@ pub use bindings::gono::commerce::{
     events::{
         BillIssued, BillOverdue, CreditsLow, DeviceEvent, EntitlementEnd, EntitlementGranted,
         Event, EventKind, MandateChargeFailed, MandateEvent, MemberEvent, MemberReason, OrderPaid,
-        OrderRefunded, SeatEvent, SeatReason,
+        OrderRefunded, RefundEffect, RefundOrigin, SeatEvent, SeatReason,
     },
     product_types::*,
 };
@@ -65,10 +65,10 @@ pub trait Product {
         Ok(grant)
     }
 
-    /// Text that is no code of the engine: `None` (the default) when it is not the plugin's
-    /// either.
-    fn redeem_foreign(text: String, account: AccountId) -> Result<Option<Grant>, Refusal> {
-        let _ = (text, account);
+    /// Text that is no code of the engine (`code.text`): `None` (the default) when it is not
+    /// the plugin's either.
+    fn redeem_foreign(code: ForeignCode) -> Result<Option<Grant>, Refusal> {
+        let _ = code;
         Ok(None)
     }
 
@@ -92,6 +92,7 @@ pub trait Product {
         Bonus {
             amount: 0,
             note: None,
+            extra: String::new(),
         }
     }
 }
@@ -206,13 +207,12 @@ macro_rules! export_product {
 
             impl exports::redeem_foreign::Guest for __GonoProduct {
                 fn redeem_foreign(
-                    text: ::std::string::String,
-                    account: $crate::types::AccountId,
+                    code: $crate::product::ForeignCode,
                 ) -> ::std::result::Result<
                     ::std::option::Option<$crate::product::Grant>,
                     $crate::types::Refusal,
                 > {
-                    <$ty as $crate::product::Product>::redeem_foreign(text, account)
+                    <$ty as $crate::product::Product>::redeem_foreign(code)
                 }
             }
 
@@ -247,6 +247,7 @@ pub fn page(title: impl Into<String>, blocks: Vec<Block>) -> Response {
         title: title.into(),
         status: 200,
         blocks,
+        extra: String::new(),
     })
 }
 
@@ -255,6 +256,7 @@ pub fn json<T: serde::Serialize>(status: u16, body: &T) -> Response {
     Response::Json(JsonResponse {
         status,
         body: serde_json::to_string(body).unwrap_or_else(|_| "null".to_owned()),
+        extra: String::new(),
     })
 }
 

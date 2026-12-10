@@ -1,0 +1,10 @@
+Components built for gono:commerce@1.0.0, the WIT that 4.0.0 froze: `gono_plugin_test_plugin.wasm`
+(world payment, from crates/plugins/test-plugin) and `gono_plugin_test_product.wasm` (world
+product, from crates/plugins/test-product), built with `cargo build --release --target
+wasm32-wasip2` as crates/server/plugins/build.rs builds them.
+
+The test `components_built_for_wit_1_0_load` (tests/host.rs) loads them, so that a later server
+that grows the WIT (a new interface, function or `other` case, never a changed record) still
+serves the plugins built for 1.0. Until the 4.0.0 tag, copy them again from
+target/plugins-wasm/wasm32-wasip2/release/ whenever wit/ or those two plugins change. Never
+rebuild them after the tag: they stand for the plugins already out there.

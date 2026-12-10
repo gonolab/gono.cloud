@@ -288,8 +288,15 @@ pub async fn web(
         client: gono_server_plugins::engine::client(hooks::Client::of_browser(user_agent(
             &headers,
         ))),
+        extra: String::new(),
     };
     let answer = match plugin.handle(&request).await {
+        Ok(product_types::Response::Other(other)) => {
+            tracing::warn!(product = %product, answer = other.name, "a product plugin's page answered what this server does not know");
+            let t = chrome.t;
+            return Message::new(chrome, t.error, t.error, t.error_lead)
+                .respond(StatusCode::BAD_GATEWAY);
+        }
         Ok(answer) => answer,
         Err(err) => {
             tracing::warn!(product = %product, error = %err, "a product plugin's page failed");
@@ -305,7 +312,9 @@ pub async fn web(
         }
         product_types::Response::Json(json) => json_response(json.status, json.body),
         product_types::Response::Redirect(to) => redirect(&prefix, &to),
-        product_types::Response::NotFound => StatusCode::NOT_FOUND.into_response(),
+        product_types::Response::NotFound | product_types::Response::Other(_) => {
+            StatusCode::NOT_FOUND.into_response()
+        }
     };
     if let Some(cookie) = set_cookie {
         response.headers_mut().append(header::SET_COOKIE, cookie);
@@ -373,12 +382,17 @@ pub async fn api(
         principal,
         language: language(lang).to_owned(),
         client: gono_server_plugins::types::Client::App,
+        extra: String::new(),
     };
     match plugin.handle(&request).await {
         Ok(product_types::Response::Json(json)) => json_response(json.status, json.body),
         // Pages are for browsers: an app gets their absence.
         Ok(product_types::Response::Page(_) | product_types::Response::NotFound) => not_found(),
         Ok(product_types::Response::Redirect(to)) => redirect(&prefix, &to),
+        Ok(product_types::Response::Other(other)) => {
+            tracing::warn!(product = %product, answer = other.name, "a product plugin's endpoint answered what this server does not know");
+            json_error(502, "plugin_failed")
+        }
         Err(err) => {
             tracing::warn!(product = %product, error = %err, "a product plugin's endpoint failed");
             json_error(502, "plugin_failed")
@@ -457,10 +471,11 @@ fn target(prefix: &str, to: &str, plugin_only: bool) -> Option<String> {
     (url.scheme() == "https" && url.host().is_some()).then(|| url.to_string())
 }
 
-fn button_class(style: ButtonStyle) -> &'static str {
+fn button_class(style: &ButtonStyle) -> &'static str {
     match style {
         ButtonStyle::Primary => "btn primary",
-        ButtonStyle::Secondary => "btn",
+        // A style of a later server is drawn as `secondary`.
+        ButtonStyle::Secondary | ButtonStyle::Other(_) => "btn",
         ButtonStyle::Danger => "btn danger",
     }
 }
@@ -482,13 +497,21 @@ fn render_page(
                 ButtonAction::Link(to) => target(&prefix, &to, false).map(|href| Shown::Link {
                     label: button.label,
                     href,
-                    class: button_class(button.style),
+                    class: button_class(&button.style),
                 }),
                 ButtonAction::Post(to) => target(&prefix, &to, true).map(|action| Shown::Post {
                     label: button.label,
                     action,
-                    class: button_class(button.style),
+                    class: button_class(&button.style),
                 }),
+                ButtonAction::Other(other) => {
+                    tracing::warn!(
+                        product,
+                        action = other.name,
+                        "a product plugin's button does what this server does not know; it is left out"
+                    );
+                    None
+                }
             },
             Block::Form(form) => target(&prefix, &form.action, true).map(|action| Shown::Form {
                 action,
@@ -506,7 +529,8 @@ fn render_page(
             }),
             Block::Notice(notice) => {
                 let (class, role) = match notice.kind {
-                    NoticeKind::Info => ("flash info", "status"),
+                    // A kind of a later server is drawn as `info`.
+                    NoticeKind::Info | NoticeKind::Other(_) => ("flash info", "status"),
                     NoticeKind::Success => ("flash ok", "status"),
                     NoticeKind::Warning => ("flash warn", "status"),
                     NoticeKind::Error => ("flash bad", "alert"),
@@ -534,6 +558,14 @@ fn render_page(
                 if let Some(url) = target(&prefix, &asked.path, true) {
                     poll = Some((url, asked.seconds.max(MIN_POLL_SECS)));
                 }
+                None
+            }
+            Block::Other(other) => {
+                tracing::warn!(
+                    product,
+                    block = other.name,
+                    "a product plugin's page has a block this server does not know; it is left out"
+                );
                 None
             }
         };
@@ -575,7 +607,8 @@ fn shown_field(block: usize, number: usize, field: product_types::Field) -> Show
         choices: Vec::new(),
     };
     match field.kind {
-        FieldKind::Text => {}
+        // A kind of a later server is drawn as `text`.
+        FieldKind::Text | FieldKind::Other(_) => {}
         FieldKind::Textarea => shown.kind = "textarea",
         FieldKind::Number(range) => {
             shown.kind = "number";

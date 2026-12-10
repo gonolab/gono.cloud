@@ -20,8 +20,16 @@
 //!   the period (`expires`) is kept with the purchase, not followed. An offer of another length
 //!   (a store's free trial, an introductory price) is a SKU of its own that the plugin reports
 //!   and `[payments.<id>.skus]` maps to a plan of that length.
+//! - **Units.** A purchase of several units (`quantity`, such as three months bought at once)
+//!   is an order of that many: a plan's time is granted as many times over, at the store's
+//!   amount for all of them.
+//! - **Family sharing.** A purchase a family member shares is granted like any other, but its
+//!   order and receipt are booked at 0: it is no revenue.
 //! - **Revocation.** A purchase the store refunded or revoked is taken back: its order is
-//!   refunded in full ([`crate::refunds`]), which revokes its grant.
+//!   refunded in full ([`crate::refunds`]), which revokes its grant. A partial refund of the
+//!   store's is noted in the account's audit log; the purchase stays in force.
+//! - **Reinstatement.** A revoked purchase the store gives back (a refund reversed) is booked
+//!   again: a new order of its plan, paid and granted, which the receipt now points to.
 //! - **Retention.** Like orders: anonymized when the account is deleted, purged with them.
 
 use std::{collections::BTreeMap, net::IpAddr};
@@ -121,6 +129,33 @@ impl From<Row> for Receipt {
     }
 }
 
+/// Where a store purchase stands, as its store says (`purchase-state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State<'a> {
+    /// In force.
+    Active,
+    /// Revoked or refunded by the store, at `at` for `reason` (`refunded`, `chargeback`,
+    /// `sharing-ended`, ...): in full, or only `partial` of its amount (minor units), which
+    /// leaves it in force.
+    Revoked {
+        /// When.
+        at: i64,
+        /// Why, as the store says.
+        reason: &'a str,
+        /// The amount of a partial refund.
+        partial: Option<i64>,
+    },
+    /// Given back after a revocation (a refund reversed).
+    Reinstated,
+}
+
+impl State<'_> {
+    /// Revoked in full.
+    pub fn revoked(&self) -> bool {
+        matches!(self, Self::Revoked { partial: None, .. })
+    }
+}
+
 /// A purchase as the channel's plugin verified it (`store-purchase`).
 #[derive(Debug, Clone, Copy)]
 pub struct Purchase<'a> {
@@ -130,16 +165,20 @@ pub struct Purchase<'a> {
     pub channel_ref: &'a str,
     /// The first transaction of its subscription.
     pub original_ref: Option<&'a str>,
-    /// What was paid, in minor units.
+    /// What was paid for all its units, in minor units.
     pub amount: i64,
     /// Its currency.
     pub currency: &'a str,
     /// When it was bought.
     pub at: i64,
+    /// How many units: 1 to [`MAX_UNITS`].
+    pub quantity: i64,
     /// Subscriptions: the end of the period paid.
     pub expires: Option<i64>,
-    /// The store refunded or revoked it.
-    pub revoked: bool,
+    /// Where it stands.
+    pub state: State<'a>,
+    /// A member of the buyer's family shares it: granted, booked at 0.
+    pub family_shared: bool,
     /// The account the store's data names, as the plugin read it: used only for a
     /// notification's purchase of a subscription that no receipt gave an account.
     pub account: Option<i64>,
@@ -163,6 +202,9 @@ pub enum Applied {
     Taken,
     /// The purchase is malformed (empty or too long ids, a negative amount, no currency).
     Invalid,
+    /// Not taken: of the store's sandbox while the channel takes none, or of a state,
+    /// ownership or environment this server does not know (the engine decides, logged).
+    Unsupported,
 }
 
 impl Applied {
@@ -176,9 +218,13 @@ impl Applied {
             Self::UnknownAccount => "unknown_account",
             Self::Taken => "taken",
             Self::Invalid => "invalid",
+            Self::Unsupported => "unsupported",
         }
     }
 }
+
+/// The most units one store purchase may have.
+pub const MAX_UNITS: i64 = 1000;
 
 fn valid_ref(text: &str) -> bool {
     !text.is_empty() && text.len() <= 128
@@ -231,6 +277,7 @@ pub async fn apply(
         || purchase.sku.len() > 128
         || purchase.amount < 0
         || purchase.currency.len() != 3
+        || !(1..=MAX_UNITS).contains(&purchase.quantity)
     {
         return Ok(Applied::Invalid);
     }
@@ -291,7 +338,7 @@ pub async fn apply(
         return Ok(Applied::UnknownSku);
     }
     let mut tx = db::begin_immediate(pool).await?;
-    let order = if purchase.revoked {
+    let order = if purchase.state.revoked() {
         None
     } else {
         Some(insert_order_in(&mut tx, owner, target, channel, purchase, now).await?)
@@ -310,12 +357,12 @@ pub async fn apply(
     .bind(purchase.sku)
     .bind(&target.product)
     .bind(&target.plan)
-    .bind(purchase.amount)
+    .bind(booked(purchase))
     .bind(purchase.currency)
     .bind(purchase.at)
     .bind(purchase.expires)
     .bind(order.as_ref().map(|order| order.id))
-    .bind(purchase.revoked.then_some(now))
+    .bind(purchase.state.revoked().then_some(now))
     .bind(now)
     .bind(now)
     .execute(&mut *tx)
@@ -324,10 +371,66 @@ pub async fn apply(
     let receipt = by_channel_ref(pool, channel, purchase.channel_ref)
         .await?
         .ok_or(Error::InvalidOrder("the receipt went away"))?;
+    if let State::Revoked {
+        partial: Some(_), ..
+    } = purchase.state
+    {
+        note_partial(pool, &receipt, purchase, client_ip, now).await?;
+    }
     match order {
         None => Ok(Applied::Revoked(receipt)),
         Some(order) => grant(pool, products, receipt, order.id, client_ip, now).await,
     }
+}
+
+/// What a purchase is booked at: its amount, or 0 when a family member shares it.
+fn booked(purchase: &Purchase<'_>) -> i64 {
+    if purchase.family_shared {
+        0
+    } else {
+        purchase.amount
+    }
+}
+
+/// Notes a partial refund of the store's in the account's audit log: the purchase stays in
+/// force.
+async fn note_partial(
+    pool: &Pool,
+    receipt: &Receipt,
+    purchase: &Purchase<'_>,
+    client_ip: Option<IpAddr>,
+    now: i64,
+) -> Result<()> {
+    let State::Revoked {
+        at,
+        reason,
+        partial: Some(amount),
+    } = purchase.state
+    else {
+        return Ok(());
+    };
+    tracing::warn!(
+        channel = %receipt.channel,
+        receipt = receipt.id,
+        amount,
+        "a store refunded part of a purchase, which stays in force"
+    );
+    crate::audit::record(
+        pool,
+        &crate::audit::Record::new(receipt.user_id, "store.partial_refund", Actor::Server)
+            .client_ip(client_ip)
+            .details(serde_json::json!({
+                "channel": receipt.channel,
+                "channel_ref": receipt.channel_ref,
+                "order": receipt.order_id,
+                "amount": amount,
+                "currency": purchase.currency,
+                "reason": reason,
+                "at": at,
+            })),
+        now,
+    )
+    .await
 }
 
 /// A purchase taken before, reported again.
@@ -340,10 +443,17 @@ async fn known(
     now: i64,
 ) -> Result<Applied> {
     if receipt.revoked_at.is_some() {
+        if purchase.state == State::Reinstated {
+            return reinstate(pool, products, receipt, client_ip, now).await;
+        }
         return Ok(Applied::Revoked(receipt));
     }
-    if purchase.revoked {
-        return revoke(pool, products, receipt, client_ip, now).await;
+    match purchase.state {
+        State::Revoked { partial: None, .. } => {
+            return revoke(pool, products, receipt, purchase, client_ip, now).await;
+        }
+        State::Revoked { .. } => note_partial(pool, &receipt, purchase, client_ip, now).await?,
+        State::Active | State::Reinstated => {}
     }
     if purchase.expires.is_some() && purchase.expires != receipt.expires_at {
         sqlx::query("UPDATE payment_receipts SET expires_at = ?, updated_at = ? WHERE id = ?")
@@ -393,14 +503,89 @@ async fn grant(
     }
 }
 
-/// Takes back what `receipt` gave: its order is refunded in full.
-async fn revoke(
+/// Books revoked `receipt` again, which its store gave back: a new order of its plan, paid
+/// and granted as a new purchase's, which the receipt now points to.
+async fn reinstate(
     pool: &Pool,
     products: &Products,
     receipt: Receipt,
     client_ip: Option<IpAddr>,
     now: i64,
 ) -> Result<Applied> {
+    let target = SkuConfig {
+        product: receipt.product.clone(),
+        plan: receipt.plan.clone(),
+    };
+    if products.plan(&target.product, &target.plan).is_none() {
+        return Ok(Applied::UnknownSku);
+    }
+    let quantity = match receipt.order_id {
+        Some(order_id) => orders::get(pool, order_id)
+            .await?
+            .map_or(1, |order| order.quantity.max(1)),
+        None => 1,
+    };
+    let again = Purchase {
+        sku: &receipt.sku,
+        channel_ref: &receipt.channel_ref,
+        original_ref: Some(&receipt.original_ref),
+        amount: receipt.amount,
+        currency: &receipt.currency,
+        at: receipt.purchased_at,
+        quantity,
+        expires: receipt.expires_at,
+        state: State::Reinstated,
+        family_shared: false,
+        account: None,
+    };
+    let mut tx = db::begin_immediate(pool).await?;
+    let order = insert_order_in(
+        &mut tx,
+        receipt.user_id,
+        &target,
+        &receipt.channel,
+        &again,
+        now,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE payment_receipts SET revoked_at = NULL, order_id = ?, updated_at = ? \
+         WHERE id = ? AND revoked_at IS NOT NULL",
+    )
+    .bind(order.id)
+    .bind(now)
+    .bind(receipt.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let receipt = by_channel_ref(pool, &receipt.channel, &receipt.channel_ref)
+        .await?
+        .unwrap_or(receipt);
+    // The order's transaction id differs from the first order's, which keeps the receipt's.
+    let reference = format!("reinstated-{}-{}", receipt.id, order.id);
+    match orders::fulfil(pool, products, order.id, &reference, client_ip, now).await? {
+        Fulfilment::Paid { order, .. } | Fulfilment::PaidWithoutAccount(order) => {
+            Ok(Applied::Granted(receipt, Box::new(order)))
+        }
+        Fulfilment::NotPending(_) | Fulfilment::NotFound => Ok(Applied::Known(receipt)),
+    }
+}
+
+/// Takes back what `receipt` gave: its order is refunded in full.
+async fn revoke(
+    pool: &Pool,
+    products: &Products,
+    receipt: Receipt,
+    purchase: &Purchase<'_>,
+    client_ip: Option<IpAddr>,
+    now: i64,
+) -> Result<Applied> {
+    let reason = match purchase.state {
+        State::Revoked { reason, .. } if !reason.is_empty() => {
+            format!("revoked by the store: {reason}")
+        }
+        _ => "revoked by the store".to_owned(),
+    };
     if let Some(order_id) = receipt.order_id {
         let order = orders::get(pool, order_id).await?;
         match order {
@@ -409,8 +594,9 @@ async fn revoke(
                     order_id,
                     amount: refunds::left(pool, &order).await?,
                     effect: Effect::Full,
-                    reason: "revoked by the store",
+                    reason: &reason,
                     actor: Actor::Server,
+                    origin: refunds::Origin::Store,
                     admin: None,
                     channel_ref: None,
                     client_ip,
@@ -443,8 +629,9 @@ async fn revoke(
     Ok(Applied::Revoked(receipt))
 }
 
-/// Inserts the pending order of a new store purchase inside `tx`: the plan, at the store's
-/// amount, closed if not fulfilled within the usual time.
+/// Inserts the pending order of a new store purchase inside `tx`: as many of the plan as the
+/// purchase has units, at the store's amount (0 when a family member shares it), closed if not
+/// fulfilled within the usual time.
 async fn insert_order_in(
     tx: &mut Tx,
     user_id: i64,
@@ -460,7 +647,7 @@ async fn insert_order_in(
         "INSERT INTO orders (id, number, user_id, product, kind, plan, quantity, channel, \
          channel_ref, amount, list_amount, price, credit, currency, offer, coupon, replaces, \
          ends_at, status, created_at, updated_at, expires_at, next_check_at, checks) \
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?, ?, 0, ?, 0, NULL, NULL, NULL, 'pending', \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 0, ?, 0, NULL, NULL, NULL, 'pending', \
          ?, ?, ?, NULL, 0)",
     )
     .bind(id)
@@ -469,10 +656,11 @@ async fn insert_order_in(
     .bind(&target.product)
     .bind(Kind::Plan.as_str())
     .bind(&target.plan)
+    .bind(purchase.quantity)
     .bind(channel)
-    .bind(purchase.amount)
-    .bind(purchase.amount)
-    .bind(purchase.amount)
+    .bind(booked(purchase))
+    .bind(booked(purchase))
+    .bind(booked(purchase))
     .bind(purchase.currency)
     .bind(now)
     .bind(now)

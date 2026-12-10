@@ -10,11 +10,11 @@ use gono_server_plugins::{
     CallError, Hooks, Product, Set,
     events::Event,
     product_types::{
-        Block, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Field, FieldKind, Form, Grant,
-        JsonResponse, Licence, Notice, NoticeKind, Page, Poll, Principal, Purchase, Request,
-        Response, Surface, Table,
+        Block, Button, ButtonAction, ButtonStyle, Claim, CodeInfo, Field, FieldKind, ForeignCode,
+        Form, Grant, JsonResponse, Licence, Notice, NoticeKind, Page, Poll, Principal, Purchase,
+        Request, Response, Surface, Table,
     },
-    types::{AccountId, Method, Refusal},
+    types::{Method, Refusal},
 };
 
 use super::{Browser, fixture};
@@ -36,6 +36,7 @@ fn page(blocks: Vec<Block>) -> Response {
         title: "Shop".into(),
         status: 200,
         blocks,
+        extra: String::new(),
     })
 }
 
@@ -70,8 +71,7 @@ impl Product for Shop {
 
     async fn redeem_foreign(
         &self,
-        _: &str,
-        _: AccountId,
+        _: &ForeignCode,
     ) -> Result<Result<Option<Grant>, Refusal>, CallError> {
         unreachable!()
     }
@@ -86,6 +86,7 @@ impl Product for Shop {
             Response::Json(JsonResponse {
                 status: 200,
                 body: body.into(),
+                extra: String::new(),
             })
         };
         let link = |to: &str| {
@@ -96,7 +97,7 @@ impl Product for Shop {
             })
         };
         Ok(
-            match (request.surface, request.method, request.path.as_str()) {
+            match (&request.surface, &request.method, request.path.as_str()) {
                 (Surface::Web, Method::Get, "") => page(vec![
                     Block::Markdown("Hello **you** <script>alert(1)</script>".into()),
                     link("x/next"),

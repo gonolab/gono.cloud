@@ -34,6 +34,11 @@ fn authority(url: &Url) -> Option<String> {
 /// Checks a request of a plugin before it is sent: HTTPS, to an allowed host, with headers the
 /// host does not set and a body of at most [`HTTP_BODY_BYTES`].
 pub(crate) fn check(request: &HttpRequest, allowed: &[String]) -> Result<(), HttpError> {
+    if request.method.as_str().is_none() {
+        return Err(HttpError::Forbidden(
+            "plugins send GET, HEAD, POST, PUT, PATCH and DELETE only".into(),
+        ));
+    }
     let url = Url::parse(&request.url)
         .map_err(|error| HttpError::Forbidden(format!("invalid URL: {error}")))?;
     if url.scheme() != "https" {
@@ -135,7 +140,8 @@ impl Transport for Internet {
         allowed: &[String],
     ) -> Result<HttpResponse, HttpError> {
         check(&request, allowed)?;
-        let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes())
+        let name = request.method.as_str().unwrap_or_default();
+        let method = reqwest::Method::from_bytes(name.as_bytes())
             .map_err(|error| HttpError::Failed(error.to_string()))?;
         let mut builder = self.client.request(method, &request.url);
         for (name, value) in &request.headers {

@@ -9,7 +9,7 @@ use wasmtime::component::{ComponentType, Lift, Lower};
 types_only_interface!("gono:commerce/events@1.0.0");
 
 pub use crate::product_types::GrantSource;
-pub use crate::types::{AccountId, Money, OrderKind, Timestamp};
+pub use crate::types::{AccountId, Extension, Money, OrderKind, Timestamp};
 
 /// An event of the product. Plugins must be idempotent on `id`: delivery is at least once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,9 @@ pub struct Event {
     pub account: AccountId,
     pub at: Timestamp,
     pub kind: EventKind,
+    /// JSON extension fields (`extra` in the WIT): facts of `kind` its record has no field for.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// What happened.
@@ -72,21 +75,10 @@ pub enum EventKind {
     SeatAssigned(SeatEvent),
     #[cfg_attr(feature = "runtime", component(name = "seat-removed"))]
     SeatRemoved(SeatEvent),
-    /// An event the WIT has no case for (a later server's), or a reason it has none for.
+    /// An event the WIT has no case for (a later server's): its kind (`order.paid`) as the
+    /// name, its facts as the data.
     #[cfg_attr(feature = "runtime", component(name = "other"))]
-    Other(OtherEvent),
-}
-
-/// An event as the server keeps it: its kind (`order.paid`) and its facts as JSON.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    feature = "runtime",
-    derive(ComponentType, Lift, Lower),
-    component(record)
-)]
-pub struct OtherEvent {
-    pub name: String,
-    pub json: String,
+    Other(Extension),
 }
 
 /// `order.paid`.
@@ -114,11 +106,76 @@ pub struct OrderPaid {
     derive(ComponentType, Lift, Lower),
     component(record)
 )]
+#[serde(rename_all = "kebab-case")]
 pub struct OrderRefunded {
     pub order: i64,
     pub number: String,
     pub refund: Money,
     pub full: bool,
+    /// The refund's id.
+    #[cfg_attr(feature = "runtime", component(name = "refund-id"))]
+    #[serde(default)]
+    pub refund_id: i64,
+    /// What the refund did to what the order gave.
+    #[serde(default)]
+    pub effect: RefundEffect,
+    /// Who refunded it.
+    #[serde(default)]
+    pub origin: RefundOrigin,
+}
+
+/// What a refund did to what its order gave.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum RefundEffect {
+    /// Taken back.
+    #[default]
+    #[cfg_attr(feature = "runtime", component(name = "full"))]
+    Full,
+    /// Time shortened in proportion.
+    #[cfg_attr(feature = "runtime", component(name = "shrink"))]
+    Shrink,
+    /// Kept.
+    #[cfg_attr(feature = "runtime", component(name = "keep"))]
+    Keep,
+    /// An effect of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
+}
+
+/// Who refunded an order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(variant)
+)]
+pub enum RefundOrigin {
+    /// An admin.
+    #[default]
+    #[cfg_attr(feature = "runtime", component(name = "admin"))]
+    Admin,
+    /// The payment channel reported it.
+    #[cfg_attr(feature = "runtime", component(name = "channel"))]
+    Channel,
+    /// An app store revoked the purchase.
+    #[cfg_attr(feature = "runtime", component(name = "store"))]
+    Store,
+    /// The buyer won a dispute.
+    #[cfg_attr(feature = "runtime", component(name = "dispute"))]
+    Dispute,
+    /// The product's plugin.
+    #[cfg_attr(feature = "runtime", component(name = "plugin"))]
+    Plugin,
+    /// An origin of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// `entitlement.granted`.
@@ -242,14 +299,13 @@ pub struct MemberEvent {
 }
 
 /// How a member joined, or why it left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum MemberReason {
     #[cfg_attr(feature = "runtime", component(name = "invited"))]
     Invited,
@@ -261,6 +317,9 @@ pub enum MemberReason {
     Removed,
     #[cfg_attr(feature = "runtime", component(name = "dissolved"))]
     Dissolved,
+    /// A reason of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// `seat.assigned` and `seat.removed`.
@@ -279,14 +338,13 @@ pub struct SeatEvent {
 }
 
 /// Why a seat was given, or why it ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum SeatReason {
     #[cfg_attr(feature = "runtime", component(name = "assigned"))]
     Assigned,
@@ -304,4 +362,7 @@ pub enum SeatReason {
     Lapsed,
     #[cfg_attr(feature = "runtime", component(name = "dissolved"))]
     Dissolved,
+    /// A reason of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }

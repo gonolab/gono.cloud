@@ -17,8 +17,8 @@ use gono_plugin_sdk::{
     encoding::{base64_decode, base64_encode},
     form, http,
     payment::{
-        Action, Answer, Channel, Error, Method, MethodKind, NotificationRequest, Notified, Order,
-        Payer, RefundRequest, Report, ReportKind,
+        Action, Answer, Channel, Error, Method, MethodKind, MethodRequest, NotificationRequest,
+        Notified, Order, Payer, RefundRequest, Report, ReportKind, method, permanent, transient,
     },
     time,
     types::{Client, Method as HttpMethod, Money, Refusal},
@@ -56,24 +56,20 @@ fn gateway() -> String {
 
 fn settings() -> Result<Settings, Error> {
     gono_plugin_sdk::settings()
-        .map_err(|err| Error::Failed(format!("the settings are not valid: {err}")))
+        .map_err(|err| permanent(format!("the settings are not valid: {err}")))
 }
 
 struct Alipay;
 
 impl Channel for Alipay {
-    fn methods(client: Client, language: String) -> Vec<Method> {
-        let label = if language == "zh" {
+    fn methods(request: MethodRequest) -> Vec<Method> {
+        let label = if request.language == "zh" {
             "支付宝"
         } else {
             "Alipay"
         };
-        let method = |id: &str| Method {
-            id: id.to_owned(),
-            kind: MethodKind::Redirect,
-            label: label.to_owned(),
-        };
-        match client {
+        let method = |id: &str| method(id, MethodKind::Redirect, label);
+        match request.client {
             Client::Browser => vec![method("page")],
             Client::MobileBrowser => vec![method("wap")],
             _ => Vec::new(),
@@ -122,6 +118,7 @@ impl Channel for Alipay {
             status,
             content_type: "text/plain; charset=utf-8".to_owned(),
             body: body.as_bytes().to_vec(),
+            extra: String::new(),
         };
         match read_notification(&notification) {
             Ok(reports) => Notified {
@@ -129,6 +126,7 @@ impl Channel for Alipay {
                 purchases: Vec::new(),
                 mandates: Vec::new(),
                 answer: answer(200, "success"),
+                extra: String::new(),
             },
             Err(message) => {
                 gono_plugin_sdk::warn!("a notification is refused: {message}");
@@ -192,6 +190,9 @@ impl Channel for Alipay {
                 .as_str()
                 .and_then(|at| time::parse_plain(at, time::CHINA)),
             refund: Some(refund.number),
+            fee: None,
+            tax: None,
+            extra: String::new(),
         })
     }
 }
@@ -247,10 +248,10 @@ fn signed(
     params.sort();
     let signature = crypto::sign(
         "app",
-        SignatureAlgorithm::RsaPkcs1Sha256,
+        &SignatureAlgorithm::RsaPkcs1Sha256,
         content(&params).as_bytes(),
     )
-    .map_err(|err| Error::Failed(format!("cannot sign with key `app`: {err:?}")))?;
+    .map_err(|err| transient(format!("cannot sign with key `app`: {err:?}")))?;
     params.push(("sign".into(), base64_encode(&signature)));
     params.sort();
     Ok(params)
@@ -272,7 +273,7 @@ fn verify(data: &[u8], signature: &str) -> Result<(), String> {
     let signature = base64_decode(signature).ok_or("the signature is not Base64")?;
     match crypto::verify(
         &PublicKey::Named("alipay".to_owned()),
-        SignatureAlgorithm::RsaPkcs1Sha256,
+        &SignatureAlgorithm::RsaPkcs1Sha256,
         data,
         &signature,
     ) {
@@ -308,28 +309,26 @@ fn call(settings: &Settings, api: &str, biz: &Value) -> Result<Answered, Error> 
             "application/x-www-form-urlencoded;charset=utf-8".to_owned(),
         )],
         body: form::encode(&pairs).into_bytes(),
+        extra: String::new(),
     })
-    .map_err(|err| Error::Failed(format!("Alipay cannot be reached: {err:?}")))?;
+    .map_err(|err| transient(format!("Alipay cannot be reached: {err:?}")))?;
     if response.status != 200 {
-        return Err(Error::Failed(format!(
-            "Alipay answered {}",
-            response.status
-        )));
+        return Err(transient(format!("Alipay answered {}", response.status)));
     }
     let text = String::from_utf8(response.body)
-        .map_err(|_| Error::Failed("Alipay's answer is not UTF-8".to_owned()))?;
+        .map_err(|_| transient("Alipay's answer is not UTF-8".to_owned()))?;
     let name = format!("{}_response", api.replace('.', "_"));
     let (raw, signature) = match (member(&text, &name), member(&text, "error_response")) {
         (Some(raw), _) | (None, Some(raw)) => (raw, member_string(&text, "sign")),
-        (None, None) => return Err(Error::Failed("Alipay's answer is not one".to_owned())),
+        (None, None) => return Err(transient("Alipay's answer is not one".to_owned())),
     };
     let body: Value = serde_json::from_str(raw)
-        .map_err(|_| Error::Failed("Alipay's answer is not JSON".to_owned()))?;
+        .map_err(|_| transient("Alipay's answer is not JSON".to_owned()))?;
     match signature {
-        Some(signature) => verify(raw.as_bytes(), &signature).map_err(Error::Failed)?,
+        Some(signature) => verify(raw.as_bytes(), &signature).map_err(transient)?,
         // Alipay leaves some errors of the gateway unsigned; they are refusals only.
         None if body["code"] != "10000" => {}
-        None => return Err(Error::Failed("Alipay's answer is not signed".to_owned())),
+        None => return Err(transient("Alipay's answer is not signed".to_owned())),
     }
     Ok(Answered { body })
 }
@@ -351,7 +350,7 @@ fn refused(answer: Answered) -> Result<Value, Error> {
         .unwrap_or_default()
         .to_owned();
     if code == "ACQ.SYSTEM_ERROR" || answer.body["code"] == "20000" {
-        return Err(Error::Failed(format!("Alipay answered {code}: {message}")));
+        return Err(transient(format!("Alipay answered {code}: {message}")));
     }
     Err(Error::Refused(Refusal { code, message }))
 }
@@ -492,6 +491,9 @@ fn pending(order: &Order) -> Report {
         amount: None,
         at: None,
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     }
 }
 
@@ -509,6 +511,9 @@ fn trade_report(trade: &Value, refund: Option<&str>) -> Option<Report> {
             amount: None,
             at: None,
             refund: Some(number.to_owned()),
+            fee: None,
+            tax: None,
+            extra: String::new(),
         });
     }
     let kind = match trade["trade_status"].as_str()? {
@@ -533,6 +538,9 @@ fn trade_report(trade: &Value, refund: Option<&str>) -> Option<Report> {
             .as_str()
             .and_then(|at| time::parse_plain(at, time::CHINA)),
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     })
 }
 

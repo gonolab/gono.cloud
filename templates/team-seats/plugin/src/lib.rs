@@ -82,17 +82,19 @@ pub fn seat_claims(organization: &Organization) -> Vec<Claim> {
     ]
 }
 
-fn member_reason(reason: MemberReason) -> &'static str {
+fn member_reason(reason: &MemberReason) -> &str {
     match reason {
         MemberReason::Invited => "invited",
         MemberReason::Payer => "payer",
         MemberReason::Left => "left",
         MemberReason::Removed => "removed",
         MemberReason::Dissolved => "dissolved",
+        // A reason of a later server, by its name.
+        MemberReason::Other(other) => &other.name,
     }
 }
 
-fn seat_reason(reason: SeatReason) -> &'static str {
+fn seat_reason(reason: &SeatReason) -> &str {
     match reason {
         SeatReason::Assigned => "assigned",
         SeatReason::Renewed => "renewed",
@@ -102,6 +104,7 @@ fn seat_reason(reason: SeatReason) -> &'static str {
         SeatReason::Reduced => "reduced",
         SeatReason::Lapsed => "lapsed",
         SeatReason::Dissolved => "dissolved",
+        SeatReason::Other(other) => &other.name,
     }
 }
 
@@ -121,7 +124,7 @@ pub fn directory_json(
             "member.joined",
             serde_json::json!({
                 "organization": organization(*id, name),
-                "reason": member_reason(*reason),
+                "reason": member_reason(reason),
             }),
         ),
         EventKind::MemberLeft(MemberEvent {
@@ -132,7 +135,7 @@ pub fn directory_json(
             "member.left",
             serde_json::json!({
                 "organization": organization(*id, name),
-                "reason": member_reason(*reason),
+                "reason": member_reason(reason),
             }),
         ),
         EventKind::SeatAssigned(seat) => ("seat.assigned", seat_facts(seat, organization)),
@@ -158,7 +161,7 @@ fn seat_facts(
     serde_json::json!({
         "organization": organization(seat.organization, &seat.name),
         "tier": seat.tier,
-        "reason": seat_reason(seat.reason),
+        "reason": seat_reason(&seat.reason),
     })
 }
 
@@ -182,6 +185,7 @@ fn post(url: String, event: &Event) -> Result<(), String> {
         url,
         headers,
         body,
+        extra: String::new(),
     })
     .map_err(|error| format!("the directory failed: {error:?}"))?;
     if (200..300).contains(&response.status) {
@@ -232,6 +236,7 @@ mod tests {
             account: 3,
             at: 1_800_000_000,
             kind,
+            extra: String::new(),
         }
     }
 
@@ -264,6 +269,7 @@ mod tests {
             has_email: true,
             language: "en".into(),
             organization: None,
+            extra: String::new(),
         };
         let seat = event(EventKind::SeatRemoved(SeatEvent {
             organization: 7,

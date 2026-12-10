@@ -1,13 +1,30 @@
 {%- extends "account/frame.html" -%}
-{%- block title %}{{ chrome.t.pay_go_title }}{% endblock -%}
+{%- block title %}{% if instructions.is_some() %}{{ chrome.t.pay_instructions_title }}{% else %}{{ chrome.t.pay_go_title }}{% endif %}{% endblock -%}
 {%- block content %}
 <div class="stack">
   <section class="panel" aria-labelledby="go-title">
+    {%- if let Some(text) = instructions %}
+    <div class="panel-head"><div><h2 id="go-title">{{ chrome.t.pay_instructions_title }}</h2></div><a class="btn sm ghost" href="{{ back }}">{{ back_label }}</a></div>
+    <div class="panel-body">
+      <p class="small">{{ chrome.t.pay_instructions_note }}</p>
+      <pre class="command">{{ text }}</pre>
+    </div>
+    {%- else %}
     <div class="panel-head"><div><h2 id="go-title">{{ chrome.t.pay_go_title }}</h2></div><a class="btn sm ghost" href="{{ back }}">{{ back_label }}</a></div>
     <div class="panel-body">
       <p class="small">{{ chrome.t.pay_go_note }}</p>
+      {%- if post %}
+      <form method="post" action="{{ url }}" data-pay-go>
+        {%- for (name, value) in fields %}
+        <input type="hidden" name="{{ name }}" value="{{ value }}">
+        {%- endfor %}
+        <p class="actions"><button class="btn primary" type="submit">{{ chrome.t.pay_go_title }}</button></p>
+      </form>
+      {%- else %}
       <p class="actions"><a class="btn primary" href="{{ url }}" data-pay-go rel="noreferrer">{{ chrome.t.pay_go_title }}</a></p>
+      {%- endif %}
     </div>
+    {%- endif %}
   </section>
 </div>
 {%- endblock %}

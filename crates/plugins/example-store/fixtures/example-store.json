@@ -99,7 +99,7 @@
             },
             "at": 1796696940,
             "expires": 1828232940,
-            "revoked": false
+            "state": "active"
           }
         ]
       }
@@ -151,7 +151,7 @@
             "sku": "com.example.app.pro.year",
             "channel-ref": "T1002",
             "original-ref": "T1001",
-            "revoked": false
+            "state": "active"
           }
         ],
         "answer": {
@@ -175,7 +175,7 @@
         "purchases": [
           {
             "channel-ref": "T1001",
-            "revoked": true
+            "state": {"revoked": {"at": 1796697000, "reason": "refunded"}}
           }
         ],
         "answer": {

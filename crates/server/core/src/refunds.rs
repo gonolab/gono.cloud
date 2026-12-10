@@ -49,6 +49,34 @@ pub enum Effect {
     Shrink,
 }
 
+/// Who refunds an order, as the `order-refunded` event of the product's plugin tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// An admin, in the admin UI or with the CLI.
+    Admin,
+    /// The payment channel reported it, such as a refund made in its dashboard.
+    Channel,
+    /// An app store revoked the purchase.
+    Store,
+    /// The buyer won a dispute (a chargeback) with the channel.
+    Dispute,
+    /// The product's plugin (`commerce.revoke`).
+    Plugin,
+}
+
+impl Origin {
+    /// Its name in the event: `admin`, `channel`, `store`, `dispute` or `plugin`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Channel => "channel",
+            Self::Store => "store",
+            Self::Dispute => "dispute",
+            Self::Plugin => "plugin",
+        }
+    }
+}
+
 impl Effect {
     /// Every effect.
     pub const ALL: [Self; 3] = [Self::Full, Self::Keep, Self::Shrink];
@@ -148,6 +176,8 @@ pub struct NewRefund<'a> {
     pub reason: &'a str,
     /// Who records it.
     pub actor: Actor,
+    /// Who refunds it, for the event of the product's plugin.
+    pub origin: Origin,
     /// The admin who records it, by name, for the audit record.
     pub admin: Option<&'a str>,
     /// The channel's id of the refund, 1 to 128 bytes, if a channel made it.
@@ -381,6 +411,9 @@ pub(crate) async fn refund_in(
                 amount: refund.amount,
                 currency: refund.currency.clone(),
                 full: new.effect == Effect::Full || refunded + new.amount >= order.amount,
+                refund_id: refund.id,
+                effect: new.effect.as_str().to_owned(),
+                origin: new.origin.as_str().to_owned(),
             },
             now,
         )

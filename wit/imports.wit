@@ -17,6 +17,8 @@ interface context {
 
 /// The server log.
 interface log {
+    /// Closed for good: these are the server log's levels, and a finer one would be written as
+    /// one of them.
     enum level {
         debug,
         info,
@@ -52,15 +54,18 @@ interface random {
 
 /// Outgoing HTTPS requests to the hosts the operator allowed (`http_hosts`).
 interface http {
-    use types.{header, method};
+    use types.{extension, header, method};
 
     record request {
+        /// `get` to `delete`; `other` is refused (`forbidden`).
         method: method,
         /// An `https://` URL whose host is one of the plugin's `http_hosts`.
         url: string,
         headers: list<header>,
         /// At most 1 MiB.
         body: list<u8>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     record response {
@@ -68,10 +73,25 @@ interface http {
         /// Names in lower case.
         headers: list<header>,
         body: list<u8>,
+        /// See `extra` in the package's documentation.
+        extra: string,
+    }
+
+    /// A header whose value holds a key of the plugin's configuration (`send-with-secrets`).
+    record secret-header {
+        /// The header's name, such as `authorization`.
+        name: string,
+        /// What comes before the key, such as `Bearer `.
+        prefix: string,
+        /// The name of a key file of the configuration (`[payments.<id>.keys]`) that holds a
+        /// secret (no PEM key or certificate): its text, without the line breaks that end it,
+        /// follows `prefix`. It must be UTF-8 without control characters.
+        key: string,
     }
 
     variant error {
-        /// The URL is not HTTPS, or its host is not in `http_hosts`.
+        /// The URL is not HTTPS, its host is not in `http_hosts`, the method is `other`, or a
+        /// secret header names no secret of the configuration.
         forbidden(string),
         /// No complete answer within 10 seconds.
         timeout,
@@ -79,18 +99,26 @@ interface http {
         too-large,
         /// The name lookup, the connection, TLS or HTTP failed.
         failed(string),
+        /// An error of a later server. A plugin treats one it does not know as `failed`.
+        other(extension),
     }
 
     /// Sends `request` and returns the answer, whatever its status. Redirects are followed
     /// only to the same host, at most five; a redirect elsewhere is returned as the answer.
     /// The first request of a call lengthens its deadline from 5 to 30 seconds.
     send: func(request: request) -> result<response, error>;
+
+    /// Sends `request` as `send` does, with `secrets` added to its headers: the server puts
+    /// each key's text into its header, so the plugin authenticates to an API (such as
+    /// `authorization: Bearer <key>`) without ever seeing the key. Redirects keep the headers,
+    /// to the same host only.
+    send-with-secrets: func(request: request, secrets: list<secret-header>) -> result<response, error>;
 }
 
 /// Hashes, signatures and encryption, with keys the server holds: a plugin names a key of its
 /// configuration (`[payments.<id>.keys]`) and never sees its bytes.
 interface crypto {
-    use types.{timestamp};
+    use types.{extension, timestamp};
 
     /// A symmetric key.
     variant secret {
@@ -98,6 +126,8 @@ interface crypto {
         named(string),
         /// Bytes of the plugin's own, such as a key derived from a named one.
         bytes(list<u8>),
+        /// A form of a later server; this one answers `unsupported`.
+        other(extension),
     }
 
     /// A public key to verify with.
@@ -109,6 +139,8 @@ interface crypto {
         pem(string),
         /// A DER SubjectPublicKeyInfo, such as `certificate.spki`.
         spki(list<u8>),
+        /// A form of a later server, such as a JWK; this one answers `unsupported`.
+        other(extension),
     }
 
     /// A certificate to trust or to check.
@@ -119,9 +151,11 @@ interface crypto {
         pem(string),
         /// DER bytes of one certificate (the `x5c` entries of a JWS, decoded).
         der(list<u8>),
+        /// A form of a later server; this one answers `unsupported`.
+        other(extension),
     }
 
-    enum signature-algorithm {
+    variant signature-algorithm {
         /// RSA PKCS#1 v1.5 with SHA-256 (`RS256`; WeChat Pay, Alipay).
         rsa-pkcs1-sha256,
         /// RSA-PSS with SHA-256 and a 32-byte salt (`PS256`).
@@ -132,19 +166,27 @@ interface crypto {
         ecdsa-p256-sha256-fixed,
         /// Ed25519.
         ed25519,
+        /// An algorithm of a later server, such as `rsa-pss-sha512`; this one answers
+        /// `unsupported`.
+        other(extension),
     }
 
     /// How `keyed-digest` digests.
-    enum keyed-digest-algorithm {
+    variant keyed-digest-algorithm {
         /// MD5 of the data and the key.
         md5,
         /// HMAC-SHA256 of the data and the key, keyed with the key.
         hmac-sha256,
+        /// An algorithm of a later server; this one answers `unsupported`.
+        other(extension),
     }
 
-    enum aead-algorithm {
+    variant aead-algorithm {
         /// AES-256-GCM: a 32-byte key, a 12-byte nonce, a 16-byte tag after the ciphertext.
         aes-256-gcm,
+        /// An algorithm of a later server, such as `chacha20-poly1305`; this one answers
+        /// `unsupported`.
+        other(extension),
     }
 
     variant error {
@@ -158,6 +200,10 @@ interface crypto {
         decrypt-failed,
         /// The certificate chain does not verify.
         untrusted(string),
+        /// The server has no such algorithm or form of key: an `other` it does not know.
+        unsupported(string),
+        /// An error of a later server. A plugin treats one it does not know as a failure.
+        other(extension),
     }
 
     /// What a verified certificate says.
@@ -172,6 +218,8 @@ interface crypto {
         not-after: timestamp,
         /// The DER SubjectPublicKeyInfo: verify signatures with `public-key::spki`.
         spki: list<u8>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     sha256: func(data: list<u8>) -> list<u8>;
@@ -205,7 +253,7 @@ interface crypto {
 /// Marks of work done once, such as an event handled, should expire (a few weeks after the
 /// event), so that they make room for later ones.
 interface store {
-    use types.{timestamp};
+    use types.{extension, timestamp};
 
     variant error {
         /// The key is empty or longer than 255 bytes.
@@ -214,6 +262,8 @@ interface store {
         too-large,
         /// The plugin holds 100 000 keys already.
         full,
+        /// An error of a later server. A plugin treats one it does not know as a failure.
+        other(extension),
     }
 
     /// The value of `key`, unless it is missing or expired.
@@ -236,7 +286,7 @@ interface store {
 
 /// The accounts of the server, read-only.
 interface accounts {
-    use types.{account-id, organization, timestamp};
+    use types.{account-id, extension, organization, timestamp};
 
     record account {
         id: account-id,
@@ -251,6 +301,8 @@ interface accounts {
         /// buys belongs to it, nobody signs in as it, and the organization's payer acts for it.
         /// None for a person's account.
         organization: option<organization>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// What an account stores and the quota it has (template T4): one quota over its files,
@@ -269,6 +321,8 @@ interface accounts {
         read-only: bool,
         /// The grace period that runs, if any.
         grace: option<grace>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     variant quota-source {
@@ -280,6 +334,9 @@ interface accounts {
         default,
         /// Nothing limits the account.
         unlimited,
+        /// A source of a later server. A plugin treats one it does not know as `admin`: the
+        /// quota is set, by something other than a tier of its product.
+        other(extension),
     }
 
     record quota-tier {
@@ -300,7 +357,7 @@ interface accounts {
         ends-at: timestamp,
     }
 
-    enum grace-reason {
+    variant grace-reason {
         /// It stores more than its quota, such as after a larger plan lapsed.
         quota,
         /// It stores files while the file services a tier gave it lapsed: they are closed until
@@ -309,6 +366,8 @@ interface accounts {
         /// It stores files while the file services its metered usage gave it are closed: its
         /// credits ran out, its cap is reached or a bill is overdue.
         unfunded,
+        /// A reason of a later server. A plugin treats one it does not know as `quota`.
+        other(extension),
     }
 
     /// The account, unless there is none of that id (any longer).
@@ -322,13 +381,19 @@ interface accounts {
 /// and `revoke` need `allow_grant = true` in the product's configuration, and the audit log
 /// records them as the plugin's.
 interface commerce {
-    use types.{account-id, entitlement, money, order-kind, timestamp};
+    use types.{account-id, entitlement, extension, money, order-kind, timestamp};
 
-    enum order-status {
+    variant order-status {
+        /// Placed, not paid yet.
         pending,
+        /// Paid (refunds of part of it included).
         paid,
+        /// Refunded with everything it gave taken back.
         refunded,
+        /// Closed unpaid.
         closed,
+        /// A status of a later server. A plugin treats one it does not know as `closed`.
+        other(extension),
     }
 
     record order {
@@ -355,6 +420,8 @@ interface commerce {
         updated: timestamp,
         /// When it was paid; none while it is pending, or once closed unpaid.
         paid-at: option<timestamp>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     variant error {
@@ -368,6 +435,8 @@ interface commerce {
         unknown-order,
         /// The request breaks a rule of the engine, such as fewer seats than devices.
         invalid(string),
+        /// An error of a later server. A plugin treats one it does not know as `invalid`.
+        other(extension),
     }
 
     /// The account's entitlement to the product, if it ever had one.
@@ -379,6 +448,12 @@ interface commerce {
     /// Grants `plan` to the account as an admin would; `reference` (at most 64 bytes) is kept
     /// with the grant, such as the plugin's own id of what it is for. A credits plan is refused
     /// (`invalid`): credits are bought, and only a paid order tops them up.
+    ///
+    /// Idempotent by `reference`: when the plugin granted the account a plan of the product
+    /// with the same non-empty reference before, it grants nothing again and returns the
+    /// entitlement as it is now (whatever plan this call names). So a plugin that grants for
+    /// an outside event (a partner's order, a webhook) passes that event's id and may call
+    /// again after a failure. An empty reference grants each time.
     grant: func(account: account-id, plan: string, reference: string) -> result<entitlement, error>;
 
     /// Sets the seats of the account's entitlement.
@@ -394,8 +469,12 @@ interface commerce {
 /// What the WeChat mini program's virtual payment (虚拟支付) needs from the server, without
 /// handing over the mini program's AppSecret or the session keys of its users. Only when
 /// `[wechat]` is configured and the channel is allowed to use it.
+///
+/// It is part of the `payment` world, which stays generic all the same: a component that does
+/// not use it does not import it, and the server provides it to every payment plugin (answering
+/// `not-allowed` unless the channel has `wechat = true`).
 interface wechat {
-    use types.{account-id};
+    use types.{account-id, extension};
 
     variant error {
         /// `[wechat]` is not configured, or the channel may not use it.
@@ -404,6 +483,8 @@ interface wechat {
         no-session,
         /// WeChat's API failed.
         failed(string),
+        /// An error of a later server. A plugin treats one it does not know as `failed`.
+        other(extension),
     }
 
     /// An access token of the mini program, valid for a few minutes at least.

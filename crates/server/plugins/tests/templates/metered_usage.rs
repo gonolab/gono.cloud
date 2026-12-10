@@ -47,6 +47,7 @@ fn event(id: i64, account: i64, kind: EventKind) -> Event {
         account,
         at: NOW,
         kind,
+        extra: String::new(),
     }
 }
 

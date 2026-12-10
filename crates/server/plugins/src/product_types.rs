@@ -9,11 +9,13 @@ use wasmtime::component::{ComponentType, Lift, Lower};
 types_only_interface!("gono:commerce/product-types@1.0.0");
 
 pub use crate::types::{
-    AccountId, Client, Entitlement, Header, Method, Money, OrderKind, Organization, Timestamp,
+    AccountId, Client, Entitlement, Extension, Header, Method, Money, OrderKind, Organization,
+    Timestamp,
 };
 
 /// An order about to be placed (`may-buy`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
@@ -34,6 +36,22 @@ pub struct Purchase {
     /// The organization `account` is the holder of, when an organization buys.
     #[serde(default)]
     pub organization: Option<Organization>,
+    /// Of an organization's purchase: its payer, who buys for it.
+    #[serde(default)]
+    pub acting: Option<AccountId>,
+    /// The buyer signs auto-renewal with it.
+    #[cfg_attr(feature = "runtime", component(name = "auto-renew"))]
+    #[serde(default)]
+    pub auto_renew: bool,
+    /// The coupon code the buyer entered.
+    #[serde(default)]
+    pub coupon: Option<String>,
+    /// The language of the buyer's page: `en` or `zh`.
+    #[serde(default = "english")]
+    pub language: String,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// A paid top-up of prepaid credits about to be credited (`top-up-bonus`).
@@ -51,6 +69,9 @@ pub struct TopUp {
     pub credits: Money,
     /// What the buyer paid.
     pub paid: Money,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// Credits a plugin adds to a top-up (`top-up-bonus`).
@@ -64,6 +85,9 @@ pub struct Bonus {
     /// Minor units of the top-up's currency.
     pub amount: i64,
     pub note: Option<String>,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// Where a grant comes from.
@@ -86,9 +110,9 @@ pub enum GrantSource {
     Plugin,
     #[cfg_attr(feature = "runtime", component(name = "trial"))]
     Trial,
-    /// A source of a later server, by name.
+    /// A source of a later server.
     #[cfg_attr(feature = "runtime", component(name = "other"))]
-    Other(String),
+    Other(Extension),
 }
 
 /// A grant about to be made (`adjust-grant`, `redeem`).
@@ -114,10 +138,17 @@ pub struct Grant {
     pub quantity: u32,
     pub reference: String,
     pub note: Option<String>,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 fn one() -> u32 {
     1
+}
+
+fn english() -> String {
+    "en".to_owned()
 }
 
 /// A device of the product (`licence-claims`).
@@ -148,6 +179,9 @@ pub struct Licence {
     /// The organization whose entitlement it uses through a seat.
     #[serde(default)]
     pub organization: Option<Organization>,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// A field a plugin adds to licence tokens; `value` is JSON.
@@ -173,6 +207,30 @@ pub struct CodeInfo {
     pub batch: i64,
     pub plan: String,
     pub note: String,
+    /// The language of the page it is redeemed on: `en` or `zh`.
+    #[serde(default = "english")]
+    pub language: String,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
+}
+
+/// Text that is no code of the engine, being redeemed (`redeem-foreign`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(ComponentType, Lift, Lower),
+    component(record)
+)]
+pub struct ForeignCode {
+    pub text: String,
+    pub account: AccountId,
+    /// The language of the page it is redeemed on: `en` or `zh`.
+    #[serde(default = "english")]
+    pub language: String,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// Who sent a request to `handle`, as the host authenticated them.
@@ -190,6 +248,9 @@ pub enum Principal {
     Visitor(AccountId),
     #[cfg_attr(feature = "runtime", component(name = "device"))]
     Device(DevicePrincipal),
+    /// A principal of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// A device of the product, signed in with its app password.
@@ -205,14 +266,13 @@ pub struct DevicePrincipal {
 }
 
 /// Where a request to `handle` came in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum Surface {
     /// `/products/<product>/x/<path>`.
     #[cfg_attr(feature = "runtime", component(name = "web"))]
@@ -220,6 +280,9 @@ pub enum Surface {
     /// `/gono/v1/products/<product>/x/<path>`.
     #[cfg_attr(feature = "runtime", component(name = "api"))]
     Api,
+    /// A surface of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// A request to `handle`.
@@ -241,6 +304,9 @@ pub struct Request {
     pub principal: Principal,
     pub language: String,
     pub client: Client,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// The answer of `handle`.
@@ -260,6 +326,9 @@ pub enum Response {
     Redirect(String),
     #[cfg_attr(feature = "runtime", component(name = "not-found"))]
     NotFound,
+    /// An answer of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// A JSON answer: status and body.
@@ -272,6 +341,9 @@ pub enum Response {
 pub struct JsonResponse {
     pub status: u16,
     pub body: String,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// A page the host renders in its layout.
@@ -285,6 +357,9 @@ pub struct Page {
     pub title: String,
     pub status: u16,
     pub blocks: Vec<Block>,
+    /// JSON extension fields (`extra` in the WIT): empty means none.
+    #[serde(default)]
+    pub extra: String,
 }
 
 /// A part of a page: Markdown or a widget of the host.
@@ -312,17 +387,19 @@ pub enum Block {
     Price(Price),
     #[cfg_attr(feature = "runtime", component(name = "poll"))]
     Poll(Poll),
+    /// A block of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// How a button looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum ButtonStyle {
     #[cfg_attr(feature = "runtime", component(name = "primary"))]
     Primary,
@@ -330,6 +407,9 @@ pub enum ButtonStyle {
     Secondary,
     #[cfg_attr(feature = "runtime", component(name = "danger"))]
     Danger,
+    /// A style of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// What a button does: follow a link, or post to a path of the plugin.
@@ -345,6 +425,9 @@ pub enum ButtonAction {
     Link(String),
     #[cfg_attr(feature = "runtime", component(name = "post"))]
     Post(String),
+    /// An action of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// A button widget.
@@ -409,6 +492,9 @@ pub enum FieldKind {
     Select(Vec<Choice>),
     #[cfg_attr(feature = "runtime", component(name = "checkbox"))]
     Checkbox,
+    /// A kind of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// The bounds of a number field.
@@ -448,14 +534,13 @@ pub struct Qr {
 }
 
 /// The kind of a notice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "runtime",
     derive(ComponentType, Lift, Lower),
-    component(enum)
+    component(variant)
 )]
-#[repr(u8)]
 pub enum NoticeKind {
     #[cfg_attr(feature = "runtime", component(name = "info"))]
     Info,
@@ -465,6 +550,9 @@ pub enum NoticeKind {
     Warning,
     #[cfg_attr(feature = "runtime", component(name = "error"))]
     Error,
+    /// A kind of a later server.
+    #[cfg_attr(feature = "runtime", component(name = "other"))]
+    Other(Extension),
 }
 
 /// A notice widget, in the host's flash styles.

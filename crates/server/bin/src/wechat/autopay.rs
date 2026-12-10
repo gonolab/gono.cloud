@@ -208,7 +208,7 @@ pub async fn sign(
         product: &product.slug,
         cap: request.cap,
         channel: &request.channel,
-        client: Client::MiniProgram,
+        client: Client::WechatMiniProgram,
         ip: client,
         openid: openid.as_deref(),
         lang: Lang::Zh,
@@ -220,7 +220,7 @@ pub async fn sign(
             let call = match &action {
                 Action::ClientCall(_) => payment_json(&action),
                 // Not for the mini program: the channel answered for a browser.
-                Action::Qr(_) | Action::Redirect(_) => Value::Null,
+                _ => Value::Null,
             };
             json(
                 StatusCode::CREATED,

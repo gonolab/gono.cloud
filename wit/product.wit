@@ -2,13 +2,13 @@ package gono:commerce@1.0.0;
 
 /// The types of the `product` world's exports.
 interface product-types {
-    use types.{account-id, client, entitlement, header, method, money, order-kind, organization, timestamp};
+    use types.{account-id, client, entitlement, extension, header, method, money, order-kind, organization, timestamp};
 
     /// What an account is about to buy (`may-buy`).
     record purchase {
         account: account-id,
-        /// What the order buys: `plan`, `upgrade`, `seats`, `codes` or `credits` (bills are
-        /// paid without asking). A free trial is a `plan`.
+        /// What the order buys: `plan`, `upgrade`, `seats`, `codes` or `credits`. Never `bill`:
+        /// a bill is paid without asking. A free trial is a `plan`.
         kind: order-kind,
         /// The plan bought; of add-on seats, the plan that runs.
         plan: string,
@@ -16,7 +16,9 @@ interface product-types {
         tier: string,
         /// Add-on seats or codes: how many; 1 otherwise.
         quantity: u32,
-        /// The payment channel the buyer chose (`[payments.<id>]`); empty for a free trial.
+        /// The payment channel the buyer chose (`[payments.<id>]`). Of a free trial: the
+        /// channel of the auto-renewal whose signing starts it, empty for a trial started
+        /// without one.
         channel: string,
         /// The price the order will have; 0 (and an empty currency) for a free trial.
         price: money,
@@ -24,6 +26,19 @@ interface product-types {
         /// Set when `account` is an organization's holder (template T6): the organization buys,
         /// through its payer. None when a person buys for itself.
         organization: option<organization>,
+        /// Of an organization's purchase: the person who buys for it, its payer. None when a
+        /// person buys for itself.
+        acting: option<account-id>,
+        /// The buyer signs auto-renewal with it: the order is the first of a mandate, or the
+        /// free trial starts when the mandate is signed.
+        auto-renew: bool,
+        /// The coupon code the buyer entered, as the server found it valid; `price` is after
+        /// it.
+        coupon: option<string>,
+        /// The language of the buyer's page, `en` or `zh`: a refusal's message is shown in it.
+        language: string,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// A paid top-up of prepaid credits, about to be credited (`top-up-bonus`, template T5).
@@ -38,6 +53,8 @@ interface product-types {
         credits: money,
         /// What the buyer paid: less than `credits` with a coupon.
         paid: money,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// Credits a plugin adds to a top-up, for free (`top-up-bonus`).
@@ -48,6 +65,8 @@ interface product-types {
         /// Kept with the top-up in the ledger, which the account and the admins see: at most 200
         /// characters.
         note: option<string>,
+        /// See `extra` in the package's documentation. The server reads no key of it.
+        extra: string,
     }
 
     /// Where a grant comes from.
@@ -62,9 +81,9 @@ interface product-types {
         plugin,
         /// A free trial.
         trial,
-        /// A source of a later server that this version of the package has no case for, by its
-        /// name in lower case.
-        other(string),
+        /// A source of a later server. A plugin treats one it does not know as `admin`: a
+        /// grant it has no part in.
+        other(extension),
     }
 
     /// What the engine is about to grant: a plan's time and the seats of the entitlement.
@@ -72,7 +91,9 @@ interface product-types {
         account: account-id,
         plan: string,
         tier: string,
-        /// The time granted: months and days, added to the later of now and `paid-until`.
+        /// The time granted: months and days, added to the later of now and `paid-until`. Of
+        /// an order of several units (a store purchase), the time of one: the engine grants
+        /// the answer's time `quantity` times over.
         months: u32,
         days: u32,
         /// The seats the entitlement has afterwards.
@@ -81,7 +102,8 @@ interface product-types {
         /// Of a paid order's grant (`source` `order`): what the order buys, `plan` or
         /// `upgrade`. None for other sources.
         kind: option<order-kind>,
-        /// How many of `plan` the order buys: 1, as for every other source.
+        /// How many of `plan` the order buys: more than 1 only for a store purchase of several
+        /// units; 1 for every other source.
         quantity: u32,
         /// Of an order: its id in decimal. Of a code: its batch's name. Of the plugin: its
         /// reference. Of a trial that signing auto-renewal started: the mandate's number. Empty
@@ -89,6 +111,9 @@ interface product-types {
         reference: string,
         /// A note kept with the grant in the audit log, at most 200 characters.
         note: option<string>,
+        /// See `extra` in the package's documentation. Of a grant a hook returns, the server
+        /// reads no key of it.
+        extra: string,
     }
 
     /// A device of the account that asks for a licence.
@@ -119,6 +144,8 @@ interface product-types {
         /// Set when `entitlement` is an organization's that the account uses through a seat
         /// (template T6); none when it is the account's own.
         organization: option<organization>,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// An activation code of the engine that an account redeems.
@@ -129,6 +156,23 @@ interface product-types {
         plan: string,
         /// The batch's note, as its creator wrote it.
         note: string,
+        /// The language of the page the account redeems it on, `en` or `zh`: a refusal's
+        /// message is shown in it.
+        language: string,
+        /// See `extra` in the package's documentation.
+        extra: string,
+    }
+
+    /// Text an account redeems that is no code of the engine (`redeem-foreign`).
+    record foreign-code {
+        /// As the account typed it, trimmed: 1 to 256 bytes.
+        text: string,
+        account: account-id,
+        /// The language of the page it is redeemed on, `en` or `zh`: a refusal's message is
+        /// shown in it.
+        language: string,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// Who sends a request to the plugin's endpoints, as the server authenticated them. The
@@ -140,6 +184,8 @@ interface product-types {
         visitor(account-id),
         /// A device of the product, with its app password (as on the account API).
         device(device-principal),
+        /// A kind of a later server. A plugin treats one it does not know as `nobody`.
+        other(extension),
     }
 
     record device-principal {
@@ -148,11 +194,13 @@ interface product-types {
     }
 
     /// Where a request to the plugin came in.
-    enum surface {
+    variant surface {
         /// `/products/<product>/x/<path>`: pages for browsers.
         web,
         /// `/gono/v1/products/<product>/x/<path>`: JSON for the product's apps.
         api,
+        /// A surface of a later server. A plugin answers `not-found` to one it does not know.
+        other(extension),
     }
 
     /// A request to the plugin's endpoints.
@@ -171,6 +219,8 @@ interface product-types {
         /// The language of the answer: `en` or `zh`.
         language: string,
         client: client,
+        /// See `extra` in the package's documentation.
+        extra: string,
     }
 
     /// The answer of an endpoint.
@@ -183,12 +233,18 @@ interface product-types {
         redirect(string),
         /// `404 Not Found` in the site's style.
         not-found,
+        /// An answer of a later server. This server answers it as it does a plugin that
+        /// failed: `502` with an error page (on `api`, the JSON error `plugin_failed`), and
+        /// logs it.
+        other(extension),
     }
 
     record json-response {
         status: u16,
         /// JSON text.
         body: string,
+        /// See `extra` in the package's documentation. The server reads no key of it.
+        extra: string,
     }
 
     /// A page: blocks of Markdown and widgets that the server renders, in order.
@@ -198,6 +254,8 @@ interface product-types {
         /// `200` usually; `400` for a form with errors, and so on.
         status: u16,
         blocks: list<block>,
+        /// See `extra` in the package's documentation. The server reads no key of it.
+        extra: string,
     }
 
     variant block {
@@ -210,12 +268,16 @@ interface product-types {
         table(table),
         price(price),
         poll(poll),
+        /// A block of a later server. This server leaves it out of the page and logs it.
+        other(extension),
     }
 
-    enum button-style {
+    variant button-style {
         primary,
         secondary,
         danger,
+        /// A style of a later server. This server draws it as `secondary`.
+        other(extension),
     }
 
     variant button-action {
@@ -224,6 +286,8 @@ interface product-types {
         link(string),
         /// A form that posts to a path below the plugin's (`x/...`), with the CSRF token.
         post(string),
+        /// An action of a later server. This server leaves the button out and logs it.
+        other(extension),
     }
 
     record button {
@@ -262,6 +326,8 @@ interface product-types {
         number(number-range),
         select(list<choice>),
         checkbox,
+        /// A kind of a later server. This server draws it as `text`.
+        other(extension),
     }
 
     record number-range {
@@ -280,11 +346,13 @@ interface product-types {
         caption: option<string>,
     }
 
-    enum notice-kind {
+    variant notice-kind {
         info,
         success,
         warning,
         error,
+        /// A kind of a later server. This server draws it as `info`.
+        other(extension),
     }
 
     record notice {
@@ -313,7 +381,7 @@ interface product-types {
 
 /// The events the engine delivers to the product's plugin (`on-event`).
 interface events {
-    use types.{account-id, money, order-kind, timestamp};
+    use types.{account-id, extension, money, order-kind, timestamp};
     use product-types.{grant-source};
 
     record event {
@@ -324,6 +392,9 @@ interface events {
         /// When it happened.
         at: timestamp,
         kind: event-kind,
+        /// See `extra` in the package's documentation: facts of `kind` that its record has no
+        /// field for.
+        extra: string,
     }
 
     variant event-kind {
@@ -360,9 +431,10 @@ interface events {
         /// The account's seat of the product ended: what it gave ends (services at once,
         /// licence tokens when they expire).
         seat-removed(seat-event),
-        /// An event of a later server that this version of the package has no case for, or
-        /// one with a reason it has no case for. A plugin ignores those it does not know.
-        other(other-event),
+        /// An event of a later server. Its name is the server's name of its kind, such as
+        /// `order.paid`; its data the event's facts, a JSON object with the fields of its kind in
+        /// `snake_case`. A plugin ignores those it does not know.
+        other(extension),
     }
 
     record order-paid {
@@ -384,6 +456,40 @@ interface events {
         refund: money,
         /// The whole price was refunded.
         full: bool,
+        /// The refund's id, unique among the server's refunds.
+        refund-id: s64,
+        /// What the refund did to what the order gave.
+        effect: refund-effect,
+        /// Who refunded it.
+        origin: refund-origin,
+    }
+
+    /// What a refund did to what its order gave.
+    variant refund-effect {
+        /// It was taken back: the time, seats, codes or credits the order gave.
+        full,
+        /// The time it gave was shortened in proportion to the amount refunded.
+        shrink,
+        /// What it gave stays: a refund of goodwill.
+        keep,
+        /// An effect of a later server. A plugin treats one it does not know as `keep`.
+        other(extension),
+    }
+
+    /// Who refunded an order.
+    variant refund-origin {
+        /// An admin, in the admin UI or with the CLI.
+        admin,
+        /// The payment channel reported it, such as a refund made in its dashboard.
+        channel,
+        /// An app store revoked the purchase.
+        store,
+        /// The buyer won a dispute (a chargeback) with the channel.
+        dispute,
+        /// The product's plugin (`commerce.revoke`).
+        plugin,
+        /// An origin of a later server.
+        other(extension),
     }
 
     record entitlement-granted {
@@ -432,14 +538,6 @@ interface events {
         amount: money,
     }
 
-    /// An event as the server keeps it (`other`).
-    record other-event {
-        /// Its kind, such as `order.paid` or `member.joined`.
-        name: string,
-        /// Its facts: a JSON object, with the fields of its kind in `snake_case`.
-        json: string,
-    }
-
     /// `member-joined` and `member-left`.
     record member-event {
         /// The organization's id.
@@ -449,7 +547,7 @@ interface events {
         reason: member-reason,
     }
 
-    enum member-reason {
+    variant member-reason {
         /// Joined: it accepted an invitation.
         invited,
         /// Joined: an admin made it the payer.
@@ -460,6 +558,8 @@ interface events {
         removed,
         /// Left: the organization was dissolved.
         dissolved,
+        /// A reason of a later server.
+        other(extension),
     }
 
     /// `seat-assigned` and `seat-removed`.
@@ -475,7 +575,7 @@ interface events {
         reason: seat-reason,
     }
 
-    enum seat-reason {
+    variant seat-reason {
         /// Assigned: the payer or an admin assigned it.
         assigned,
         /// Assigned: the organization's entitlement is active again (renewed), and the seat was
@@ -495,6 +595,8 @@ interface events {
         lapsed,
         /// Removed: the organization was dissolved.
         dissolved,
+        /// A reason of a later server.
+        other(extension),
     }
 }
 
@@ -507,7 +609,10 @@ interface may-buy {
 }
 
 /// Before any grant (an admin's, a code's, an order's, a trial's). It may change the time,
-/// the seats and the note; other changes are ignored. Without it: unchanged.
+/// the seats and the note; other changes are ignored. Months and days both 0 keep the time
+/// proposed; either longer than a plan may be (120 months, 3660 days) is cut to that. Seats
+/// are taken if they changed and are 1 to 50. The note is cut to 200 characters without
+/// control characters. Without it: unchanged.
 interface adjust-grant {
     use product-types.{grant};
 
@@ -524,8 +629,10 @@ interface top-up-bonus {
     top-up-bonus: func(top-up: top-up) -> bonus;
 }
 
-/// When a licence token is signed: fields it carries in addition to the engine's. Without it:
-/// none.
+/// When a licence token is signed: fields it carries in addition to the engine's. At most 16
+/// fields of at most 2048 bytes together (names and JSON values); a field of an invalid name,
+/// one of the engine's, given twice, whose value is not JSON or beyond those limits is left out
+/// and logged. Without it: none.
 interface licence-claims {
     use product-types.{claim, licence};
 
@@ -533,7 +640,8 @@ interface licence-claims {
 }
 
 /// After the engine found a valid, unused code of the product: `grant` is what the code gives
-/// by itself. Without it: that grant.
+/// by itself. What the engine takes of the answer is as of `adjust-grant`. Without it: that
+/// grant.
 interface redeem {
     use types.{refusal};
     use product-types.{code-info, grant};
@@ -543,12 +651,16 @@ interface redeem {
 
 /// For text that is no code of the engine, such as a partner's code the plugin verifies
 /// itself: `none` when the text is not the plugin's either. The plugin records the codes it
-/// accepted (`store`) so that each is used once. Without it: not accepted.
+/// accepted (`store`) so that each is used once. Of the grant, the server takes `plan` (one
+/// of the product's: another fails the redemption as an error of the plugin), `months`,
+/// `days`, `seats` and `note` (as of `adjust-grant`), and `reference` (cut to 64 characters);
+/// the other fields are its own. The grant is then adjusted (`adjust-grant`) as any other.
+/// Without it: not accepted.
 interface redeem-foreign {
-    use types.{account-id, refusal};
-    use product-types.{grant};
+    use types.{refusal};
+    use product-types.{foreign-code, grant};
 
-    redeem-foreign: func(text: string, account: account-id) -> result<option<grant>, refusal>;
+    redeem-foreign: func(code: foreign-code) -> result<option<grant>, refusal>;
 }
 
 /// The events of the product, at least once each, in order per account. An error is retried

@@ -304,7 +304,7 @@ fn wechat_fixture() -> Value {
             {"call": "methods", "client": "mobile-browser", "language": "en",
              "expect": [{"id": "h5", "kind": "redirect", "label": "WeChat Pay"}]},
             {"call": "methods", "client": "wechat-browser", "language": "zh", "expect": []},
-            {"call": "methods", "client": "mini-program", "language": "zh",
+            {"call": "methods", "client": "wechat-mini-program", "language": "zh",
              "expect": [{"id": "jsapi", "kind": "client-call"}]},
             {"call": "create", "order": order(9800), "method": "native",
              "return-url": "https://cloud.example.com/account/orders/1?check=1",
@@ -317,7 +317,7 @@ fn wechat_fixture() -> Value {
             // Checked by the test: the parameters of wx.requestPayment and their signature.
             {"call": "create", "order": order(9800), "method": "jsapi",
              "return-url": "https://cloud.example.com/account/orders/1?check=1",
-             "payer": payer("mini-program", Some("oTEST0000000000000000000001"))},
+             "payer": payer("wechat-mini-program", Some("oTEST0000000000000000000001"))},
             {"call": "create", "order": {"id": 1, "number": ORDER, "account": 42,
                 "product": "example-app", "plan": "year", "description": "x",
                 "price": {"amount": 499, "currency": "USD"}, "created": NOW, "expires": NOW + 1800,
@@ -350,7 +350,7 @@ fn wechat_fixture() -> Value {
                 "amount": {"amount": 9800, "currency": "CNY"}}}},
             {"call": "query", "order": order(9800), "expect": {"ok": {"kind": "pending"}}},
             {"call": "query", "order": order(9800),
-             "expect": {"err": {"failed": "the signature does not verify"}}},
+             "expect": {"err": {"failed": {"message": "the signature does not verify"}}}},
             {"call": "close", "order": order(9800), "expect": {"ok": null}},
             {"call": "refund", "order": order(9800),
              "refund": {"number": REFUND, "amount": {"amount": 100, "currency": "CNY"},
@@ -644,11 +644,11 @@ fn wechat_papay_fixture() -> Value {
             // Checked by the test: wx.requestPayment's parameters and their signature.
             {"call": "mandate-create", "mandate": mandate(None), "first": order(9800),
              "return-url": "https://cloud.example.com/account/orders/1?check=1",
-             "payer": payer("mini-program", Some("oTEST0000000000000000000001"))},
+             "payer": payer("wechat-mini-program", Some("oTEST0000000000000000000001"))},
             // Checked by the test: wx.navigateToMiniProgram's data and its signature.
             {"call": "mandate-create", "mandate": mandate(None), "first": null,
              "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7",
-             "payer": payer("mini-program", Some("oTEST0000000000000000000001"))},
+             "payer": payer("wechat-mini-program", Some("oTEST0000000000000000000001"))},
             {"call": "mandate-create", "mandate": mandate(None), "first": null,
              "return-url": "https://cloud.example.com/account/purchase/example-app?renewal=7",
              "payer": payer("wechat-browser", None),
@@ -695,7 +695,7 @@ fn wechat_papay_fixture() -> Value {
             {"call": "notification", "request": v2_notification(&signed, true),
              "expect": {"reports": [], "mandates": [], "answer": {"status": 400}}},
             {"call": "query", "order": renewal_order(),
-             "expect": {"err": {"failed": "the signature of WeChat Pay's answer does not verify"}}},
+             "expect": {"err": {"failed": {"message": "the signature of WeChat Pay's answer does not verify"}}}},
         ],
     })
 }
@@ -912,7 +912,7 @@ fn alipay_fixture() -> Value {
             {"call": "methods", "client": "mobile-browser", "language": "en",
              "expect": [{"id": "wap", "kind": "redirect", "label": "Alipay"}]},
             {"call": "methods", "client": "wechat-browser", "language": "zh", "expect": []},
-            {"call": "methods", "client": "mini-program", "language": "zh", "expect": []},
+            {"call": "methods", "client": "wechat-mini-program", "language": "zh", "expect": []},
             // Checked by the test: the gateway's URL and its signature.
             {"call": "create", "order": order(9800), "method": "page",
              "return-url": "https://cloud.example.com/account/orders/1?check=1",
@@ -937,7 +937,7 @@ fn alipay_fixture() -> Value {
                 "amount": {"amount": 9800, "currency": "CNY"}, "at": NOW - 30}}},
             {"call": "query", "order": order(9800), "expect": {"ok": {"kind": "pending"}}},
             {"call": "query", "order": order(9800),
-             "expect": {"err": {"failed": "the signature does not verify"}}},
+             "expect": {"err": {"failed": {"message": "the signature does not verify"}}}},
             {"call": "close", "order": order(9800), "expect": {"ok": null}},
             {"call": "refund", "order": order(9800),
              "refund": {"number": REFUND, "amount": {"amount": 100, "currency": "CNY"},

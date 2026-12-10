@@ -56,8 +56,9 @@ use gono_server_core::{
 use gono_server_plugins::{
     Payment, Plugins,
     payment_types::{
-        Action, Client, Error as ChannelError, Method, MethodKind, Money, NotificationRequest,
-        Order as ChannelOrder, Payer, RefundRequest, Report, ReportKind,
+        Action, Client, Error as ChannelError, Method, MethodKind, MethodRequest, Money,
+        NotificationRequest, Order as ChannelOrder, Payer, Purpose, RefundRequest, Report,
+        ReportKind,
     },
 };
 use tokio::task::JoinHandle;
@@ -220,7 +221,7 @@ pub(crate) fn hook_client(client: &Client) -> gono_server_core::hooks::Client {
         Client::Browser | Client::Other(_) => Hook::Browser,
         Client::MobileBrowser => Hook::MobileBrowser,
         Client::WechatBrowser => Hook::WechatBrowser,
-        Client::MiniProgram => Hook::MiniProgram,
+        Client::WechatMiniProgram => Hook::WechatMiniProgram,
         Client::App => Hook::App,
     }
 }
@@ -244,6 +245,8 @@ pub enum Outcome {
     RefundPending,
     /// The channel refused a refund.
     RefundFailed,
+    /// A dispute was opened or won: noted in the audit log, nothing else changed.
+    Disputed,
     /// The report was not acted on, for this reason (logged).
     Ignored(&'static str),
 }
@@ -345,16 +348,24 @@ impl Engine {
     }
 
     /// The methods to offer for `sale` in `currency` to `client`, channel by channel in the
-    /// sale's order. A channel whose plugin fails offers none (logged).
+    /// sale's order, for paying `amount` when one amount is known. A channel whose plugin fails
+    /// offers none (logged).
     pub async fn offers(
         &self,
         sale: &Sale,
         currency: &str,
+        amount: Option<i64>,
         client: Client,
         lang: Lang,
     ) -> Vec<Offer> {
         let set = self.plugins.current();
         let mut offers = Vec::new();
+        let request = MethodRequest {
+            currency: currency.to_owned(),
+            amount,
+            purpose: Purpose::Purchase,
+            ..MethodRequest::new(client.clone(), language(lang))
+        };
         for channel in &sale.channels {
             if !set.charges(channel, currency) {
                 continue;
@@ -362,11 +373,11 @@ impl Engine {
             let Some(plugin) = set.payments.get(channel) else {
                 continue;
             };
-            match plugin.methods(&client, language(lang)).await {
+            match plugin.methods(&request).await {
                 Ok(methods) => {
                     for method in methods {
                         if is_method_id(&method.id)
-                            && fits(&client, method.kind)
+                            && fits(&client, &method.kind)
                             && !offers.iter().any(|offer: &Offer| {
                                 offer.channel == *channel && offer.method.id == method.id
                             })
@@ -396,7 +407,10 @@ impl Engine {
         lang: Lang,
     ) -> Option<String> {
         let plugin = self.plugins.payment(channel)?;
-        let methods = plugin.methods(&client, language(lang)).await.ok()?;
+        let methods = plugin
+            .methods(&MethodRequest::new(client, language(lang)))
+            .await
+            .ok()?;
         methods
             .into_iter()
             .find(|each| each.id == method)
@@ -420,8 +434,15 @@ impl Engine {
                 else {
                     return Ok(Err(CheckoutError::Refused(quotes::Refusal::NotOnSale)));
                 };
+                // Any amount: `create` gets the order with its price.
                 let offered = self
-                    .offers(sale, ask.currency, purchase.client.clone(), purchase.lang)
+                    .offers(
+                        sale,
+                        ask.currency,
+                        None,
+                        purchase.client.clone(),
+                        purchase.lang,
+                    )
                     .await
                     .into_iter()
                     .any(|offer| offer.channel == channel && offer.method.id == method);
@@ -513,8 +534,9 @@ impl Engine {
             ip: purchase.ip.to_string(),
             platform_id: purchase.openid.map(str::to_owned),
             language: language(purchase.lang).to_owned(),
+            extra: String::new(),
         };
-        let wire = self.wire(&order, purchase.lang);
+        let wire = self.wire(&order, purchase.lang).await?;
         let started = plugin
             .create(&wire, method, &self.return_url(&order), &payer)
             .await;
@@ -529,11 +551,20 @@ impl Engine {
             },
             Ok(Err(ChannelError::Refused(refusal))) => CheckoutError::Channel(refusal.message),
             Ok(Err(ChannelError::Unsupported)) => CheckoutError::NoMethod,
-            Ok(Err(ChannelError::Failed(message))) => {
+            Ok(Err(ChannelError::Failed(failure))) => {
                 tracing::warn!(
                     channel,
                     order = order.id,
-                    message,
+                    failure = %failure,
+                    "a payment channel failed to start a payment"
+                );
+                CheckoutError::Unavailable
+            }
+            Ok(Err(other @ ChannelError::Other(_))) => {
+                tracing::warn!(
+                    channel,
+                    order = order.id,
+                    error = %other,
                     "a payment channel failed to start a payment"
                 );
                 CheckoutError::Unavailable
@@ -570,6 +601,7 @@ impl Engine {
             .offers(
                 sale,
                 purchase.ask.currency,
+                None,
                 purchase.client.clone(),
                 purchase.lang,
             )
@@ -629,8 +661,9 @@ impl Engine {
             ip: ip.to_string(),
             platform_id: openid.map(str::to_owned),
             language: language(lang).to_owned(),
+            extra: String::new(),
         };
-        let wire = self.wire(order, lang);
+        let wire = self.wire(order, lang).await?;
         match plugin
             .create(&wire, method, &self.return_url(order), &payer)
             .await
@@ -643,7 +676,9 @@ impl Engine {
                 Ok(Err(CheckoutError::Channel(refusal.message)))
             }
             Ok(Err(ChannelError::Unsupported)) => Ok(Err(CheckoutError::NoMethod)),
-            Ok(Err(ChannelError::Failed(_))) | Err(_) => Ok(Err(CheckoutError::Unavailable)),
+            Ok(Err(ChannelError::Failed(_) | ChannelError::Other(_))) | Err(_) => {
+                Ok(Err(CheckoutError::Unavailable))
+            }
         }
     }
 
@@ -660,7 +695,7 @@ impl Engine {
         }
         let qr = match action {
             Action::Qr(payload) => Some(payload.as_str()),
-            Action::Redirect(_) | Action::ClientCall(_) => None,
+            _ => None,
         };
         let method = if is_method_id(method) { method } else { "?" };
         orders::set_payment(&self.db, order.id, method, qr, db::unix_now()).await?;
@@ -678,8 +713,8 @@ impl Engine {
 
     /// `order` as a channel sees it, described in `lang`, without a mandate: see
     /// [`Engine::wire_of`].
-    pub fn wire(&self, order: &Order, lang: Lang) -> ChannelOrder {
-        self.wire_with(order, lang, None)
+    pub async fn wire(&self, order: &Order, lang: Lang) -> Result<ChannelOrder, Error> {
+        self.wire_with(order, lang, None).await
     }
 
     /// `order` as a channel sees it, described in `lang`: a period of a mandate carries the
@@ -693,18 +728,35 @@ impl Engine {
                 .and_then(|mandate| mandate.channel_ref),
             None => None,
         };
-        Ok(self.wire_with(order, lang, mandate))
+        self.wire_with(order, lang, mandate).await
     }
 
     /// `order` as a channel sees it, described in `lang`, paid by the mandate the channel
     /// knows as `mandate`, if any.
-    pub fn wire_with(&self, order: &Order, lang: Lang, mandate: Option<String>) -> ChannelOrder {
-        ChannelOrder {
+    pub async fn wire_with(
+        &self,
+        order: &Order,
+        lang: Lang,
+        mandate: Option<String>,
+    ) -> Result<ChannelOrder, Error> {
+        let (organization, _) = gono_server_core::hooks::buyer_of(&self.db, order.user_id).await?;
+        Ok(ChannelOrder {
             id: order.id,
             number: order.number.clone(),
             account: order.user_id,
             product: order.product.clone(),
             plan: order.plan.clone(),
+            kind: gono_server_plugins::engine::order_kind(gono_server_core::hooks::OrderKind::of(
+                order,
+                &self.products,
+            )),
+            quantity: u32::try_from(order.quantity.max(1)).unwrap_or(u32::MAX),
+            organization: organization.map(|organization| {
+                gono_server_plugins::types::Organization {
+                    id: organization.id,
+                    name: organization.name,
+                }
+            }),
             description: describe(&self.products, order, lang),
             price: Money {
                 amount: order.amount,
@@ -716,7 +768,8 @@ impl Engine {
                 .unwrap_or(order.created_at + orders::PAY_SECS),
             channel_ref: order.channel_ref.clone(),
             mandate,
-        }
+            extra: String::new(),
+        })
     }
 
     /// Asks the channel of pending `order` where it stands and acts on the answer: the buyer's
@@ -795,8 +848,16 @@ impl Engine {
         if order.channel != channel {
             return Ok(ignored(channel, report, "the order is another channel's"));
         }
-        match report.kind {
+        match &report.kind {
             ReportKind::Pending => Ok(Outcome::Pending),
+            ReportKind::ActionNeeded(_) => {
+                tracing::info!(
+                    channel,
+                    order = order.id,
+                    "a payment waits for the buyer to confirm it at the payment channel"
+                );
+                Ok(Outcome::Pending)
+            }
             ReportKind::Paid => self.paid(&order, report, client_ip).await,
             ReportKind::Closed => {
                 if order.status == Status::Pending
@@ -834,6 +895,145 @@ impl Engine {
                     }
                     _ => Ok(Outcome::Ignored("no pending refund of that number")),
                 }
+            }
+            ReportKind::DisputeOpened | ReportKind::DisputeWon => {
+                self.disputed(&order, report, client_ip).await
+            }
+            ReportKind::DisputeLost => self.dispute_lost(&order, report, client_ip).await,
+            ReportKind::Other(_) => Ok(ignored(
+                channel,
+                report,
+                "a kind of report this server does not know",
+            )),
+        }
+    }
+
+    /// A `dispute-opened` or `dispute-won` report of `order`: noted for the admin.
+    async fn disputed(
+        &self,
+        order: &Order,
+        report: &Report,
+        client_ip: Option<IpAddr>,
+    ) -> Result<Outcome, Error> {
+        let channel = order.channel.as_str();
+        let (kind, message) = match report.kind {
+            ReportKind::DisputeWon => (
+                "payment.dispute_won",
+                "the buyer's dispute of a payment was decided for the merchant",
+            ),
+            _ => (
+                "payment.dispute",
+                "the buyer disputes a payment with their bank; answer it at the payment channel",
+            ),
+        };
+        self.audit(
+            order,
+            kind,
+            client_ip,
+            serde_json::json!({
+                "order": order.id,
+                "channel": channel,
+                "channel_ref": report.channel_ref,
+                "amount": report.amount.as_ref().map(|money| money.amount),
+                "currency": report.amount.as_ref().map(|money| money.currency.as_str()),
+            }),
+        )
+        .await;
+        tracing::warn!(
+            channel,
+            order = order.id,
+            dispute = report.channel_ref,
+            "{message}"
+        );
+        Ok(Outcome::Disputed)
+    }
+
+    /// A `dispute-lost` report of `order`: recorded once per dispute as a refund of what the
+    /// payment has left that takes back everything the order gave.
+    async fn dispute_lost(
+        &self,
+        order: &Order,
+        report: &Report,
+        client_ip: Option<IpAddr>,
+    ) -> Result<Outcome, Error> {
+        let channel = order.channel.as_str();
+        let Some(reference) = report
+            .channel_ref
+            .as_deref()
+            .filter(|reference| !reference.is_empty() && reference.len() <= 128)
+        else {
+            return Ok(ignored(channel, report, "no dispute ID"));
+        };
+        if !matches!(order.status, Status::Paid | Status::Refunded) {
+            return Ok(ignored(channel, report, "the order is not paid"));
+        }
+        let refunded: i64 = refunds::of_order(&self.db, order.id)
+            .await?
+            .iter()
+            .map(|refund| refund.amount)
+            .sum();
+        let left = order.amount - refunded;
+        let amount = match &report.amount {
+            Some(money) if money.currency != order.currency => {
+                return Ok(ignored(
+                    channel,
+                    report,
+                    "the dispute's currency is not the order's",
+                ));
+            }
+            Some(money) => money.amount.min(left),
+            None => left,
+        };
+        let reported = ReportedRefund {
+            number: None,
+            channel_ref: reference,
+            amount,
+            effect: Effect::Full,
+            reason: "the buyer won a dispute of the payment",
+            origin: refunds::Origin::Dispute,
+        };
+        match payment_refunds::record_reported(
+            &self.db,
+            &self.products,
+            order,
+            &reported,
+            db::unix_now(),
+        )
+        .await?
+        {
+            Completion::Recorded(refund) => {
+                tracing::warn!(
+                    channel,
+                    order = order.id,
+                    dispute = reference,
+                    "a lost dispute is recorded as a refund"
+                );
+                self.audit(
+                    order,
+                    "payment.dispute_lost",
+                    client_ip,
+                    serde_json::json!({
+                        "order": order.id,
+                        "channel": channel,
+                        "channel_ref": reference,
+                        "amount": refund.amount,
+                        "currency": order.currency,
+                    }),
+                )
+                .await;
+                self.tell_refunded(&refund).await;
+                Ok(Outcome::Refunded)
+            }
+            Completion::Already => Ok(Outcome::AlreadyRefunded),
+            Completion::Refused(refusal) => {
+                tracing::error!(
+                    channel,
+                    order = order.id,
+                    dispute = reference,
+                    refusal = refusal.as_str(),
+                    "a lost dispute cannot be recorded as a refund; record it by hand"
+                );
+                Ok(Outcome::Ignored("the lost dispute cannot be recorded"))
             }
         }
     }
@@ -921,6 +1121,26 @@ impl Engine {
         match orders::fulfil(&self.db, &self.products, order.id, reference, client_ip, at).await {
             Ok(Fulfilment::Paid { mandate, .. }) => {
                 tracing::info!(channel, order = order.id, "order paid");
+                if report.fee.is_some() || report.tax.is_some() {
+                    let money = |money: &Option<Money>| {
+                        money.as_ref().map(|money| {
+                            serde_json::json!({"amount": money.amount, "currency": money.currency})
+                        })
+                    };
+                    self.audit(
+                        order,
+                        "payment.fees",
+                        client_ip,
+                        serde_json::json!({
+                            "order": order.id,
+                            "channel": channel,
+                            "channel_ref": reference,
+                            "fee": money(&report.fee),
+                            "tax": money(&report.tax),
+                        }),
+                    )
+                    .await;
+                }
                 self.renewal_paid(order).await?;
                 if let Some(followed) = mandate {
                     self.tell_followed(&followed).await;
@@ -1008,6 +1228,7 @@ impl Engine {
                 amount,
                 effect,
                 reason: "refunded at the payment channel",
+                origin: refunds::Origin::Channel,
             };
             return match payment_refunds::record_reported(
                 &self.db,
@@ -1130,6 +1351,7 @@ impl Engine {
             effect: ask.effect,
             reason: ask.reason,
             actor: ask.actor,
+            origin: refunds::Origin::Admin,
             admin: ask.admin,
             channel_ref: None,
             client_ip: ask.client_ip,
@@ -1229,6 +1451,7 @@ impl Engine {
                 currency: request.currency.clone(),
             },
             reason: request.reason.clone(),
+            extra: String::new(),
         };
         let now = db::unix_now();
         match plugin
@@ -1279,11 +1502,11 @@ impl Engine {
                 Ok(Asked::Refused(message.to_owned()))
             }
             // Maybe it went through: asked again later under the same number.
-            Ok(Err(ChannelError::Failed(message))) => {
+            Ok(Err(err @ (ChannelError::Failed(_) | ChannelError::Other(_)))) => {
                 tracing::warn!(
                     channel = order.channel,
                     order = order.id,
-                    message,
+                    error = %err,
                     "a payment channel failed to refund; asking again later"
                 );
                 Ok(Asked::Later)
@@ -1332,11 +1555,15 @@ fn ignored(channel: &str, report: &Report, why: &'static str) -> Outcome {
 }
 
 /// Whether a method of `kind` works in `client`: the mini program pays with parameters it
-/// hands to `wx.requestPayment`, a web page with a QR code or the channel's page.
-fn fits(client: &Client, kind: MethodKind) -> bool {
+/// hands to `wx.requestPayment`, a web page with a QR code, the channel's page or
+/// instructions. A kind of a later server works nowhere.
+fn fits(client: &Client, kind: &MethodKind) -> bool {
     match client {
-        Client::MiniProgram => kind == MethodKind::ClientCall,
-        _ => matches!(kind, MethodKind::Qr | MethodKind::Redirect),
+        Client::WechatMiniProgram => *kind == MethodKind::ClientCall,
+        _ => matches!(
+            kind,
+            MethodKind::Qr | MethodKind::Redirect | MethodKind::Instructions
+        ),
     }
 }
 
@@ -1349,9 +1576,18 @@ fn is_method_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Whether `url` is an absolute HTTPS URL.
+/// The most fields of a form a channel's page is posted with.
+const MAX_FORM_FIELDS: usize = 64;
+
+/// The most bytes of a posted form's names and values together.
+const MAX_FORM_BYTES: usize = 16 * 1024;
+
+/// The most bytes of a channel's instructions.
+const MAX_INSTRUCTIONS_BYTES: usize = 4096;
+
 /// Whether a channel's `action` can be used: a QR code's payload of 1 to 1024 bytes, a
-/// redirect to HTTPS.
+/// redirect or a form posted to HTTPS (at most 64 fields of 16 KiB in all, each named),
+/// instructions of 1 to 4096 bytes. An action of a later server cannot.
 pub(crate) fn usable(action: &Action) -> bool {
     match action {
         Action::Qr(payload) if payload.is_empty() || payload.len() > 1024 => {
@@ -1362,10 +1598,45 @@ pub(crate) fn usable(action: &Action) -> bool {
             tracing::warn!("a payment channel redirects elsewhere than HTTPS");
             false
         }
-        Action::Qr(_) | Action::Redirect(_) | Action::ClientCall(_) => true,
+        Action::PostForm(form) if !is_https(&form.url) => {
+            tracing::warn!("a payment channel posts a form elsewhere than HTTPS");
+            false
+        }
+        Action::PostForm(form)
+            if form.fields.len() > MAX_FORM_FIELDS
+                || form.fields.iter().any(|(name, _)| name.is_empty())
+                || form
+                    .fields
+                    .iter()
+                    .map(|(name, value)| name.len() + value.len())
+                    .sum::<usize>()
+                    > MAX_FORM_BYTES =>
+        {
+            tracing::warn!("a payment channel's form is too large or has a field without a name");
+            false
+        }
+        Action::Instructions(text)
+            if text.trim().is_empty() || text.len() > MAX_INSTRUCTIONS_BYTES =>
+        {
+            tracing::warn!("a payment channel's instructions are empty or too long");
+            false
+        }
+        Action::Other(other) => {
+            tracing::warn!(
+                action = other.name,
+                "a payment channel answered with an action this server does not know"
+            );
+            false
+        }
+        Action::Qr(_)
+        | Action::Redirect(_)
+        | Action::PostForm(_)
+        | Action::ClientCall(_)
+        | Action::Instructions(_) => true,
     }
 }
 
+/// Whether `url` is an absolute HTTPS URL.
 fn is_https(url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| url.scheme() == "https" && url.host().is_some())
 }
@@ -1446,6 +1717,7 @@ pub async fn notify(
             .collect(),
         query: uri.query().unwrap_or_default().to_owned(),
         body: body.to_vec(),
+        extra: String::new(),
     };
     let notified = match plugin.notification(&request).await {
         Ok(notified) => notified,

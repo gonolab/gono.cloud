@@ -212,6 +212,7 @@ impl Product for MeteredUsage {
             url,
             headers,
             body,
+            extra: String::new(),
         })
         .map_err(|error| format!("the alert failed: {error:?}"))?;
         if (200..300).contains(&response.status) {
@@ -274,6 +275,7 @@ mod tests {
             has_email: false,
             language: "en".into(),
             organization: None,
+            extra: String::new(),
         };
         assert_eq!(who(9, Some(&account("Acme"))), "Acme (org-7-abcdefgh)");
         assert_eq!(who(9, Some(&account(""))), "org-7-abcdefgh");

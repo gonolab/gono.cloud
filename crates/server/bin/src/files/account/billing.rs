@@ -38,7 +38,6 @@ use gono_server_core::{
     products::{Product, Products},
     quotes::Ask,
 };
-use gono_server_plugins::payment_types::Action;
 use serde::Deserialize;
 
 use super::{
@@ -601,7 +600,13 @@ async fn render_bill(
         && let Some(sale) = product.and_then(|product| product.sale.as_ref())
     {
         let offers = Engine::of(state)
-            .offers(sale, &bill.currency, payments::client_of(headers), lang)
+            .offers(
+                sale,
+                &bill.currency,
+                Some(bill.amount),
+                payments::client_of(headers),
+                lang,
+            )
             .await;
         if offers.is_empty() {
             page.closed = Some(if super::purchase::in_wechat(headers) {
@@ -678,12 +683,11 @@ pub async fn pay(
         lang: visitor.lang(),
     };
     match Engine::of(&state).pay_bill(&bill.number, &purchase).await {
-        Ok(Ok(Checkout::Pay { order, action })) => match action {
-            Action::Redirect(url) => super::checkout::go(&state, &visitor, &order, url),
-            Action::Qr(_) | Action::ClientCall(_) => {
+        Ok(Ok(Checkout::Pay { order, action })) => {
+            super::checkout::act(&state, &visitor, &order, action).unwrap_or_else(|_| {
                 web::see_other(&format!("{}/orders/{}", super::ACCOUNT, order.id), &[])
-            }
-        },
+            })
+        }
         Ok(Ok(Checkout::Free(order))) => web::see_other(
             &format!("{}/orders/{}?done=paid", super::ACCOUNT, order.id),
             &[],

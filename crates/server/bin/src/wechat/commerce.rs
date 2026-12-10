@@ -189,7 +189,8 @@ pub async fn prices(
         .offers(
             on_sale.sale,
             on_sale.currency,
-            Client::MiniProgram,
+            None,
+            Client::WechatMiniProgram,
             Lang::Zh,
         )
         .await
@@ -419,7 +420,7 @@ pub async fn start_trial(
         product,
         &request.plan,
         Actor::MiniProgram,
-        HookClient::MiniProgram,
+        HookClient::WechatMiniProgram,
         Some(client),
         now,
     )
@@ -554,7 +555,7 @@ struct OrderRequest {
 pub(super) fn payment_json(action: &Action) -> Value {
     match action {
         Action::ClientCall(params) => serde_json::from_str(params).unwrap_or(Value::Null),
-        Action::Qr(_) | Action::Redirect(_) => Value::Null,
+        _ => Value::Null,
     }
 }
 
@@ -652,7 +653,7 @@ pub async fn create_order(
                 .filter(|typed| !typed.is_empty()),
         },
         pay,
-        client: Client::MiniProgram,
+        client: Client::WechatMiniProgram,
         ip: client,
         openid: openid.as_deref(),
         lang: Lang::Zh,
@@ -742,7 +743,7 @@ pub async fn pay_order(
     match Engine::of(&state)
         .resume(
             &order,
-            Client::MiniProgram,
+            Client::WechatMiniProgram,
             client,
             openid.as_deref(),
             Lang::Zh,

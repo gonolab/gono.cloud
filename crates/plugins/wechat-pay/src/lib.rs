@@ -26,9 +26,9 @@ use gono_plugin_sdk::{
     encoding::{base64_decode, base64_encode, hex_encode},
     http,
     payment::{
-        Action, Answer, Channel, Error, Mandate, MandateReport, Method, MethodKind,
+        Action, Answer, Channel, Error, Mandate, MandateReport, Method, MethodKind, MethodRequest,
         NotificationRequest, Notified, Order, Payer, RefundRequest, Report, ReportKind, Support,
-        header, json_answer,
+        header, json_answer, method, permanent, transient,
     },
     random, store, time,
     types::{Client, Method as HttpMethod, Money, Refusal},
@@ -85,7 +85,7 @@ fn api() -> String {
 
 fn settings() -> Result<Settings, Error> {
     gono_plugin_sdk::settings()
-        .map_err(|err| Error::Failed(format!("the settings are not valid: {err}")))
+        .map_err(|err| permanent(format!("the settings are not valid: {err}")))
 }
 
 struct WeChatPay;
@@ -101,24 +101,21 @@ impl Channel for WeChatPay {
                     .as_ref()
                     .is_some_and(|papay| papay.bills_plan_id.is_some())
             }),
+            extra: String::new(),
         }
     }
 
-    fn methods(client: Client, language: String) -> Vec<Method> {
+    fn methods(request: MethodRequest) -> Vec<Method> {
         let Ok(settings) = settings() else {
             return Vec::new();
         };
-        let label = if language == "zh" {
+        let label = if request.language == "zh" {
             "微信支付"
         } else {
             "WeChat Pay"
         };
-        let method = |id: &str, kind| Method {
-            id: id.to_owned(),
-            kind,
-            label: label.to_owned(),
-        };
-        match client {
+        let method = |id: &str, kind| method(id, kind, label);
+        match request.client {
             Client::Browser if settings.appid.is_some() => vec![method("native", MethodKind::Qr)],
             Client::MobileBrowser if settings.appid.is_some() && settings.h5 => {
                 vec![method("h5", MethodKind::Redirect)]
@@ -126,7 +123,7 @@ impl Channel for WeChatPay {
             Client::MobileBrowser if settings.appid.is_some() => {
                 vec![method("native", MethodKind::Qr)]
             }
-            Client::MiniProgram if settings.mini_program_appid.is_some() => {
+            Client::WechatMiniProgram if settings.mini_program_appid.is_some() => {
                 vec![method("jsapi", MethodKind::ClientCall)]
             }
             _ => Vec::new(),
@@ -183,7 +180,7 @@ impl Channel for WeChatPay {
             "native" => answer["code_url"]
                 .as_str()
                 .map(|url| Action::Qr(url.to_owned()))
-                .ok_or_else(|| Error::Failed("no code_url in the answer".to_owned())),
+                .ok_or_else(|| transient("no code_url in the answer".to_owned())),
             "h5" => answer["h5_url"]
                 .as_str()
                 .map(|url| {
@@ -192,11 +189,11 @@ impl Channel for WeChatPay {
                         gono_plugin_sdk::form::encode_value(&return_url)
                     ))
                 })
-                .ok_or_else(|| Error::Failed("no h5_url in the answer".to_owned())),
+                .ok_or_else(|| transient("no h5_url in the answer".to_owned())),
             _ => {
                 let prepay = answer["prepay_id"]
                     .as_str()
-                    .ok_or_else(|| Error::Failed("no prepay_id in the answer".to_owned()))?;
+                    .ok_or_else(|| transient("no prepay_id in the answer".to_owned()))?;
                 let appid = settings.mini_program_appid.as_deref().unwrap_or_default();
                 let stamp = gono_plugin_sdk::now().to_string();
                 let nonce = nonce();
@@ -236,7 +233,9 @@ impl Channel for WeChatPay {
                     status: 204,
                     content_type: String::new(),
                     body: Vec::new(),
+                    extra: String::new(),
                 },
+                extra: String::new(),
             },
             Err((status, message)) => {
                 gono_plugin_sdk::warn!("a notification is refused: {message}");
@@ -323,15 +322,21 @@ impl Channel for WeChatPay {
             amount: None,
             at: None,
             refund: Some(refund.number),
+            fee: None,
+            tax: None,
+            extra: String::new(),
         }))
     }
 
     fn mandate_create(
         mandate: Mandate,
         first: Option<Order>,
+        method: Option<String>,
         return_url: String,
         payer: Payer,
     ) -> Result<Action, Error> {
+        // WeChat Pay signs with its own page whatever the buyer chose to pay with.
+        let _ = method;
         papay::create(&settings()?, mandate, first, return_url, payer)
     }
 
@@ -381,11 +386,11 @@ fn nonce() -> String {
 fn sign(message: &str) -> Result<String, Error> {
     crypto::sign(
         "merchant",
-        SignatureAlgorithm::RsaPkcs1Sha256,
+        &SignatureAlgorithm::RsaPkcs1Sha256,
         message.as_bytes(),
     )
     .map(|signature| base64_encode(&signature))
-    .map_err(|err| Error::Failed(format!("cannot sign with key `merchant`: {err:?}")))
+    .map_err(|err| transient(format!("cannot sign with key `merchant`: {err:?}")))
 }
 
 /// An answer of the API, verified.
@@ -438,11 +443,12 @@ fn call(
         url: format!("{}{path}", settings.api.trim_end_matches('/')),
         headers,
         body: body.into_bytes(),
+        extra: String::new(),
     })
-    .map_err(|err| Error::Failed(format!("WeChat Pay cannot be reached: {err:?}")))?;
+    .map_err(|err| transient(format!("WeChat Pay cannot be reached: {err:?}")))?;
     // Answers of 5xx may come from a proxy, unsigned; others are signed.
     if response.status >= 500 {
-        return Err(Error::Failed(format!(
+        return Err(transient(format!(
             "WeChat Pay answered {}",
             response.status
         )));
@@ -454,12 +460,12 @@ fn call(
         serial: response_header(&response, "wechatpay-serial"),
         body: &response.body,
     };
-    verify(settings, &signed).map_err(Error::Failed)?;
+    verify(settings, &signed).map_err(transient)?;
     let body = if response.body.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&response.body)
-            .map_err(|err| Error::Failed(format!("WeChat Pay's answer is not JSON: {err}")))?
+            .map_err(|err| transient(format!("WeChat Pay's answer is not JSON: {err}")))?
     };
     Ok(Answered {
         status: response.status,
@@ -480,9 +486,9 @@ fn refused(answer: Answered) -> Result<Value, Error> {
         .unwrap_or_default()
         .to_owned();
     match code.as_str() {
-        "SYSTEM_ERROR" | "SYSTEMERROR" | "FREQUENCY_LIMITED" | "NOT_ENOUGH" | "BANKERROR" => Err(
-            Error::Failed(format!("WeChat Pay answered {code}: {message}")),
-        ),
+        "SYSTEM_ERROR" | "SYSTEMERROR" | "FREQUENCY_LIMITED" | "NOT_ENOUGH" | "BANKERROR" => {
+            Err(transient(format!("WeChat Pay answered {code}: {message}")))
+        }
         _ => Err(Error::Refused(Refusal { code, message })),
     }
 }
@@ -526,7 +532,7 @@ fn verify(settings: &Settings, signed: &Signed<'_>) -> Result<(), String> {
     };
     match crypto::verify(
         &key,
-        SignatureAlgorithm::RsaPkcs1Sha256,
+        &SignatureAlgorithm::RsaPkcs1Sha256,
         &message,
         &signature,
     ) {
@@ -563,6 +569,7 @@ fn platform_certificate(settings: &Settings, serial: &str) -> Result<String, Str
             ("user-agent".to_owned(), "gono-cloud".to_owned()),
         ],
         body: Vec::new(),
+        extra: String::new(),
     })
     .map_err(|err| format!("cannot fetch the platform certificates: {err:?}"))?;
     if response.status != 200 {
@@ -623,7 +630,7 @@ fn platform_certificate(settings: &Settings, serial: &str) -> Result<String, Str
         .ok_or("the platform certificates are not signed")?;
     match crypto::verify(
         &PublicKey::Pem(signer_pem),
-        SignatureAlgorithm::RsaPkcs1Sha256,
+        &SignatureAlgorithm::RsaPkcs1Sha256,
         &message,
         &signature,
     ) {
@@ -648,7 +655,7 @@ fn decrypt(sealed: &Value) -> Result<Vec<u8>, String> {
         .ok_or("no ciphertext")?;
     crypto::aead_decrypt(
         &Secret::Named("api-v3".to_owned()),
-        AeadAlgorithm::Aes256Gcm,
+        &AeadAlgorithm::Aes256Gcm,
         nonce.as_bytes(),
         aad.as_bytes(),
         &ciphertext,
@@ -711,6 +718,9 @@ fn pending(order: &Order) -> Report {
         amount: None,
         at: None,
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     }
 }
 
@@ -743,6 +753,9 @@ fn transaction(transaction: &Value) -> Option<Report> {
             .as_str()
             .and_then(time::parse_rfc3339),
         refund: None,
+        fee: None,
+        tax: None,
+        extra: String::new(),
     })
 }
 
@@ -772,6 +785,9 @@ fn refund_report(order: &str, refund: &Value) -> Option<Report> {
             .as_str()
             .and_then(time::parse_rfc3339),
         refund: refund["out_refund_no"].as_str().map(str::to_owned),
+        fee: None,
+        tax: None,
+        extra: String::new(),
     })
 }
 

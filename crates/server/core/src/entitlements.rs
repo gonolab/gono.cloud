@@ -735,6 +735,71 @@ pub async fn grant(
     Ok(granted)
 }
 
+/// [`grant`] once per reference (`commerce.grant` of a product's plugin): when `user_id`
+/// already has a grant of `new`'s product from `new`'s source with its `source_ref` (revoked or
+/// not), grants nothing and returns the entitlement as it stands, with no grant. The check runs
+/// inside the write transaction, so two calls at once grant once. An empty `source_ref` grants
+/// every time.
+pub async fn grant_once(
+    pool: &Pool,
+    products: &Products,
+    user_id: i64,
+    new: &NewGrant<'_>,
+    now: i64,
+) -> Result<(Entitlement, Option<Grant>)> {
+    if new.source_ref.is_empty() {
+        let (entitlement, grant) = grant(pool, products, user_id, new, now).await?;
+        return Ok((entitlement, Some(grant)));
+    }
+    // A repeated call is answered without asking the plugin to adjust a grant it never gets.
+    {
+        let mut conn = pool.acquire().await?;
+        if let Some(before) = granted_before_in(&mut conn, user_id, new, now).await? {
+            return Ok((before, None));
+        }
+    }
+    let adjusted = match new.adjust {
+        Some(_) => None,
+        None => adjust_for(pool, products, user_id, new, now).await?,
+    };
+    let new = NewGrant {
+        adjust: new.adjust.or(adjusted.as_ref()),
+        ..new.clone()
+    };
+    let mut tx = db::begin_immediate(pool).await?;
+    if let Some(before) = granted_before_in(&mut tx, user_id, &new, now).await? {
+        tx.commit().await?;
+        return Ok((before, None));
+    }
+    let (entitlement, grant) = grant_in(&mut tx, user_id, &new, now).await?;
+    tx.commit().await?;
+    Ok((entitlement, Some(grant)))
+}
+
+/// The entitlement of `user_id` to `new`'s product when it already has a grant from `new`'s
+/// source with its `source_ref`.
+async fn granted_before_in(
+    conn: &mut AnyConnection,
+    user_id: i64,
+    new: &NewGrant<'_>,
+    now: i64,
+) -> Result<Option<Entitlement>> {
+    let before: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM entitlement_grants \
+         WHERE user_id = ? AND product = ? AND source = ? AND source_ref = ? LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&new.product.slug)
+    .bind(new.source.as_str())
+    .bind(new.source_ref)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if before.is_none() {
+        return Ok(None);
+    }
+    get_in(conn, Some(new.product), user_id, &new.product.slug, now).await
+}
+
 /// What the plugin of `new`'s product makes of `new` for `user_id` (`adjust-grant`), if it
 /// exports the hook. Ask it outside any write transaction.
 pub async fn adjust_for(

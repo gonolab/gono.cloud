@@ -819,8 +819,10 @@ mod tests {
     use gono_server_plugins::{
         CallError, Hooks, Product, Set,
         events::{Event, EventKind},
-        product_types::{Claim, CodeInfo, Grant, Licence, Purchase, Request, Response},
-        types::{AccountId, Refusal},
+        product_types::{
+            Claim, CodeInfo, ForeignCode, Grant, Licence, Purchase, Request, Response,
+        },
+        types::Refusal,
     };
 
     use super::*;
@@ -866,8 +868,7 @@ mod tests {
 
         async fn redeem_foreign(
             &self,
-            _: &str,
-            _: AccountId,
+            _: &ForeignCode,
         ) -> Result<Result<Option<Grant>, Refusal>, CallError> {
             unreachable!()
         }

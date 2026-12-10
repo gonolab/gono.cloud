@@ -368,6 +368,7 @@ async fn a_confirmed_refund_that_cannot_be_recorded_is_settled_by_hand() {
             effect: Effect::Full,
             reason: "by hand",
             actor: Actor::Cli,
+            origin: refunds::Origin::Admin,
             admin: None,
             channel_ref: None,
             client_ip: None,
@@ -425,6 +426,7 @@ async fn a_refund_made_at_the_channel_is_recorded_once() {
         amount: 2_500,
         effect: Effect::Keep,
         reason: "refunded at the channel",
+        origin: refunds::Origin::Channel,
     };
     let Completion::Recorded(refund) =
         payment_refunds::record_reported(&pool, &products, &order, &reported, NOW)
