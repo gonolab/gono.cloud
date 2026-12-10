@@ -10,7 +10,7 @@ compatible within a major version: released clients keep working with newer serv
 
 ## [Unreleased]
 
-## [4.0.0] - 2026-12-09
+## [4.0.0] - 2026-12-10
 
 A commerce engine with WebAssembly plugins: the server no longer knows products of its own.
 Products, their tiers, plans, prices and sales come from `[products.<slug>]` in the
