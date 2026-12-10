@@ -1022,6 +1022,29 @@ async fn a_charge_without_an_answer_is_never_placed_twice() {
     );
 }
 
+/// A mandate listed as due that waits for the account's consent by the time the job places its
+/// period keeps the time it waits until: it is not cancelled before the time paid ends.
+#[tokio::test]
+async fn a_mandate_waiting_for_consent_keeps_its_time_when_the_job_comes_late() {
+    let (f, _signer, _) = renewing().await;
+    let job = renewer(&f);
+    let listed = signed(&f, "month", 1000).await;
+    // Before the job comes to it, the mandate waits for consent to a higher price until the
+    // time paid ends.
+    let now = db::unix_now();
+    let until = now + 2 * DAY;
+    assert!(
+        mandates::ask_consent(&f.state.db, listed.id, 1200, until, now)
+            .await
+            .unwrap()
+    );
+    job.next_period(&listed, now).await.unwrap();
+    let waiting = mandate(&f, listed.id).await;
+    assert_eq!(waiting.state, MandateState::AwaitingConsent);
+    assert_eq!(waiting.next_at, Some(until));
+    assert_eq!(waiting.renewal_order_id, None);
+}
+
 #[tokio::test]
 async fn a_higher_price_waits_until_the_account_accepts_it() {
     let (f, signer, mailer) = renewing().await;
