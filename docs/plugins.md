@@ -83,6 +83,7 @@ webhook = "keys/example-app/webhook.key"
 | `settings` | A table handed to the plugin as JSON (`context.settings`). No secrets: anyone who can read the log of `config check` sees them. |
 | `keys` | Key files by name, relative to the configuration file. The server reads them; the plugin passes the name to `crypto` and never sees the bytes. Keep them `0600` or `0640`: the server warns about files every user can read, and not about files its group may read, since `0640` owned by root with the service's group is the documented setup. |
 | `skus` | Store channels: each store product id and the product and plan it buys. |
+| `sandbox` | Store channels: `true` takes purchases of the store's test environment (`store-purchase` `environment` `sandbox`) like real ones, for a test server. Default `false`: they are not taken (`unsupported`, logged). |
 | `wechat` | `true` lets the plugin use the `wechat` import (the mini program's virtual payment); needs `[wechat]`. |
 | `allow_grant` | Products: `true` lets the plugin grant, set seats and revoke through `commerce`. Default `false`. A `redeem-foreign` answer grants without it ([Product plugins in the engine](#product-plugins-in-the-engine)). |
 
@@ -378,7 +379,7 @@ are the reference; this section is the map.
 | `log` | both | A line in the server log at a level, tagged with the plugin. |
 | `clock` | both | The current time. |
 | `random` | both | Secure random bytes. |
-| `http` | both | HTTPS requests to `http_hosts`. |
+| `http` | both | HTTPS requests to `http_hosts`; `send-with-secrets` adds headers whose values are secrets of the configuration's `keys`, which the plugin names and never reads. |
 | `crypto` | both | SHA-256, HMAC-SHA256, keyed digests, signatures, AES-256-GCM and certificate chains, with keys of the configuration by name. |
 | `store` | both | A key-value store of the plugin's own, in the server's database. |
 | `accounts` | product | An account's name, language, age, whether it has an email address and the organization it holds; what it stores, its quota and grace period (`get-storage`). |
@@ -403,38 +404,73 @@ The plugin verifies what the channel sends and says what it means (`report`, `st
 `mandate-report`); the engine checks each against its own records (amount, currency, a
 transaction not seen before) and acts once. A notification that does not verify yields no
 reports and the answer the channel expects for a failure. `Error::Failed` is for the channel
-failing, `Error::Refused` for a refusal the buyer reads, and `Error::Unsupported` for what the
-channel cannot do.
+failing, with a `failure`: the `message` for the log, whether trying again may succeed
+(`transient`; false when the same request fails again until somebody changes something) and
+when the channel says to (`retry-after`, seconds). `Error::Refused` is for a refusal the buyer
+reads, and `Error::Unsupported` for what the channel cannot do. An `other` error, of a later
+server, counts as a transient `failed`.
 
 What the engine expects of a channel:
 
+- `methods` gets a `method-request`: the client, the page's language, the currency (empty
+  when the server only names the channel, as in "paid with ..."), the `amount` when one
+  amount is known (the checkout page of one plan, a bill; none on a page of several plans and
+  when the engine checks that the chosen method is still offered), and the `purpose`, which
+  this server sends as `purchase` only (an auto-renewal signed without an order names its
+  channel, not a method). Methods of kind `client-call` are offered in the mini
+  program only; `qr`, `redirect` and `instructions` on the web only; an `other` kind nowhere.
 - `create` charges `order.price` (the order's amount after coupons and credit), names the
-  order by `order.number` at the channel, and lets the payment expire at `order.expires`. A
-  `qr` action is the QR code's text (the server draws it), a `redirect` an HTTPS URL, a
-  `client-call` the JSON the client passes on (the mini program's `wx.requestPayment`).
-  Methods of kind `client-call` are offered in the mini program only, the others on the web
-  only.
+  order by `order.number` at the channel, and lets the payment expire at `order.expires`. The
+  order says what it buys (`kind`, `quantity`) and, for an organization's holder, the
+  `organization`. A `qr` action is the QR code's text, 1 to 1024 bytes (the server draws it);
+  a `redirect` an HTTPS URL; a `post-form` an HTTPS URL and fields (at most 64, 16 KiB in all,
+  each named), which the server's page posts at once (its `form-action` lets that URL's origin
+  through); a `client-call` the JSON the client passes on (the mini program's
+  `wx.requestPayment`); `instructions` plain text of at most 4 KiB in the page's language
+  (where to transfer how much with which reference), which the server shows on a page after
+  checkout and again when the buyer opens the order to pay it, while the order waits for the
+  channel's report as for any method. An action the server cannot use (one beyond these
+  limits, or an `other` action of a later server) closes the order, and the buyer is told the
+  method is not available.
 - `query` answers `pending` for an order the channel does not know yet, and a `paid` report
   with the channel's transaction id and the amount; `close` succeeds for an order the channel
-  does not know, and is refused for one it has the money of.
+  does not know, and is refused for one it has the money of. `action-needed` is `pending` while
+  the buyer must confirm the payment with their bank first (3-D Secure, SCA): the server logs
+  it, and the channel asks the buyer and reports the result. A `paid` report may carry the
+  channel's `fee` and the `tax` it collected; the server notes them in the account's audit log
+  (`payment.fees`).
+- Disputes (chargebacks) come as reports too, with the channel's id of the dispute as
+  `channel-ref`. `dispute-opened` and `dispute-won` change nothing but are noted in the
+  account's audit log (`payment.dispute`, `payment.dispute_won`) and the server's log for the
+  admin to answer at the channel. `dispute-lost` is recorded once per dispute as a refund of
+  `amount` (all the payment has left without one) that takes back everything the order gave
+  (`payment.dispute_lost`; `order-refunded` tells it with the origin `dispute`); a dispute
+  won after it was reported lost stays a refund, and the admin grants again by hand. A report
+  of an `other` kind is ignored and logged.
 - `refund` is idempotent on `refund.number`: the watcher asks again with the same number until
   the channel says `refunded` (with the channel's id of the refund) or refuses. A refund that
   takes time answers `refund-pending`.
 - A report of a refund carries `refund`, the number the engine asked with, when there is one;
   a refund made in the channel's own console comes without it and is recorded as reported.
 - `receipt` verifies a store's receipt for the account that sent it and returns every
-  purchase it proves (`store-purchase`: the store's product id, its transaction id, the first
-  transaction of a subscription, the amount, when, until when, whether revoked, and the
-  account the store's data names, if the plugin can read one); the engine takes each once. A
-  receipt the store refuses is a `refusal` the device or mini program reads (`422`, its code
-  as `reason`). A notification's purchases come in `notified.purchases`.
+  purchase it proves ([Store channels](#store-channels) says what a `store-purchase` holds);
+  the engine takes each once. A receipt the store refuses is a `refusal` the device or mini
+  program reads (`422`, its code as `reason`). A notification's purchases come in
+  `notified.purchases`. `receipt-request.language` is the language of the device's or mini
+  program's request.
 - `mandate-create` starts signing `mandate` (`mandate.number`, unique, is the channel's
-  contract code); with `first`, the first period is paid in the same step, as `create` would.
-  `mandate.period` is the plan's length (`months(n)` or `days(n)`; a month for bills), for a
-  channel that signs a schedule; the engine still asks for each charge itself.
+  contract code); with `first`, the first period is paid in the same step, as `create` would,
+  with `method`, the buyer's chosen method of the channel (none for bills). A channel that
+  signs with some of its methods only answers `unsupported` for another. `mandate.period` is
+  the plan's length (`months(n)` or `days(n)`; a month for bills), and `mandate.anchor` where
+  the periods it pays start: the end of the time paid (with `first`, the end of the period
+  that payment pays); of bills, the start of the next month in the sale's `utc_offset`. Both
+  are for a channel that signs a schedule; the engine still asks for each charge itself.
   The channel reports the signature (`mandate-report` `signed`, with its own id of the
   contract) in a notification (`notified.mandates`) or `mandate-query`, and a cancellation at
-  the channel (`cancelled`) the same way.
+  the channel (`cancelled`) the same way. `suspended` (the channel paused the mandate) is
+  logged and changes nothing: its charges fail until the channel reports it `signed` again or
+  `cancelled`. A report of an `other` kind is ignored and logged.
 - A mandate of `kind` `bills` pays an account's postpaid bills: it is signed alone (no
   `first`), its `plan` is `bills`, its `price` the most one charge may be, and each charge is
   one bill's amount, which varies. Only a channel whose `supports().bills` is true is offered
@@ -444,9 +480,11 @@ What the engine expects of a channel:
   ends; none, the SDK's default, or `unsupported` when the channel needs no notice), then
   `mandate-charge` with an order whose `mandate` is the contract's id, not before the time the
   notice returned. A charge the channel accepts and decides later answers `pending`; its result
-  comes like any payment's. `refused` fails the charge (tried again with backoff); `failed` asks
-  again with the same order, which the channel charges once. `mandate-cancel` succeeds for a
-  contract the channel no longer has.
+  comes like any payment's. `refused`, and a `failed` that is not `transient`, fail the charge
+  (tried again with backoff); a transient `failed` asks again with the same order, which the
+  channel charges once, after its `retry-after` (at least 30 minutes, at most a day). A notice
+  that fails is handled the same way. `mandate-cancel` succeeds for a contract the channel no
+  longer has.
 
 ### The product world
 
@@ -485,15 +523,34 @@ each answer.
 The package's version is the contract, and `1.0.0` is frozen with server 4.0.0. The component
 model matches records, variants and enums exactly, so none of them changes once released: a
 record that gained a field or a variant that gained a case would break every plugin built
-before. Later servers add only interfaces and functions (a new hook is a new export, which
-`implemented` names; a new import is a new function), and what a later server has to tell of
-beyond the cases of a variant reaches plugins through the variant's `other` case: an event
-kind as `other` with its name and its facts as JSON, a client, an order kind or a grant source
-as `other` with its name. A plugin that matches these variants should have an arm for `other`
-(the SDK's types make it). A server serves components built for `1.0` up to its own minor
-version, and a component built for a newer minor version than the server's is refused with the
-versions in the message. A change beyond that would be a new major version that the server
-serves alongside the old one for a while.
+before. Later servers grow the package in three ways that change no type (`wit/types.wit` says
+it in full):
+
+- **Interfaces and functions.** A new hook is a new export, which `implemented` names; a new
+  service is a new import or a new function of one.
+- **`other` cases.** Every variant a later server may grow ends in `other(extension)`, where
+  `extension` is the case's `name` and its facts as a JSON object in text (`data`). Each type
+  says what the receiving side does with an `other` it does not know: a plugin treats it as the
+  nearest case or ignores it, and the server refuses it clearly or ignores and logs it (an
+  action of `create` closes the order, a page's block is left out, a report is ignored, an
+  algorithm of `crypto` or a method of `http` is answered `unsupported` or `forbidden`). A
+  plugin sends `other` only for a case a server's documentation names. A plugin that matches
+  these variants needs an arm for `other`, which Rust's exhaustive matches ask for.
+- **`extra` fields.** Records likely to grow end in `extra: string`: a JSON object as text
+  (empty means `{}`) under keys in lower case with `-`. Both sides read the keys they know and
+  ignore the others, and whoever has nothing to add sends an empty string. Server 4.0 reads no
+  key of a plugin's `extra` and sends none.
+
+Left closed, each for its reason: `log.level` (the server log's four levels), the records of
+`random` and `clock`, and records complete as they are (`money`, `organization`, `refusal`,
+`header`).
+
+A server serves components built for `1.0` up to its own minor version. A component built for a
+newer minor version is refused with both versions in the message, before anything else is
+checked, so that an export the server does not know yet is reported as a version to upgrade
+to. The host's tests keep components built for `1.0.0` (`crates/server/plugins/tests/fixtures`)
+and load them, so a later server cannot break the plugins already out there. A change beyond
+that would be a new major version that the server serves alongside the old one for a while.
 
 ## Product plugins in the engine
 
@@ -505,13 +562,17 @@ caller sees an error; nothing is half done.
 
 **`may-buy`** is asked before an order is placed (at checkout, through the payment channels)
 and before a free trial starts, after the engine's own checks: the purchase carries what the
-order buys (`kind`: `plan`, `upgrade`, `seats`, `codes`, `credits` or `bill`; `plan` for a
-trial) with its `quantity` (add-on seats or codes; 1 otherwise), the plan and its tier, the
-channel, the price the order would have (`0` and no channel for a trial), the client, and the
-`organization` (id and name) when the buyer is an organization's holder. A
-refusal stops it, and the buyer reads its `message` as it is: on the purchase page, or as
+order buys (`kind`: `plan`, `upgrade`, `seats`, `codes` or `credits`, never `bill`, which is
+paid without asking; `plan` for a trial) with its `quantity` (add-on seats or codes; 1
+otherwise), the plan and its tier, the channel (of a trial, the channel of the auto-renewal
+whose signing starts it; empty without one), the price the order would have (`0` and an empty
+currency for a trial), the client, the `organization` (id and name) when the buyer is an
+organization's holder and then `acting`, its payer, who buys for it; whether the buyer signs
+auto-renewal with it (`auto-renew`), the coupon code the buyer entered when the server found
+it valid (the price is after it), and the `language` of the buyer's page. A refusal stops it,
+and the buyer reads its `message` as it is: on the purchase page, or as
 `{"error": "refused", "reason": <code>, "message": ...}` from the mini program's API. Write
-the message in the account's language (`accounts.get`).
+the message in the purchase's `language`.
 
 **`adjust-grant`** is asked before every grant: an admin's (admin UI and CLI), a code's, a paid
 order's (a store purchase is one: source `order`), a trial's and the plugin's own. The engine
@@ -525,10 +586,11 @@ takes from the answer only:
 
 The account, the plan, the tier, the source, the reference, and for an order's grant what the
 order bought (`kind`, none for other grants) and how many (`quantity`, 1 otherwise) stay the
-engine's. A reference is the order's id in decimal for an order, the batch's name for a code,
-the plugin's for its own grants and the mandate's number for a trial that signing
-auto-renewal started; empty otherwise. No grant has the source `store`: a store's purchase is
-an order.
+engine's. The time is of one unit: a store purchase of several units is granted the answered
+time that many times over. A reference is the order's id in decimal for an order, the batch's
+name for a code, the plugin's for its own grants and the mandate's number for a trial that
+signing auto-renewal started; empty otherwise. No grant has the source `store`: a store's
+purchase is an order.
 
 **`licence-claims`** is asked when a token is signed for a device of an account that is
 entitled now, with the entitlement the token licenses (`licence.entitlement`, as `commerce`
@@ -539,16 +601,19 @@ engine's fields, given once; its value JSON text; at most 16 fields and 2048 byt
 claim that breaks a rule is left out and logged; the others are signed.
 
 **`redeem`** is asked when an account redeems a valid, unused code of the engine whose product
-has the plugin: it may refuse it (the code stays unused, and the account reads the message) or
-change its grant as `adjust-grant` may, which is asked after it. **`redeem-foreign`** is asked
-for text that is no code of the engine: the plugin of the device's product when an app
-redeems, otherwise each plugin that exports it in the order of the product slugs, until one
-answers. Its grant must be a plan of its own product; the engine grants it with the source
-`plugin` and the plugin's reference, cut to its first 64 characters. It needs no `allow_grant`:
-an account typed the code, and choosing the plugin for the product is the operator's opt-in to
-the codes it accepts; `allow_grant` is for grants nobody asked for, through
-`commerce`. A plugin keeps the codes it accepted in `store` (`store.add`) so that each is used
-once. A refusal is shown as `code_refused` (`account-api.md`).
+has the plugin, with the `language` of the page it is redeemed on: it may refuse it (the code
+stays unused, and the account reads the message) or change its grant as `adjust-grant` may,
+which is asked after it. **`redeem-foreign`** is asked for text that is no code of the engine
+(`foreign-code`: the text, trimmed, 1 to 256 bytes; the account; the page's language): the
+plugin of the device's product when an app redeems, otherwise each plugin that exports it in
+the order of the product slugs, until one answers. Of its grant the engine takes the plan,
+which must be a plan of its own product (another fails as the plugin failing), `months`,
+`days`, `seats` and `note` as `adjust-grant` may change them, and the reference, cut to its
+first 64 characters; it grants with the source `plugin`, after asking `adjust-grant`. It needs
+no `allow_grant`: an account typed the code, and choosing the plugin for the product is the
+operator's opt-in to the codes it accepts; `allow_grant` is for grants nobody asked for,
+through `commerce`. A plugin keeps the codes it accepted in `store` (`store.add`) so that each
+is used once. A refusal is shown as `code_refused` (`account-api.md`).
 
 **`top-up-bonus`** is asked before a paid order of a credits plan (template T5) adds its credits,
 outside the order's transaction: the top-up carries the account, the plan, the order, the credits
@@ -574,7 +639,10 @@ one). Of a perpetual licence (`perpetual`) it gives the end of the update period
 a lower tier (a subscription beside the licence) never lengthens; and the licence's own tier
 (`licence-tier`), which `tier` names only while no time of that tier or a higher one runs. With
 `allow_grant`, `grant` grants a plan as an admin would (not a credits plan: credits are bought,
-so `grant` answers `invalid`), `set-seats` sets the base seats of an entitlement (1 to 50;
+so `grant` answers `invalid`); it is idempotent by its non-empty `reference`: a second call
+with a reference the plugin granted the account a plan of the product with before grants
+nothing and returns the entitlement as it is, so a plugin may call again after a failure.
+`set-seats` sets the base seats of an entitlement (1 to 50;
 devices that hold a seat keep it) and `revoke` takes back what a paid order granted, as a full
 refund without money does. What that refund changes beyond the order the account is told of as
 after an admin's refund: an auto-renewal that the order's upgrade had moved to the higher plan
@@ -627,7 +695,12 @@ menu, the `_footer.md` part of `[pages]`), with the page's `status`:
 
 JSON must be JSON (the server answers `502 {"error": "plugin_failed"}` otherwise, and for a
 plugin that fails); a redirect is `303 See Other` to `x/...`, a path of this server or, from
-the web, an `https://` URL, and `404` to anything else.
+the web, an `https://` URL, and `404` to anything else. An answer of a later server (`other`)
+is answered as a plugin that failed: `502` with an error page, or the JSON error
+`plugin_failed`, and logged. Of a page, a block of a later server is left out and logged, a
+button whose action is one is left out, a button style is drawn as `secondary`, a field kind
+as `text` and a notice kind as `info`. A request's `surface` or `principal` of a later server
+is one a plugin answers `not-found` to, or treats as `nobody`.
 
 ### Events
 
@@ -638,7 +711,7 @@ plugins; a product without such a plugin gets none, and none are kept for it:
 | Kind | When |
 | --- | --- |
 | `order-paid` | an order of the product was paid: what it bought (`kind`, `plan`, `quantity`), its price and channel |
-| `order-refunded` | it was refunded, in full or in part |
+| `order-refunded` | it was refunded, in full or in part: the refund's id, `amount`, `effect` (`full`: everything the order gave is taken back; `shrink`: its time shrinks in proportion; `keep`: it all stays, a refund of goodwill) and `origin` (`admin`, `channel` (in the channel's own console), `store`, `dispute` (a lost chargeback) or `plugin` (`commerce.revoke`)) |
 | `entitlement-granted` | any grant, with `paid-until` and seats afterwards |
 | `entitlement-ending` | the time paid ends within the renewal reminder's window (5 days), once per end; of a perpetual licence, its update period, or the time of a lower tier that runs after it |
 | `entitlement-lapsed` | the time paid ended, once per end, within 7 days of it; of a perpetual licence the update period ended (or the time of a lower tier after it), and the licence stays |
@@ -654,7 +727,10 @@ plugins; a product without such a plugin gets none, and none are kept for it:
 | `member-left` | a member left such an organization (`left`, `removed` by the payer or an admin, `dissolved`) |
 | `seat-assigned` | a member got a seat of the product (`assigned`), or a seat still assigned gives the product again after the organization renewed (`renewed`) |
 | `seat-removed` | a member's seat of the product stopped giving it: `taken-back`, `left`, `removed`, `reduced` (the organization has fewer seats now), `lapsed` (its entitlement ended; the seat stays assigned), `dissolved` |
-| `other` | an event that `gono:commerce@1.0.0` has no case for: one of a later server, or a reason the WIT does not name; its `name` is the server's kind (`order.paid`, `seat.removed`, ...) and its `json` the facts as the server keeps them |
+| `other` | an event of a later server, which `gono:commerce@1.0.0` has no case for: its `name` is the server's kind (`order.paid`, `seat.removed`, ...) and its `data` the facts as the server keeps them, a JSON object |
+
+A member's or seat's reason of a later server comes as the reason's `other` case, with its
+name; an effect or origin of a refund the same way (treat an unknown effect as `keep`).
 
 The server delivers each event at least once, in
 the order they happened for each account of a product: an event waits while an earlier one of
@@ -749,7 +825,7 @@ quotas (T4 keeps the tiers' sizes in its settings). A top-up of credits is no gr
 | Output | Standard output and error are kept up to 16 KiB per call; the last 1 KiB goes into the log when a call traps. |
 | `log` | 4 KiB a message. |
 | `random` | 65 536 bytes a call. |
-| `http` | HTTPS only, to `http_hosts`; 10 seconds; bodies up to 1 MiB both ways. |
+| `http` | HTTPS only, to `http_hosts`; 10 seconds; bodies up to 1 MiB both ways; at most 8 headers with secrets a request. |
 | `store` | Keys 1 to 255 bytes, values up to 64 KiB, 100 000 keys per plugin (those that have not expired), `list-keys` up to 1000. |
 
 A trap (a panic, a timeout, memory, a host error) fails that one call; the plugin's next call
@@ -762,7 +838,13 @@ port, unless it is 443) one of `http_hosts`. The plugin may not set `host`, `con
 `transfer-encoding`, `connection` or `upgrade`. Redirects are followed to the same host and
 scheme, at most five; a redirect elsewhere comes back as the answer. TLS trusts the Mozilla
 roots (`webpki-roots`), not the system's; no proxy is used. Requests carry
-`user-agent: gono-cloud/<version>` unless the plugin sets its own.
+`user-agent: gono-cloud/<version>` unless the plugin sets its own. A method of a later server
+(`other`) is refused (`forbidden`). `send-with-secrets` sends the request with headers whose
+values the host fills in: each `secret-header` names the header, a `prefix` (such as
+`Bearer `) and a key of the configuration, which must be a secret (not a PEM file) of UTF-8
+text without control characters; the header replaces one of the same name the plugin set.
+An unknown key or another key is `forbidden`, and the request is not sent. The plugin never
+reads the secret, as with `crypto`.
 
 **`crypto`.** Private keys are PEM: PKCS#8 (RSA, P-256, Ed25519) or PKCS#1 (RSA). Convert a
 SEC1 EC key (`BEGIN EC PRIVATE KEY`) with `openssl pkcs8 -topk8 -nocrypt -in key.pem -out
@@ -792,7 +874,9 @@ plugin decides what that means for its call.
   for answers: `page`, `json`, `markdown`, `notice`. The macro exports every hook and `hooks`,
   which lists the hooks of `hooks: [...]` (by the names of `Product`'s functions), or all eight
   for `export_product!(Plugin)`;
-- `payment::{json_answer, notified, header}` for notifications;
+- `payment::{json_answer, notified, header}` for notifications, and `report`, `method`,
+  `transient` and `permanent` to build a report, a method and a failure with the other fields
+  empty;
 - `settings::<T>()` (the settings into a `serde` type), `now()`, and the log macros `debug!`,
   `info!`, `warn!`, `error!`;
 - `encoding` (Base64, Base64url, hex), `form` (URL-encoded forms, `encode_value`), `money`
@@ -843,9 +927,11 @@ store is in memory, and `accounts`, `commerce` and `wechat` are unavailable.
   (`http-hosts`, HTTPS, headers, sizes) apply as in the server.
 - `calls` are made in order. `call` is an export's function in WIT spelling (`notification`,
   `mandate-charge`, `redeem-foreign`, `handle`, ...), and its arguments are fields of the same
-  names as the WIT's parameters, in kebab-case. Bodies are text, or `{"base64": "..."}` for
-  bytes. A hook the plugin does not export (as `hooks` says) answers its default without
-  running the plugin, as on the server.
+  names as the WIT's parameters, in kebab-case; `methods` takes the fields of its
+  `method-request` (`client`, `language`, `currency`, `amount`, `purpose`) directly. Fields of
+  records the WIT added for later servers (`extra`) and optional ones may be left out. Bodies
+  are text, or `{"base64": "..."}` for bytes. A hook the plugin does not export (as `hooks`
+  says) answers its default without running the plugin, as on the server.
 - Outputs are JSON: a `result` as `{"ok": ...}` or `{"err": ...}`, a failed call (a trap, a
   timeout) as `{"call-error": "..."}`. `expect` matches when every field it names matches,
   arrays element by element, so it names only what the test is about.
@@ -876,6 +962,29 @@ these for an account that also buys elsewhere. An offer of another length (a fre
 introductory month at a lower price) is a product id of its own in the store: report it as it
 is and map it in `[payments.<id>.skus]` to a plan of that length. A subscription's renewals
 come as transactions of their own, each of which adds its plan's time.
+
+A `store-purchase` holds the store's product id (`sku`), its transaction id (`channel-ref`), the
+first transaction of a subscription (`original-ref`), the `amount` paid for all its units, when
+(`at`), how many units (`quantity`, 1 to 1000: the grant is the plan's length that many times),
+until when a subscription's period runs (`expires`, kept, not followed), its `state`, its
+`ownership`, the store's `environment`, the end of a billing grace period (`grace-until`), the
+store's auto-renewal status (`auto-renew`), the store's offer (`offer`) and the account the
+store's data names (`account`). The engine takes:
+
+- `state`: `active`; `revoked` with when, why (`refunded`, `chargeback`, `sharing-ended`) and,
+  for a partial refund, the `amount` given back. A full revocation takes back what the
+  purchase gave with a full refund (origin `store`); a partial one leaves it in force and is
+  noted in the audit log (`store.partial_refund`) for the admin. `reinstated` (a refund the
+  store reversed) grants the purchase again with a new order.
+- `ownership`: `purchased`, or `family-shared` (a member of the buyer's family shares it):
+  granted, but booked at 0, since the money is the buyer's.
+- `environment`: `production`, or `sandbox`, taken only with `sandbox = true` for the channel
+  ([Configuration](#configuration)).
+- `grace-until`, `auto-renew` and `offer` are kept by the plugin's report only: server 4.0 does
+  not act on them.
+
+A state, ownership or environment of a later server (`other`) is not taken (`unsupported`,
+logged).
 
 A store notification names no account the server knows: its purchase goes to the account whose
 receipt started the subscription (`original-ref`). Where the store carries an id that the app
@@ -920,13 +1029,14 @@ Walking through it:
    (`account_token`) is left out.
 2. Each transaction becomes a `store-purchase`: the store's product id as `sku`, its
    transaction id, the original transaction's id for a subscription's renewals, the price,
-   when it was bought, until when it runs, whether it was revoked, and the account its
-   `account_token` names.
+   when it was bought, its units, until when it runs, whether it was revoked (when, why, and
+   how much of a partial refund) or reinstated, whether it is family-shared or of the store's
+   sandbox, and the account its `account_token` names.
 3. **`notification`** checks the store's signature (`x-signature`) and turns `PURCHASED`,
-   `RENEWED` and `REVOKED` into purchases; anything that does not verify is answered `401`
-   and yields nothing. The server gives a renewal to the account whose receipt started the
-   subscription (or, before any receipt, to the account its `account_token` names), and takes
-   back a revoked purchase with a full refund.
+   `RENEWED`, `REVOKED` and `REINSTATED` into purchases; anything that does not verify is
+   answered `401` and yields nothing. The server gives a renewal to the account whose receipt
+   started the subscription (or, before any receipt, to the account its `account_token`
+   names), and takes back a revoked purchase with a full refund.
 4. **The fixture** `crates/plugins/example-store/fixtures/example-store.json` records the
    store's answers (signed with the fixture's own `store.key`) and runs every call:
 

@@ -215,8 +215,10 @@ once, which grants the plan that `[payments.<channel>.skus]` maps the store's pr
 `outcome` is `granted` (a new purchase: its time is granted), `known` (sent before: nothing
 changed), `revoked` (the store refunded or revoked it: what it gave was taken back),
 `unknown_sku` (the server does not sell the store's product ID), `taken` (another account sent
-it first) or `invalid` (the store's data is malformed). Sending a receipt again is safe, and is
-how a device that lost an answer finds out.
+it first), `invalid` (the store's data is malformed) or `unsupported` (a purchase of the store's
+test environment, which the channel does not take, or one the plugin describes in a way this
+server does not know). Sending a receipt again is safe, and is how a device that lost an answer
+finds out.
 
 ```
 200 OK

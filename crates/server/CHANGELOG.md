@@ -558,7 +558,38 @@ before offering it to buyers.
   openid is `payer.platform-id`; `hooks.implemented` lists hook names; events the WIT has no
   case for, and clients, order kinds and grant sources of later servers, come as `other`; the
   grant source `store`, which no grant had, is gone. Later servers add interfaces and
-  functions only.
+  functions, `other` cases and keys of `extra` only.
+- **The WIT is open for later servers** (`docs/plugins.md`, "Versions"): every variant a later
+  server may grow ends in `other(extension)` (a name and JSON facts), and records likely to
+  grow end in `extra`, a JSON object both sides read the keys they know of; each type says what
+  the other side does with an `other` it does not know, and the types left closed say why. The
+  client `mini-program` is `wechat-mini-program`. A component built for a later minor version
+  is refused for its version before anything else, and the host's tests load components built
+  for `1.0.0`.
+- Payment plugins (`gono:commerce@1.0.0`): `methods` gets the client, language, currency,
+  amount and purpose; actions add `post-form` (an HTTPS form the page posts at once, let
+  through by its `form-action`) and `instructions` (text such as a bank transfer's, shown after
+  checkout and when the order is opened to pay); reports add `action-needed` (SCA), disputes
+  (`dispute-opened` and `dispute-won` audited and logged for the admin, `dispute-lost` a full
+  refund with the origin `dispute`), and the channel's `fee` and `tax` (audited as
+  `payment.fees`); an order says what it buys, how many and for which organization; an error's
+  `failure` says whether trying again may help and when (`retry-after`), and a charge or notice
+  of auto-renewal that fails for good fails at once while a transient one waits as asked; a
+  mandate has an `anchor`, `mandate-create` gets the chosen method, and `suspended` is
+  reported; `receipt` gets the request's language; `http.send-with-secrets` puts secrets of
+  the configuration's keys into headers the plugin never reads.
+- **Store purchases** say how many units (the grant is that many times the plan), whether
+  family-shared (granted, booked at 0), of the store's sandbox (taken with `[payments.<id>]
+  sandbox = true` only, otherwise the receipt outcome `unsupported`), revoked with when, why and
+  how much of a partial refund (a partial one is audited as `store.partial_refund` and leaves
+  the grant), or reinstated (granted again); and the grace period's end, the store's
+  auto-renewal status and offer.
+- Product plugins: a purchase names the person who buys for an organization (`acting`), whether
+  it signs auto-renewal, its coupon and the page's language; `redeem` and `redeem-foreign` get
+  the language (`foreign-code`), and `redeem-foreign`'s grant may set the time, seats and note
+  as `adjust-grant` may; `commerce.grant` is idempotent by its reference; `order-refunded` says
+  the refund's id, its effect and its origin. A page's answer or block of a later server is an
+  error page or left out, and logged.
 - A product plugin's `commerce.grant` refuses a credits plan (`invalid`), and its `revoke` of
   an upgrade tells the account that its auto-renewal moved back, by mail and the mini program's
   `renewal_changed`, as an admin's refund does.
