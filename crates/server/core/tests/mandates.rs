@@ -627,10 +627,10 @@ async fn the_renewal_job_sees_live_mandates_when_due() {
     let first = active(&pool, alice, "month", 1000, "C1").await;
     let second = active(&pool, bob, "month", 1000, "C2").await;
     let third = create(&pool, carol, "month", 1000, NOW).await;
-    mandates::schedule(&pool, first.id, NOW + 50, NOW)
+    mandates::schedule(&pool, first.id, State::Active, NOW + 50, NOW)
         .await
         .unwrap();
-    mandates::schedule(&pool, second.id, NOW + 10, NOW)
+    mandates::schedule(&pool, second.id, State::Active, NOW + 10, NOW)
         .await
         .unwrap();
 
@@ -661,7 +661,7 @@ async fn the_renewal_job_sees_live_mandates_when_due() {
     )
     .await
     .unwrap();
-    mandates::schedule(&pool, second.id, NOW, NOW)
+    mandates::schedule(&pool, second.id, State::Active, NOW, NOW)
         .await
         .unwrap();
     assert_eq!(get(&pool, second.id).await.next_at, None);
@@ -669,6 +669,14 @@ async fn the_renewal_job_sees_live_mandates_when_due() {
         ids(mandates::due(&pool, NOW + 3600, 10).await.unwrap()),
         [first.id, third.id]
     );
+    // A mandate that moved on since the job looked at it keeps the time of its new state.
+    mandates::ask_consent(&pool, first.id, 1200, NOW + 900, NOW)
+        .await
+        .unwrap();
+    mandates::schedule(&pool, first.id, State::Active, NOW + 60, NOW)
+        .await
+        .unwrap();
+    assert_eq!(get(&pool, first.id).await.next_at, Some(NOW + 900));
     assert!(!mandates::account_leaving(&pool, alice).await.unwrap());
     assert!(mandates::account_leaving(&pool, 999_999).await.unwrap());
 }

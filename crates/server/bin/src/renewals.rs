@@ -1559,7 +1559,14 @@ impl Renewer {
                     if let Err(err) = self.look_at(&mandate, now).await {
                         tracing::warn!(mandate = mandate.id, error = %err, "cannot renew a mandate");
                         // Not again at once: the next pass waits for the channel.
-                        let _ = mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await;
+                        let _ = mandates::schedule(
+                            db,
+                            mandate.id,
+                            mandate.state,
+                            now + RETRY_SECS,
+                            now,
+                        )
+                        .await;
                     }
                 }
             }
@@ -1600,6 +1607,7 @@ impl Renewer {
                     mandates::schedule(
                         &engine.db,
                         mandate.id,
+                        MandateState::Pending,
                         (now + QUERY_SECS).min(mandate.expires_at),
                         now,
                     )
@@ -1628,14 +1636,28 @@ impl Renewer {
         let db = &engine.db;
         if mandates::account_leaving(db, mandate.user_id).await? {
             // Its deletion cancels the mandate; until then nothing is charged.
-            return mandates::schedule(db, mandate.id, now + LEAVING_SECS, now).await;
+            return mandates::schedule(
+                db,
+                mandate.id,
+                MandateState::Active,
+                now + LEAVING_SECS,
+                now,
+            )
+            .await;
         }
         if let Some(first) = mandate.first_order_id
             && mandate.renewal_order_id.is_none()
         {
             match orders::get(db, first).await?.map(|order| order.status) {
                 Some(Status::Pending) => {
-                    return mandates::schedule(db, mandate.id, now + QUERY_SECS, now).await;
+                    return mandates::schedule(
+                        db,
+                        mandate.id,
+                        MandateState::Active,
+                        now + QUERY_SECS,
+                        now,
+                    )
+                    .await;
                 }
                 Some(Status::Closed) | None => {
                     // Signed, but its first period was never paid.
@@ -1684,11 +1706,25 @@ impl Renewer {
                             self.failed(mandate, "the charge was not paid in time", now)
                                 .await
                         } else {
-                            mandates::schedule(db, mandate.id, now + CHARGE_WAIT_SECS, now).await
+                            mandates::schedule(
+                                db,
+                                mandate.id,
+                                MandateState::Active,
+                                now + CHARGE_WAIT_SECS,
+                                now,
+                            )
+                            .await
                         }
                     }
                     Status::Pending => {
-                        mandates::schedule(db, mandate.id, now + CHARGE_WAIT_SECS, now).await
+                        mandates::schedule(
+                            db,
+                            mandate.id,
+                            MandateState::Active,
+                            now + CHARGE_WAIT_SECS,
+                            now,
+                        )
+                        .await
                     }
                 }
             }
@@ -1703,7 +1739,7 @@ impl Renewer {
         let paid_until = mandates::renews_from(db, &engine.products, mandate, now).await?;
         let renew_at = paid_until - mandates::RENEW_LEAD_SECS;
         if now < renew_at {
-            return mandates::schedule(db, mandate.id, renew_at, now).await;
+            return mandates::schedule(db, mandate.id, MandateState::Active, renew_at, now).await;
         }
         match mandates::place_renewal(db, &engine.products, mandate.id, now).await? {
             Placed::Order(order) => self.give_notice(mandate, &order, now).await,
@@ -1730,7 +1766,14 @@ impl Renewer {
             // A charge it let go may still be taken: looked at again as a charge under way,
             // once the payment watcher had time to settle it.
             Placed::Charging => {
-                mandates::schedule(db, mandate.id, now + CHARGE_WAIT_SECS, now).await
+                mandates::schedule(
+                    db,
+                    mandate.id,
+                    MandateState::Active,
+                    now + CHARGE_WAIT_SECS,
+                    now,
+                )
+                .await
             }
             // No longer active since it was listed as due (cancelled, or waiting for consent to
             // a price): its time to be looked at again is its new state's, kept as it is.
@@ -1746,7 +1789,14 @@ impl Renewer {
         match mandates::place_bill(&engine.db, &engine.products, mandate.id, now).await? {
             PlacedBill::Order(order) => self.give_notice(mandate, &order, now).await,
             PlacedBill::Nothing => {
-                mandates::schedule(&engine.db, mandate.id, now + BILL_IDLE_SECS, now).await
+                mandates::schedule(
+                    &engine.db,
+                    mandate.id,
+                    MandateState::Active,
+                    now + BILL_IDLE_SECS,
+                    now,
+                )
+                .await
             }
             PlacedBill::NotActive => Ok(()),
         }
@@ -1765,7 +1815,8 @@ impl Renewer {
                 .await;
         }
         let Some(plugin) = engine.plugins.payment(&mandate.channel) else {
-            return mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await;
+            return mandates::schedule(db, mandate.id, MandateState::Active, now + RETRY_SECS, now)
+                .await;
         };
         // A bill is charged as soon as the channel allows; a period from the lead time.
         let due_at = match mandate.pays {
@@ -1802,11 +1853,19 @@ impl Renewer {
                     error = %err,
                     "a payment channel did not take a charge's notice; asking again later"
                 );
-                mandates::schedule(db, mandate.id, now + retry_secs(&err), now).await
+                mandates::schedule(
+                    db,
+                    mandate.id,
+                    MandateState::Active,
+                    now + retry_secs(&err),
+                    now,
+                )
+                .await
             }
             Err(err) => {
                 tracing::warn!(channel = mandate.channel, mandate = mandate.id, error = %err, "a payment channel did not take a charge's notice; asking again later");
-                mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await
+                mandates::schedule(db, mandate.id, MandateState::Active, now + RETRY_SECS, now)
+                    .await
             }
         }
     }
@@ -1828,13 +1887,14 @@ impl Renewer {
                 .await;
         }
         let Some(plugin) = engine.plugins.payment(&mandate.channel) else {
-            return mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await;
+            return mandates::schedule(db, mandate.id, MandateState::Active, now + RETRY_SECS, now)
+                .await;
         };
         if order.pay_method.is_none()
             && !orders::set_payment(db, order.id, "mandate", None, now).await?
         {
             // Paid or closed meanwhile: looked at again in the next pass.
-            return mandates::schedule(db, mandate.id, now, now).await;
+            return mandates::schedule(db, mandate.id, MandateState::Active, now, now).await;
         }
         let wire = engine
             .wire_with(order, Lang::Zh, mandate.channel_ref.clone())
@@ -1859,8 +1919,14 @@ impl Renewer {
                                 // Answered: asked about from now on, not charged again.
                                 orders::checked(db, order.id, now + orders::FIRST_CHECK_SECS)
                                     .await?;
-                                mandates::schedule(db, mandate.id, now + CHARGE_WAIT_SECS, now)
-                                    .await
+                                mandates::schedule(
+                                    db,
+                                    mandate.id,
+                                    MandateState::Active,
+                                    now + CHARGE_WAIT_SECS,
+                                    now,
+                                )
+                                .await
                             }
                         }
                     }
@@ -1872,7 +1938,14 @@ impl Renewer {
                     _ => {
                         // Accepted: the result comes by notification or query.
                         orders::checked(db, order.id, now + orders::FIRST_CHECK_SECS).await?;
-                        mandates::schedule(db, mandate.id, now + CHARGE_WAIT_SECS, now).await
+                        mandates::schedule(
+                            db,
+                            mandate.id,
+                            MandateState::Active,
+                            now + CHARGE_WAIT_SECS,
+                            now,
+                        )
+                        .await
                     }
                 }
             }
@@ -1882,7 +1955,8 @@ impl Renewer {
                     reported = report.order,
                     "a payment channel answered a charge with another order"
                 );
-                mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await
+                mandates::schedule(db, mandate.id, MandateState::Active, now + RETRY_SECS, now)
+                    .await
             }
             Ok(Err(ChannelError::Refused(refusal))) => {
                 orders::close(db, order.id, now).await?;
@@ -1911,11 +1985,19 @@ impl Renewer {
                     error = %err,
                     "a payment channel failed to charge a mandate; trying again later"
                 );
-                mandates::schedule(db, mandate.id, now + retry_secs(&err), now).await
+                mandates::schedule(
+                    db,
+                    mandate.id,
+                    MandateState::Active,
+                    now + retry_secs(&err),
+                    now,
+                )
+                .await
             }
             Err(err) => {
                 tracing::warn!(mandate = mandate.id, error = %err, "a payment channel failed to charge a mandate; trying again later");
-                mandates::schedule(db, mandate.id, now + RETRY_SECS, now).await
+                mandates::schedule(db, mandate.id, MandateState::Active, now + RETRY_SECS, now)
+                    .await
             }
         }
     }

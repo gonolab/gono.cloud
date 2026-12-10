@@ -1038,15 +1038,18 @@ pub async fn cancel_at(pool: &Pool, id: i64, at: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-/// Notes when the renewal job looks at live mandate `id` next.
-pub async fn schedule(pool: &Pool, id: i64, next_at: i64, now: i64) -> Result<()> {
+/// Notes when the renewal job looks at mandate `id` next, while it is still in `state`, the
+/// state the job looked at it in. A mandate that moved on meanwhile (waiting for consent since,
+/// with the deadline of its consent as its time; cancelled; ended) keeps the time of its new
+/// state.
+pub async fn schedule(pool: &Pool, id: i64, state: State, next_at: i64, now: i64) -> Result<()> {
     sqlx::query(
-        "UPDATE payment_mandates SET next_at = ?, updated_at = ? WHERE id = ? \
-         AND state IN ('pending', 'active', 'awaiting_consent')",
+        "UPDATE payment_mandates SET next_at = ?, updated_at = ? WHERE id = ? AND state = ?",
     )
     .bind(next_at)
     .bind(now)
     .bind(id)
+    .bind(state.as_str())
     .execute(pool)
     .await?;
     Ok(())

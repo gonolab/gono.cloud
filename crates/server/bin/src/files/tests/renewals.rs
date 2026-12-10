@@ -1058,6 +1058,27 @@ async fn a_mandate_waiting_for_consent_keeps_its_time_when_the_job_comes_late() 
     assert_eq!(waiting.renewal_order_id, None);
 }
 
+/// The job listed the mandate as active before its renewal is due; before it comes to it, the
+/// mandate waits for consent to a higher price: the job leaves the consent's deadline alone.
+#[tokio::test]
+async fn a_mandate_waiting_for_consent_keeps_its_time_when_the_job_comes_early() {
+    let (f, _signer, _) = renewing().await;
+    let job = renewer(&f);
+    let now = db::unix_now();
+    grant_at(&f, "month", now).await;
+    let listed = signed(&f, "month", 1000).await;
+    let until = now + 20 * DAY;
+    assert!(
+        mandates::ask_consent(&f.state.db, listed.id, 1200, until, now)
+            .await
+            .unwrap()
+    );
+    job.next_period(&listed, now).await.unwrap();
+    let waiting = mandate(&f, listed.id).await;
+    assert_eq!(waiting.state, MandateState::AwaitingConsent);
+    assert_eq!(waiting.next_at, Some(until));
+}
+
 #[tokio::test]
 async fn a_higher_price_waits_until_the_account_accepts_it() {
     let (f, signer, mailer) = renewing().await;
